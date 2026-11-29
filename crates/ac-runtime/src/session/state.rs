@@ -925,8 +925,9 @@ impl SessionState {
     }
 
     /// A held arrival and a held login complete as they do without a
-    /// window: the arrival when the portal space the window was showing
-    /// would have ended (at once if it has), the login at once.
+    /// window: each when the portal space the window was showing would
+    /// have ended on the session's clock, at once if that clock no longer
+    /// runs.
     fn release_holds(&mut self, outbox: &mut Outbox) {
         if let Some(held) = self.held_arrival.take() {
             self.await_portal_clock(held, outbox);
@@ -938,10 +939,17 @@ impl SessionState {
         } = self.login_entry
             && !self.login_timed
         {
-            self.complete_login(DestinationReadiness::immediate(
-                generation,
-                destination_cell,
-            ));
+            if self.portal_clock.is_active() {
+                // The player is in the world (its login reveal began): the
+                // login's portal space plays on from here.
+                self.login_timed = true;
+                self.portal_clock.set_ready();
+            } else {
+                self.complete_login(DestinationReadiness::immediate(
+                    generation,
+                    destination_cell,
+                ));
+            }
             self.forward();
         }
     }
@@ -1245,6 +1253,7 @@ impl SessionState {
         self.portal_clock.reset();
         self.timed_arrival = None;
         self.login_entry = LoginEntry::Idle;
+        self.login_timed = false;
         self.login_release = false;
         self.login_release_on_arrival = false;
         self.login_release_teleport = None;
@@ -4207,8 +4216,149 @@ mod tests {
             CLOCKS,
         );
         state.world.set_player(ENTERING);
+        // The enter request goes at `CLOCKS` (the login's portal clock
+        // starts then).
+        state.session_now = CLOCKS.session;
         state.follow_entry(true);
         (state, outbox)
+    }
+
+    /// The game action a message sent is (0 for anything else).
+    fn action_of(body: &[u8]) -> u32 {
+        let word = |at: usize| {
+            body.get(at..at + 4)
+                .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        if word(0) == 0xF7B1 { word(8) } else { 0 }
+    }
+
+    const HOUSE_QUERY: u32 = 0x021E;
+
+    /// A teleport that starts while a login no window presents waits for
+    /// its timed portal space replaces that presentation: login complete
+    /// goes once, at the teleport's arrival (the login's own, released by
+    /// it), and the house query that went at the entry is not sent again.
+    #[test]
+    fn a_teleport_during_a_timed_login_sends_login_complete_once_at_its_arrival() {
+        let (mut state, mut outbox) = entering(false);
+        let at = crate::world::tests::position(LOGIN_CELL, 1.0);
+        state.apply(
+            &crate::world::tests::create(ENTERING, crate::world::tests::stamps(1, 1), Some(at)),
+            &mut outbox,
+            true,
+            CLOCKS,
+        );
+        // The flow holds login complete and the house query for the entry;
+        // the entry is done: the runner begins the timed hold and sends the
+        // house query.
+        let mut flow = held_login_flow();
+        assert!(state.hold_login_timed(LOGIN_CELL));
+        flow.send_held_house_query();
+        let mut sent: Vec<u32> = flow.drain_outgoing().map(|o| action_of(&o.body)).collect();
+        assert_eq!(sent, [HOUSE_QUERY]);
+        assert!(state.is_login_held());
+
+        state.apply(
+            &Inbound::PlayerTeleport(ac_proto::PlayerTeleport {
+                teleport_sequence: 1,
+            }),
+            &mut outbox,
+            true,
+            CLOCKS,
+        );
+        assert!(
+            state.is_login_held(),
+            "login complete waits for the arrival"
+        );
+        state.apply(
+            &teleported(ENTERING, 1, DESTINATION),
+            &mut outbox,
+            true,
+            CLOCKS,
+        );
+        assert!(!state.take_login_release(), "portal space runs on");
+        let arrived = play_out(&mut state, &mut outbox) - CLOCKS.session;
+        assert!(
+            ARRIVAL_READY_AT_ONCE.contains(&arrived.as_secs_f32()),
+            "{arrived:?}"
+        );
+        assert!(outbox.is_empty(), "not the arrival's own login complete");
+        assert!(state.take_login_release(), "the login's own goes instead");
+        state.send_held_login_complete(&mut flow);
+        state.send_held_login_complete(&mut flow);
+        sent.extend(flow.drain_outgoing().map(|o| action_of(&o.body)));
+        assert_eq!(sent, [HOUSE_QUERY, 0x00A1], "one each");
+        // The login's portal space ended with the teleport's.
+        for second in 1..=10 {
+            let clocks = Clocks {
+                session: CLOCKS.session + Duration::from_secs(10 + second),
+                ..CLOCKS
+            };
+            state.tick(&mut outbox, true, clocks);
+        }
+        assert!(outbox.is_empty());
+        assert!(!state.take_login_release());
+    }
+
+    /// A window presenting the login that goes away (minimized or
+    /// detached) while it holds login complete hands the login to the
+    /// session's portal clock, which has run since the enter request:
+    /// login complete goes when the login's portal space ends there, as an
+    /// arrival does. With that clock no longer running it goes at once.
+    #[test]
+    fn a_window_going_during_a_held_login_hands_it_to_the_portal_clock() {
+        for minimized in [false, true] {
+            let (mut state, mut outbox) = entering(true);
+            assert!(state.hold_login(LOGIN_CELL));
+            if minimized {
+                state.command(
+                    SessionCommand::WindowMinimized(true),
+                    &mut outbox,
+                    true,
+                    CLOCKS,
+                );
+            } else {
+                state.set_window_attached(false, &mut outbox);
+            }
+            assert!(
+                !state.take_login_release(),
+                "minimized {minimized}: held on"
+            );
+            assert!(state.is_login_held());
+            assert!(!state.window_holds_login(), "a new window says again");
+            // Released again while it is timed changes nothing.
+            state.set_window_attached(false, &mut outbox);
+            assert!(!state.take_login_release());
+            let step = Duration::from_secs(1) / 60;
+            let mut at = CLOCKS.session;
+            while !state.take_login_release() {
+                at += step;
+                assert!(
+                    at < CLOCKS.session + Duration::from_secs(10),
+                    "minimized {minimized}: never released"
+                );
+                let clocks = Clocks {
+                    session: at,
+                    ..CLOCKS
+                };
+                state.tick(&mut outbox, true, clocks);
+            }
+            let waited = (at - CLOCKS.session).as_secs_f32();
+            assert!(
+                ARRIVAL_READY_AT_ONCE.contains(&waited),
+                "minimized {minimized}: {waited}"
+            );
+            assert!(!state.is_login_held());
+            assert!(state.transit.snapshot().completed);
+        }
+
+        // The clock no longer runs: at once.
+        let (mut state, mut outbox) = entering(true);
+        assert!(state.hold_login(LOGIN_CELL));
+        state.portal_clock.reset();
+        state.set_window_attached(false, &mut outbox);
+        assert!(state.take_login_release());
+        assert!(!state.is_login_held());
     }
 
     fn login_shown(generation: u64) -> SessionCommand {
@@ -4271,30 +4421,6 @@ mod tests {
         state.follow_entry(false);
         assert!(state.take_portal_events().is_empty());
         assert!(state.portal_space_now().is_empty());
-    }
-
-    /// The rule for a held arrival holds for the held login: a
-    /// window that goes away (or is minimized) releases it at once.
-    #[test]
-    fn a_window_leaving_or_minimizing_releases_the_held_login() {
-        let (mut state, mut outbox) = entering(true);
-        state.hold_login(LOGIN_CELL);
-        state.set_window_attached(false, &mut outbox);
-        assert!(state.take_login_release());
-        assert!(state.transit.snapshot().completed);
-        assert!(!state.window_holds_login(), "a new window says again");
-
-        let (mut state, mut outbox) = entering(true);
-        state.hold_login(LOGIN_CELL);
-        state.command(
-            SessionCommand::WindowMinimized(true),
-            &mut outbox,
-            true,
-            CLOCKS,
-        );
-        assert!(state.take_login_release());
-        assert!(state.transit.snapshot().completed);
-        assert!(!state.window_holds_login());
     }
 
     /// OpenAC `ArmedLoginTunnel_DisarmsWhenTheEnterFallsBackToSelection`:
