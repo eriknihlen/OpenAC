@@ -12,6 +12,16 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.21 (2026-11-29)
+
+- A headless client (one without a window) now comes out of a teleport,
+  a recall or a death's respawn at the same moment a windowed client does,
+  at the end of the portal animation (about 6.6 seconds), instead of about
+  0.2 seconds after it began. Bots now tell the server their teleport is
+  over when a normal client would, which should stop characters being
+  "lost" by the server after a recall.
+- A headless login waits for the same portal animation time too.
+
 ## OpenAC (Rust) 0.2.20 (2026-11-28)
 
 - On some graphics cards, roads and the ground patches around them were
