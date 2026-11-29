@@ -1,11 +1,12 @@
 //! Login complete waits for the character's first entry into the world
 //! (OpenAC's no-window host: `HeadlessSessionEventRoute` sends login
 //! complete and the house query from the first-entry drive's completion,
-//! `RuntimeFirstEntryDriveController`'s local-player callback). A character
-//! the server creates where its placement finds no clear spot waits out of
-//! the world, placed again each frame, and the server does not hear it is
-//! logged in. Neither arm's window presents the login, so both take that
-//! path.
+//! `RuntimeFirstEntryDriveController`'s local-player callback), and then
+//! for the login's portal space as a window shows it, timed on the
+//! session's clock. A character the server creates where its placement
+//! finds no clear spot waits out of the world, placed again each frame, and
+//! the server does not hear it is logged in. Neither arm's window presents
+//! the login, so both take that path.
 
 use std::time::Duration;
 
@@ -124,5 +125,45 @@ fn a_teleport_during_the_entry_sends_login_complete_once_on_arrival() {
             "{}: one login complete and one house query at the arrival: {after:#?}",
             arm.name()
         );
+    });
+}
+
+/// With no window presenting the login, a session that enters its
+/// character into the world times the login's portal space on its own
+/// clock, as a window shows it: the house query goes when the character has
+/// entered, and login complete when that portal space ends (the tunnel
+/// plays on at least two seconds from the entry, leaves inside the exit
+/// window and warps away, then the world warps in: four to seven seconds),
+/// not at the entry.
+#[test]
+#[ignore = "needs the retail dats: a body that enters the world"]
+fn login_complete_waits_for_the_logins_portal_space_after_the_entry() {
+    use crate::host_parity::world;
+    use std::time::Instant;
+    let setup = Setup {
+        dats: true,
+        ..Setup::default()
+    };
+    run_with(&setup, &[], false, |arm, transcript| {
+        let has = |a: &crate::host_parity::arm::Arm, action: u32| {
+            a.server
+                .pending()
+                .iter()
+                .any(|m| m.game_action() == Some(action))
+        };
+        arm.arrive_at(world::PLAYER_X, world::PLAYER_Y);
+        let arrived = Instant::now();
+        arm.until("the house query goes", |a| has(a, HOUSE_QUERY));
+        let early = has(arm, LOGIN_COMPLETE);
+        transcript.record("login complete with the house query", early);
+        assert!(!early, "{}: login complete went at the entry", arm.name());
+        arm.until("login complete goes", |a| has(a, LOGIN_COMPLETE));
+        let waited = arrived.elapsed();
+        assert!(
+            (Duration::from_millis(3_900)..Duration::from_secs(8)).contains(&waited),
+            "{}: login complete {waited:?} after the character's object",
+            arm.name()
+        );
+        transcript.record("login complete went", true);
     });
 }

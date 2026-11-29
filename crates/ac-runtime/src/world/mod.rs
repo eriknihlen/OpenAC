@@ -15,6 +15,7 @@ pub mod liveness;
 mod object;
 pub mod object_probe;
 mod player;
+pub mod portal_timing;
 mod presentation;
 mod time;
 pub mod transit;

@@ -41,6 +41,7 @@ use crate::inventory::{
 };
 use crate::movement::Movement;
 use crate::navigation::{Navigation, NavigationContext};
+use crate::world::portal_timing::{PortalClock, TeleportEntryKind};
 use crate::world::transit::{
     DestinationReadiness, DestinationShown, LogoutStage, PortalSnapshot, PortalSpaceEvent,
     WorldTransit,
@@ -132,8 +133,16 @@ pub struct SessionState {
     /// The destination hold began in the message being applied: its first
     /// step runs once that message has placed the player.
     destination_hold_began: bool,
+    /// Portal space timed as a window presents it, from the teleport's
+    /// start: an arrival no window holds completes when it ends.
+    portal_clock: PortalClock,
+    /// The portal arrival no window holds, placed at its destination (the
+    /// body in portal space) and waiting for [`Self::portal_clock`] to end.
+    timed_arrival: Option<HeldArrival>,
     /// The character's entry as a window presents it.
     login_entry: LoginEntry,
+    /// The held login waits for [`Self::portal_clock`], not for a window.
+    login_timed: bool,
     /// The held login complete may go out (the runner sends it).
     login_release: bool,
     /// A teleport started before login complete went: its arrival releases
@@ -212,7 +221,10 @@ impl SessionState {
             held_arrival: None,
             destination_hold: None,
             destination_hold_began: false,
+            portal_clock: PortalClock::new(),
+            timed_arrival: None,
             login_entry: LoginEntry::Idle,
+            login_timed: false,
             login_release: false,
             login_release_on_arrival: false,
             last_tick: None,
@@ -609,7 +621,8 @@ impl SessionState {
     /// no presentation to wait for) activates at once, the player's accepted
     /// positions offer the destination, and an arrival completes (with a
     /// window attached, once the window has shown the destination; without
-    /// one, once the destination's collision is loaded).
+    /// one, once the destination's collision is loaded and the portal space
+    /// a window would show has ended on the session's clock).
     fn follow_transit(&mut self, message: &Inbound<'_>) {
         if let Inbound::PlayerTeleport(teleport) = message
             && self
@@ -625,7 +638,16 @@ impl SessionState {
             if let Some(held) = self.destination_hold.take() {
                 self.transit.cancel(held.generation);
                 self.movement.release_destination_hold();
+                self.movement.set_arrival_held(false);
             }
+            if let Some(held) = self.timed_arrival.take() {
+                self.transit.cancel(held.generation);
+                self.movement.set_arrival_held(false);
+            }
+            // Portal space runs from the start, as a window shows it (a
+            // window restarts its presentation for a newer start too).
+            self.portal_clock
+                .begin(TeleportEntryKind::Portal, self.session_now);
             // A teleport replaces the login presentation: its reveal is
             // abandoned and login complete goes out when the teleport
             // arrives (OpenAC `OnTeleportStarted` resets the login tunnel).
@@ -661,9 +683,11 @@ impl SessionState {
 
     /// Begin the reveal of the accepted destination. With a window attached
     /// the arrival waits for the window to show it (the body, placed at the
-    /// destination, stays in portal space); without one it waits until the
-    /// destination's collision is loaded and the player placed on it, the
-    /// way OpenAC's host without a window completes it.
+    /// destination, stays in portal space). Without one the player is
+    /// placed once the destination's collision is loaded, and the body
+    /// stays in portal space until the portal space a window would have
+    /// shown is over ([`PortalClock`]): the server hears login complete when
+    /// it would from a window.
     fn complete_portal(&mut self) {
         let Some(destination) = self.transit.accepted_teleport_destination() else {
             return;
@@ -682,9 +706,12 @@ impl SessionState {
             teleport_sequence: sequence,
             destination_cell: cell,
         };
+        self.movement.set_arrival_held(true);
         if self.window_holds() {
             self.held_arrival = Some(held);
-            self.movement.set_arrival_held(true);
+            // The player is placed in this message: should the window go,
+            // the arrival is timed from here.
+            self.portal_clock.set_ready();
             self.portal_events.push(held.event());
             return;
         }
@@ -694,10 +721,11 @@ impl SessionState {
     }
 
     /// The arrival no window holds takes a step toward its destination
-    /// and completes once the destination's collision is loaded and the
-    /// player placed on it (OpenAC
-    /// `RuntimeLiveEntitySessionController.TryAdvancePortalCompletion`):
-    /// in the pass the destination arrives, then once a pass.
+    /// (OpenAC
+    /// `RuntimeLiveEntitySessionController.TryAdvancePortalCompletion`): in
+    /// the pass the destination arrives, then once a pass. Once the
+    /// destination's collision is loaded and the player placed on it, the
+    /// destination is ready and the arrival waits for the portal clock.
     fn advance_portal_completion(&mut self, outbox: &mut Outbox) {
         let Some(held) = self.destination_hold else {
             return;
@@ -706,8 +734,43 @@ impl SessionState {
             return;
         }
         self.destination_hold = None;
+        self.portal_clock.set_ready();
+        self.await_portal_clock(held, outbox);
+    }
+
+    /// The placed arrival `held` completes when the portal clock ends; at
+    /// once when it runs no more (a window held it until its own
+    /// presentation was over).
+    fn await_portal_clock(&mut self, held: HeldArrival, outbox: &mut Outbox) {
+        if self.portal_clock.is_active() {
+            self.timed_arrival = Some(held);
+            return;
+        }
         let readiness = DestinationReadiness::immediate(held.generation, held.destination_cell);
         self.arrive(held, readiness, outbox);
+    }
+
+    /// Once a pass: the portal clock steps to the session's time, and the
+    /// arrival (or the login no window presents) waiting for it completes
+    /// when it ends.
+    fn advance_portal_clock(&mut self, outbox: &mut Outbox) {
+        if !self.portal_clock.advance(self.session_now) {
+            return;
+        }
+        if let Some(held) = self.timed_arrival.take() {
+            let readiness = DestinationReadiness::immediate(held.generation, held.destination_cell);
+            self.arrive(held, readiness, outbox);
+        } else if let LoginEntry::Held {
+            generation,
+            destination_cell,
+        } = self.login_entry
+            && self.login_timed
+        {
+            self.complete_login(DestinationReadiness::immediate(
+                generation,
+                destination_cell,
+            ));
+        }
     }
 
     /// The arrival completes: the destination's readiness is acknowledged,
@@ -862,17 +925,18 @@ impl SessionState {
     }
 
     /// A held arrival and a held login complete as they do without a
-    /// window.
+    /// window: the arrival when the portal space the window was showing
+    /// would have ended (at once if it has), the login at once.
     fn release_holds(&mut self, outbox: &mut Outbox) {
         if let Some(held) = self.held_arrival.take() {
-            let readiness = DestinationReadiness::immediate(held.generation, held.destination_cell);
-            self.arrive(held, readiness, outbox);
+            self.await_portal_clock(held, outbox);
             self.forward();
         }
         if let LoginEntry::Held {
             generation,
             destination_cell,
         } = self.login_entry
+            && !self.login_timed
         {
             self.complete_login(DestinationReadiness::immediate(
                 generation,
@@ -892,13 +956,27 @@ impl SessionState {
             (true, LoginEntry::Idle) => {
                 self.login_entry = LoginEntry::Entering;
                 self.portal_events.push(PortalSpaceEvent::LoginEntering);
+                // The login's portal space, timed for a session that no
+                // window presents it in ([`Self::times_login`]).
+                if !self.transit.is_teleport_active() {
+                    self.portal_clock
+                        .begin(TeleportEntryKind::Login, self.session_now);
+                }
             }
             (false, LoginEntry::Entering) => {
                 self.login_entry = LoginEntry::Idle;
                 self.portal_events.push(PortalSpaceEvent::LoginWithdrawn);
+                if !self.transit.is_teleport_active() {
+                    self.portal_clock.reset();
+                }
             }
             (false, LoginEntry::Held { .. } | LoginEntry::Passed) => {
                 self.login_entry = LoginEntry::Idle;
+                // Login complete went: the login's portal space is over
+                // (a window presented it, or none was needed).
+                if !self.transit.is_teleport_active() {
+                    self.portal_clock.reset();
+                }
             }
             _ => {}
         }
@@ -918,12 +996,44 @@ impl SessionState {
             generation,
             destination_cell,
         };
+        self.login_timed = false;
         self.portal_events.push(PortalSpaceEvent::LoginDestination {
             generation,
             destination_cell,
         });
         self.forward();
         true
+    }
+
+    /// Whether login complete waits for the login's portal space timed on
+    /// the session's own clock: no window presents the login, and the
+    /// session simulates the world (it enters the character, as a window
+    /// with a world to show does; without one login complete goes with the
+    /// player's object, as it does with a window that shows no world).
+    #[must_use]
+    pub fn times_login(&self) -> bool {
+        !self.window_holds_login() && self.movement.has_content()
+    }
+
+    /// The character has entered the world at `destination_cell` and no
+    /// window presents the login ([`Self::times_login`]): the login reveal
+    /// begins, its destination is ready, and login complete waits for the
+    /// login's portal space to end on the session's clock, as a window's
+    /// presentation would. False as [`Self::hold_login`] is.
+    pub fn hold_login_timed(&mut self, destination_cell: u32) -> bool {
+        if self.login_entry == LoginEntry::Passed {
+            return self.login_release_on_arrival;
+        }
+        if !self.portal_clock.is_active() {
+            // The login presentation starts with the destination when the
+            // entry was not seen starting.
+            self.portal_clock
+                .begin(TeleportEntryKind::Login, self.session_now);
+        }
+        let held = self.hold_login(destination_cell);
+        self.login_timed = true;
+        self.portal_clock.set_ready();
+        held
     }
 
     /// Login complete waits for the window's login presentation or for
@@ -1132,6 +1242,8 @@ impl SessionState {
         self.held_arrival = None;
         self.destination_hold = None;
         self.destination_hold_began = false;
+        self.portal_clock.reset();
+        self.timed_arrival = None;
         self.login_entry = LoginEntry::Idle;
         self.login_release = false;
         self.login_release_on_arrival = false;
@@ -1368,8 +1480,10 @@ impl SessionState {
             self.transit.is_world_simulation_available(),
         );
         // A held portal completion is retried once a pass (OpenAC
-        // `PumpPortalCompletion`).
+        // `PumpPortalCompletion`), then the portal space it waits for runs
+        // on.
         self.advance_portal_completion(outbox);
+        self.advance_portal_clock(outbox);
         if in_world {
             self.movement.after_network(&self.world, outbox);
         }
@@ -3318,11 +3432,58 @@ mod tests {
         })
     }
 
+    /// The session's passes, 60 a second, from `CLOCKS` (when the tests'
+    /// teleports start) until something is sent: how long after the start
+    /// that was. Panics when ten seconds pass without.
+    fn pass_until_sent(state: &mut SessionState, outbox: &mut Outbox) -> Duration {
+        let step = Duration::from_secs(1) / 60;
+        let mut at = CLOCKS.session;
+        while outbox.is_empty() {
+            at += step;
+            assert!(
+                at < CLOCKS.session + Duration::from_secs(10),
+                "nothing sent in ten seconds"
+            );
+            let clocks = Clocks {
+                session: at,
+                ..CLOCKS
+            };
+            state.tick(outbox, true, clocks);
+        }
+        at - CLOCKS.session
+    }
+
+    /// The session's passes, 60 a second, from `CLOCKS` until its portal
+    /// clock has run out: the session time of the last pass.
+    fn play_out(state: &mut SessionState, outbox: &mut Outbox) -> Duration {
+        let step = Duration::from_secs(1) / 60;
+        let mut at = CLOCKS.session;
+        while state.portal_clock.is_active() {
+            at += step;
+            assert!(
+                at < CLOCKS.session + Duration::from_secs(10),
+                "portal space ran for ten seconds"
+            );
+            let clocks = Clocks {
+                session: at,
+                ..CLOCKS
+            };
+            state.tick(outbox, true, clocks);
+        }
+        at
+    }
+
+    /// When a window ready at once ends portal space: the tunnel plays on
+    /// for two seconds, waits for the exit window on the animation's next
+    /// loop, warps away and the destination warps in.
+    const ARRIVAL_READY_AT_ONCE: std::ops::RangeInclusive<f32> = 6.6..=6.75;
+
     #[test]
     fn a_teleport_ends_portal_space_with_login_complete() {
         // OpenAC RuntimeLiveEntitySessionController.TryCompletePortal, the
-        // host without a window: the start activates at once, the accepted
-        // destination completes the reveal and login complete goes out.
+        // host without a window: the start activates at once and the
+        // accepted destination begins the reveal; it completes and login
+        // complete goes out when a window's portal space would have ended.
         const PLAYER: u32 = 0x5000_000A;
         let (mut state, mut outbox) = state();
         state.world.set_player(PLAYER);
@@ -3355,6 +3516,11 @@ mod tests {
             true,
             CLOCKS,
         );
+        assert!(outbox.is_empty(), "portal space runs on");
+        assert!(state.take_portal_events().is_empty());
+        assert!(state.transit.is_teleport_active());
+        let arrived = pass_until_sent(&mut state, &mut outbox).as_secs_f32();
+        assert!(ARRIVAL_READY_AT_ONCE.contains(&arrived), "{arrived}");
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
         assert_eq!(
             state.take_portal_events(),
@@ -3414,9 +3580,9 @@ mod tests {
     }
 
     /// The host hears the begun reveal and then its completion, with or
-    /// without a window: a session without one completes the arrival at
-    /// once, and the begun reveal is still told first (the host-parity
-    /// scenario `going_through_a_portal_tells_a_plugin_on_both_clients`,
+    /// without a window: a session without one completes the arrival on
+    /// its own portal clock, and the begun reveal is told first (the
+    /// host-parity scenario `going_through_a_portal_tells_a_plugin_on_both_clients`,
     /// OpenAC `WorldInteractionEventParityTests`: leaving, then arriving).
     #[test]
     fn the_begun_reveal_is_told_before_its_arrival_with_or_without_a_window() {
@@ -3427,6 +3593,8 @@ mod tests {
             if window {
                 let generation = state.transit.snapshot().generation;
                 state.command(shown(generation, 1, DESTINATION), &mut outbox, true, CLOCKS);
+            } else {
+                pass_until_sent(&mut state, &mut outbox);
             }
             let portals: Vec<(bool, u32)> = state
                 .drain_host_events()
@@ -3598,14 +3766,19 @@ mod tests {
         );
     }
 
-    /// A window that goes away mid-hold releases the
-    /// arrival at once, as a session without a window arrives.
+    /// A window that goes away mid-hold releases the arrival to the
+    /// session's own portal clock: it completes when the portal space the
+    /// window was showing would have ended, as it does without a window.
     #[test]
     fn a_window_detaching_mid_hold_releases_the_arrival() {
         let (mut state, mut outbox) = in_portal_space(true, 1);
         arrive_at(&mut state, &mut outbox, 1, DESTINATION);
         assert!(outbox.is_empty());
         state.set_window_attached(false, &mut outbox);
+        assert!(outbox.is_empty(), "portal space runs on without the window");
+        assert!(state.held_arrival().is_none());
+        let arrived = pass_until_sent(&mut state, &mut outbox).as_secs_f32();
+        assert!(ARRIVAL_READY_AT_ONCE.contains(&arrived), "{arrived}");
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
         assert!(state.transit.snapshot().completed);
         assert!(!state.transit.is_teleport_active());
@@ -3621,14 +3794,37 @@ mod tests {
         assert!(outbox.is_empty());
     }
 
+    /// A window still holding the arrival after the portal space it shows
+    /// would have ended (it has not loaded the destination yet) releases
+    /// it at once when it goes.
+    #[test]
+    fn a_window_detaching_after_its_portal_space_would_have_ended_releases_at_once() {
+        let (mut state, mut outbox) = in_portal_space(true, 1);
+        arrive_at(&mut state, &mut outbox, 1, DESTINATION);
+        for second in 1..=8 {
+            let clocks = Clocks {
+                session: CLOCKS.session + Duration::from_secs(second),
+                ..CLOCKS
+            };
+            state.tick(&mut outbox, true, clocks);
+        }
+        assert!(outbox.is_empty(), "the window holds it");
+        state.set_window_attached(false, &mut outbox);
+        assert_eq!(bodies(&mut outbox), [build_login_complete()]);
+        assert!(state.transit.snapshot().completed);
+    }
+
     /// The hold is armed by the window attached when the destination
-    /// arrives: one that left before it does not hold, one that came back
-    /// before it does.
+    /// arrives: one that left before it does not hold (the arrival is
+    /// timed), one that came back before it does.
     #[test]
     fn the_hold_follows_the_window_attached_when_the_destination_arrives() {
         let (mut state, mut outbox) = in_portal_space(true, 1);
         state.set_window_attached(false, &mut outbox);
         arrive_at(&mut state, &mut outbox, 1, DESTINATION);
+        assert!(outbox.is_empty());
+        assert!(state.held_arrival().is_none());
+        pass_until_sent(&mut state, &mut outbox);
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
 
         let (mut state, mut outbox) = in_portal_space(false, 1);
@@ -3639,12 +3835,16 @@ mod tests {
     }
 
     /// A remote presentation never holds an arrival: its link may stall,
-    /// and the character must not wait in portal space for it.
+    /// and the character must not wait in portal space for it longer than
+    /// a window shows it (the session's own portal clock times it).
     #[test]
     fn a_remote_presentation_holds_no_arrival() {
         let (mut state, mut outbox) = in_portal_space(true, 1);
         state.set_window_remote(true);
         arrive_at(&mut state, &mut outbox, 1, DESTINATION);
+        assert!(state.held_arrival().is_none());
+        let arrived = pass_until_sent(&mut state, &mut outbox).as_secs_f32();
+        assert!(ARRIVAL_READY_AT_ONCE.contains(&arrived), "{arrived}");
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
         assert!(state.held_arrival().is_none());
         assert!(state.transit.snapshot().completed);
@@ -3743,6 +3943,74 @@ mod tests {
         assert!(new > old);
         assert!(outbox.is_empty());
         state.command(shown(new, 2, DESTINATION + 1), &mut outbox, true, CLOCKS);
+        assert_eq!(bodies(&mut outbox), [build_login_complete()]);
+    }
+
+    /// Without a window, a newer start replaces an arrival waiting for the
+    /// portal clock as it replaces one a window holds: the old one is
+    /// abandoned unannounced, and the newer one's portal space runs from
+    /// its own start.
+    #[test]
+    fn a_newer_start_replaces_an_arrival_waiting_for_the_portal_clock() {
+        let at = |seconds: f32| Clocks {
+            session: CLOCKS.session + Duration::from_secs_f32(seconds),
+            ..CLOCKS
+        };
+        let (mut state, mut outbox) = in_portal_space(false, 1);
+        arrive_at(&mut state, &mut outbox, 1, DESTINATION);
+        let old = state.transit.snapshot().generation;
+        let mut now = 0.0;
+        while now < 4.0 {
+            now += 1.0 / 60.0;
+            state.tick(&mut outbox, true, at(now));
+        }
+        state.apply(
+            &Inbound::PlayerTeleport(ac_proto::PlayerTeleport {
+                teleport_sequence: 2,
+            }),
+            &mut outbox,
+            true,
+            at(now),
+        );
+        assert!(state.transit.snapshot().cancelled);
+        assert_eq!(state.transit.active_teleport_sequence(), 2);
+        let restarted = now;
+        state.apply(
+            &teleported(TRAVELLER, 2, DESTINATION + 1),
+            &mut outbox,
+            true,
+            at(now),
+        );
+        assert!(state.transit.snapshot().generation > old);
+        while outbox.is_empty() {
+            now += 1.0 / 60.0;
+            assert!(now < 20.0, "no arrival");
+            state.tick(&mut outbox, true, at(now));
+        }
+        assert_eq!(bodies(&mut outbox), [build_login_complete()], "once");
+        let arrived = now - restarted;
+        assert!(ARRIVAL_READY_AT_ONCE.contains(&arrived), "{arrived}");
+        assert_eq!(
+            state.take_portal_events().last(),
+            Some(&PortalSpaceEvent::Arrived {
+                teleport_sequence: 2,
+                destination_cell: DESTINATION + 1,
+            })
+        );
+    }
+
+    /// A death's respawn is a teleport like any other: without a window
+    /// its arrival waits for the portal space a window would show.
+    #[test]
+    fn a_death_respawn_without_a_window_holds_as_a_portal_does() {
+        let (mut state, mut outbox) = in_portal_space(false, 1);
+        describe_health(&mut state, 147);
+        state.apply(&health_current(10, 0), &mut outbox, true, CLOCKS);
+        arrive_at(&mut state, &mut outbox, 1, DESTINATION);
+        assert!(outbox.is_empty());
+        assert_eq!(state.portal_wait(), Some(PortalWait::Teleport));
+        let arrived = pass_until_sent(&mut state, &mut outbox).as_secs_f32();
+        assert!(ARRIVAL_READY_AT_ONCE.contains(&arrived), "{arrived}");
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
     }
 
@@ -3892,6 +4160,12 @@ mod tests {
         assert_eq!(world.player_guid, Some(TRAVELLER));
         assert!(world.player_object);
         state.set_window_attached(false, &mut outbox);
+        assert_eq!(
+            state.portal_wait(),
+            Some(PortalWait::Teleport),
+            "the session's own portal space runs on"
+        );
+        play_out(&mut state, &mut outbox);
         assert_eq!(state.portal_wait(), None, "the arrival completed");
 
         let (mut entry, _outbox) = entering(true);
@@ -4114,6 +4388,8 @@ mod tests {
             true,
             CLOCKS,
         );
+        assert!(!state.take_login_release(), "portal space runs on");
+        play_out(&mut state, &mut outbox);
         assert!(outbox.is_empty(), "not the arrival's own login complete");
         assert!(state.take_login_release(), "the login's one goes instead");
         assert!(!state.is_login_held());
@@ -4144,6 +4420,8 @@ mod tests {
             true,
             CLOCKS,
         );
+        let arrived = pass_until_sent(&mut state, &mut outbox).as_secs_f32();
+        assert!(ARRIVAL_READY_AT_ONCE.contains(&arrived), "{arrived}");
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
         assert!(!state.take_login_release());
     }
@@ -4247,14 +4525,23 @@ mod tests {
         describe_health(&mut state, 147);
         state.apply(&health_current(10, 0), &mut outbox, true, at_session(20));
         arrive_at(&mut state, &mut outbox, 1, DESTINATION);
+        // A respawn's portal space runs as a portal's does.
+        assert!(
+            !diagnostics(&mut state)
+                .contains(&"login complete sent: teleport 1 arrived at 0x7D640020".to_owned())
+        );
+        let arrived = play_out(&mut state, &mut outbox);
         assert!(
             diagnostics(&mut state)
                 .contains(&"login complete sent: teleport 1 arrived at 0x7D640020".to_owned())
         );
-        // The arrival came at 30 s on the session clock.
-        state.tick(&mut outbox, true, at_session(59));
+        let after = |d: Duration| Clocks {
+            session: arrived + d,
+            ..CLOCKS
+        };
+        state.tick(&mut outbox, true, after(Duration::from_millis(29_900)));
         assert!(diagnostics(&mut state).is_empty(), "not yet 30 s");
-        state.tick(&mut outbox, true, at_session(60));
+        state.tick(&mut outbox, true, after(Duration::from_secs(30)));
         assert_eq!(
             diagnostics(&mut state),
             ["still dead 30 s after the death teleport 1 to 0x7D640020 \
@@ -4296,6 +4583,7 @@ mod tests {
             true,
             CLOCKS,
         );
+        play_out(&mut state, &mut outbox);
         assert_eq!(
             diagnostics(&mut state),
             [
@@ -4436,7 +4724,8 @@ mod tests {
 
     /// OpenAC keeps updating a minimized window, so its portal presentation
     /// runs on and the arrival completes: a minimized window holds nothing,
-    /// and minimizing mid-hold releases the arrival at once.
+    /// and minimizing mid-hold hands the arrival to the session's own
+    /// portal clock, which runs on as the window's presentation would.
     #[test]
     fn a_minimized_window_does_not_hold_the_arrival() {
         let (mut state, mut outbox) = in_portal_space(true, 1);
@@ -4448,6 +4737,9 @@ mod tests {
             true,
             CLOCKS,
         );
+        assert!(state.held_arrival().is_none());
+        let arrived = pass_until_sent(&mut state, &mut outbox).as_secs_f32();
+        assert!(ARRIVAL_READY_AT_ONCE.contains(&arrived), "{arrived}");
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
         assert!(state.transit.snapshot().completed);
 
@@ -4461,6 +4753,8 @@ mod tests {
         );
         state.set_window_attached(true, &mut outbox);
         arrive_at(&mut state, &mut outbox, 1, DESTINATION);
+        assert!(state.held_arrival().is_none());
+        pass_until_sent(&mut state, &mut outbox);
         assert_eq!(bodies(&mut outbox), [build_login_complete()]);
         // Restored, the next arrival is held again.
         state.command(

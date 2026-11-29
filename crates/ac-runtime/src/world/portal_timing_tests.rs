@@ -479,3 +479,102 @@ fn portal_emits_enter_tunnel_on_first_tick() {
     assert!(events.contains(&E::PlayEnterSound));
     assert!(events.contains(&E::EnterTunnel));
 }
+
+// The session's portal clock: the window's rule with the tunnel's frame
+// worked out from time (the dat-backed comparison with a window playing
+// the retail tunnel is `ac-render`'s `retail_portal_space` test).
+
+#[test]
+fn the_tunnel_frame_runs_from_its_first_frame_and_loops_back_to_it() {
+    assert_eq!(tunnel_animation_frame(0.0), TUNNEL_FIRST_FRAME);
+    assert_eq!(tunnel_animation_frame(0.5), 21);
+    assert_eq!(tunnel_animation_frame(1.7), 69);
+    // The last frame before the end, then the first again.
+    assert_eq!(tunnel_animation_frame(2.95), TUNNEL_END_FRAME - 1);
+    assert_eq!(tunnel_animation_frame(2.976), TUNNEL_FIRST_FRAME);
+    assert_eq!(tunnel_animation_frame(3.0), TUNNEL_FIRST_FRAME + 1);
+    assert_eq!(tunnel_animation_frame(4.68), 69);
+}
+
+/// Steps a clock begun at session time 0 at 60 a second, the destination
+/// ready from `ready_after` seconds on: when it ended.
+fn clock_end(ready_after: f32) -> f32 {
+    let mut clock = PortalClock::new();
+    clock.begin(TeleportEntryKind::Portal, Duration::ZERO);
+    let step = Duration::from_secs(1) / 60;
+    let mut now = Duration::ZERO;
+    loop {
+        now += step;
+        assert!(now < Duration::from_secs(30), "the clock never ended");
+        if now.as_secs_f32() >= ready_after {
+            clock.set_ready();
+        }
+        if clock.advance(now) {
+            assert!(!clock.is_active());
+            return now.as_secs_f32();
+        }
+        assert!(clock.is_active());
+    }
+}
+
+#[test]
+fn a_destination_ready_at_once_ends_portal_space_after_about_six_and_a_half_seconds() {
+    // Two seconds' continue end inside the first loop's exit window (1.7
+    // to 1.875 s), so the tunnel leaves in the second loop's (4.675 s),
+    // warps away (just under a second) and the world warps in (a second).
+    let end = clock_end(0.0);
+    assert!((6.6..=6.65).contains(&end), "{end}");
+    // Any destination ready before the second loop's window less two
+    // seconds leaves in that window.
+    assert_eq!(clock_end(0.2), end);
+    assert_eq!(clock_end(2.6), end);
+}
+
+#[test]
+fn a_destination_ready_late_plays_at_least_two_seconds_on_and_leaves_in_the_exit_window() {
+    // Ready at 3 s: two seconds on is 5 s, past the second loop's window;
+    // the third loop's (7.65 s) is inside the five-second ceiling.
+    let end = clock_end(3.0);
+    assert!((9.55..=9.65).contains(&end), "{end}");
+    // Ready at 6.5 s: the fourth loop's window (10.625 s).
+    let end = clock_end(6.5);
+    assert!((12.55..=12.6).contains(&end), "{end}");
+}
+
+#[test]
+fn a_clock_not_ready_holds_in_the_tunnel() {
+    let mut clock = PortalClock::new();
+    clock.begin(TeleportEntryKind::Portal, Duration::ZERO);
+    for second in 1..=60 {
+        assert!(!clock.advance(Duration::from_secs(second)));
+    }
+    assert_eq!(clock.state(), S::Tunnel);
+}
+
+#[test]
+fn beginning_again_starts_over_and_forgets_the_readiness() {
+    let mut clock = PortalClock::new();
+    clock.begin(TeleportEntryKind::Portal, Duration::ZERO);
+    clock.set_ready();
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(clock.state(), S::TunnelContinue);
+    clock.begin(TeleportEntryKind::Portal, Duration::from_secs(2));
+    assert_eq!(clock.state(), S::Tunnel);
+    clock.advance(Duration::from_secs(3));
+    assert_eq!(
+        clock.state(),
+        S::Tunnel,
+        "the newer destination is not ready"
+    );
+}
+
+#[test]
+fn an_idle_clock_is_not_made_ready_and_never_ends() {
+    let mut clock = PortalClock::new();
+    clock.set_ready();
+    assert!(!clock.advance(Duration::from_secs(1)));
+    assert!(!clock.is_active());
+    clock.begin(TeleportEntryKind::Portal, Duration::from_secs(1));
+    clock.advance(Duration::from_secs(2));
+    assert_eq!(clock.state(), S::Tunnel);
+}

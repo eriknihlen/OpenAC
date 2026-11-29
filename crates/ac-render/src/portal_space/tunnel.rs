@@ -11,7 +11,7 @@ use ac_dat::objects::{AnimData, AnimationHook, EnumIdMap, Setup};
 use ac_motion::{AnimationLoader, Sequence};
 use glam::{Mat4, Quat, Vec3};
 
-use super::sequencer::{TUNNEL_FRAMES_PER_SECOND, retail_animation_level};
+use super::sequencer::{TUNNEL_FIRST_FRAME, TUNNEL_FRAMES_PER_SECOND, retail_animation_level};
 use super::view_plane::{far_plane, near_plane, perspective, view_plane_distance};
 use crate::animation::PartPose;
 use crate::animation::pose::default_scale;
@@ -279,7 +279,7 @@ impl PortalTunnel {
         self.sequence.clear_animations();
         self.sequence.append_animation(&AnimData {
             anim_id: self.animation_id,
-            low_frame: 1,
+            low_frame: TUNNEL_FIRST_FRAME,
             high_frame: -1,
             framerate: TUNNEL_FRAMES_PER_SECOND,
         });

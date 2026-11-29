@@ -1,6 +1,7 @@
 //! A portal arrival in a session no window holds waits for its
 //! destination's collision, as OpenAC's headless host waits for its
-//! collision neighbourhood: a plugin sees portal space meanwhile. Cases
+//! collision neighbourhood, and then for the portal space a window would
+//! show to end: a plugin sees portal space meanwhile. Cases
 //! from OpenAC `HeadlessSessionHostTests`
 //! (`HeadlessPortalPrepareDestinationParksThenCommitsOnCollisionGenerationWake`,
 //! `WorldProjectionHydratesCanonicalMovementAndTeleportState`) and
@@ -133,8 +134,9 @@ fn active(portal: PortalSnapshot) -> bool {
 /// the destination's collision is not loaded, so the arrival parks in
 /// portal space (no login complete), and a plugin sees portal space on
 /// its ticks; the destination's square loads over the passes, the centre
-/// first, and once it is in the player is placed there, leaves portal
-/// space and the server hears login complete.
+/// first, and once it is in the player is placed there; it leaves portal
+/// space and the server hears login complete when the portal space a
+/// window would show is over.
 #[test]
 #[ignore = "needs the retail dat files"]
 fn a_teleport_to_an_unloaded_landblock_holds_portal_space_until_its_collision_is_loaded() {
@@ -157,19 +159,28 @@ fn a_teleport_to_an_unloaded_landblock_holds_portal_space_until_its_collision_is
     assert_eq!(resident, [FAR]);
 
     let mut held_passes = 0;
+    let mut placed_after = None;
     let mut sent = 0;
-    for _ in 0..20 {
+    for _ in 0..(10 * 60) {
         sent = pass(&mut session);
         if session.state.transit.snapshot().completed {
             break;
         }
         held_passes += 1;
+        if placed_after.is_none() && !session.state.movement.residency().is_recentring() {
+            placed_after = Some(held_passes);
+        }
         assert!(plugin_sees_portal_space(&mut session), "pass {held_passes}");
         assert_eq!(state(&session), PlayerState::PortalSpace);
         assert_eq!(sent, 0);
     }
-    println!("held for {held_passes} passes after the network pass");
-    assert!(held_passes >= 1, "a plugin tick sees portal space");
+    println!("placed after {placed_after:?} passes, held for {held_passes} passes");
+    assert!(
+        placed_after.is_some_and(|passes| passes < 20),
+        "the collision loads over a few passes"
+    );
+    // About 6.6 s at 60 passes a second.
+    assert!((390..=405).contains(&held_passes), "{held_passes}");
     let portal = session.state.transit.snapshot();
     assert!(portal.completed && portal.materialized && !portal.cancelled);
     assert_eq!(portal.readiness.destination_cell, to.cell_id);
@@ -194,26 +205,154 @@ fn a_teleport_to_an_unloaded_landblock_holds_portal_space_until_its_collision_is
     assert_eq!(state(&session), PlayerState::InWorld);
 }
 
-/// OpenAC `WorldProjectionHydratesCanonicalMovementAndTeleportState`: a
-/// teleport within the landblock the collision is built around is ready
-/// at once, so the arrival completes in the pass it arrives.
+/// What went out since the last call, by its game action (0 for anything
+/// else).
+fn sent_actions(session: &mut Session) -> Vec<u32> {
+    session
+        .outbox
+        .drain()
+        .map(|o| {
+            let word = |at: usize| {
+                o.body
+                    .get(at..at + 4)
+                    .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()))
+            };
+            if word(0) == 0xF7B1 { word(8) } else { 0 }
+        })
+        .collect()
+}
+
+const LOGIN_COMPLETE: u32 = 0x00A1;
+const MOVE_TO_STATE: u32 = 0xF61C;
+const AUTONOMOUS_POSITION: u32 = 0xF753;
+
+/// The recall's passes at 60 a second from its start until login
+/// complete: each action sent, with the seconds since the start. With a
+/// `window` attached, it answers that it has shown the destination
+/// `window` seconds after the start.
+fn recall(window: Option<f32>) -> Vec<(f32, u32)> {
+    let mut session = Session::at(60.0, 150.0);
+    let _ = sent_actions(&mut session);
+    if window.is_some() {
+        session.state.set_window_attached(true, &mut session.outbox);
+    }
+    let started = session.now;
+    teleport(&mut session, 1, spot(FAR, 100.0, 100.0));
+    let mut sent: Vec<(f32, u32)> = sent_actions(&mut session)
+        .into_iter()
+        .map(|a| (0.0, a))
+        .collect();
+    while !sent.iter().any(|(_, a)| *a == LOGIN_COMPLETE) {
+        session.now += std::time::Duration::from_micros(16_667);
+        let at = (session.now - started).as_secs_f32();
+        assert!(at < 10.0, "no login complete in ten seconds: {sent:?}");
+        let clocks = session.clocks();
+        if let Some(shown) = window
+            && at >= shown
+            && let Some(crate::world::transit::PortalSpaceEvent::Destination {
+                generation,
+                teleport_sequence,
+                destination_cell,
+            }) = session.state.held_arrival()
+        {
+            session.state.command(
+                crate::session::SessionCommand::DestinationShown(
+                    crate::world::transit::DestinationShown {
+                        teleport_sequence,
+                        readiness: crate::world::transit::DestinationReadiness::immediate(
+                            generation,
+                            destination_cell,
+                        ),
+                    },
+                ),
+                &mut session.outbox,
+                true,
+                clocks,
+            );
+        }
+        session
+            .state
+            .advance_movement(&mut session.outbox, true, clocks);
+        session.state.tick(&mut session.outbox, true, clocks);
+        sent.extend(sent_actions(&mut session).into_iter().map(|a| (at, a)));
+    }
+    sent
+}
+
+/// A recall in a session without a window: the server hears login
+/// complete when a window's portal space would have ended (about 6.6 s
+/// after the start for a destination ready at once), not as soon as the
+/// destination's collision is in, and meanwhile what a session with a
+/// window sends: the placement's movement event and position when the
+/// player is placed, then nothing while the body waits in portal space.
 #[test]
 #[ignore = "needs the retail dat files"]
-fn a_teleport_within_the_loaded_landblock_completes_in_the_same_pass() {
+fn a_recall_without_a_window_tells_the_server_what_a_window_does_when_it_does() {
+    let windowless = recall(None);
+    println!("without a window: {windowless:?}");
+    let (arrived, last) = *windowless.last().unwrap();
+    assert_eq!(last, LOGIN_COMPLETE);
+    assert!((6.55..=6.75).contains(&arrived), "{windowless:?}");
+    // A window that shows the destination when the session's own clock
+    // ended it.
+    let windowed = recall(Some(arrived));
+    println!("with a window: {windowed:?}");
+    assert_eq!(*windowed.last().unwrap(), (arrived, LOGIN_COMPLETE));
+    for sent in [&windowless, &windowed] {
+        let before_arrival = &sent[..sent.len() - 1];
+        // The window loads the destination's collision at once, the
+        // session without one over a few passes (the body waits at the
+        // destination meanwhile, and its position names it).
+        assert!(
+            before_arrival
+                .iter()
+                .all(|(at, a)| *at < 0.5 && (*a == MOVE_TO_STATE || *a == AUTONOMOUS_POSITION)),
+            "only the placement goes out before the arrival: {sent:?}"
+        );
+        assert_eq!(
+            before_arrival
+                .iter()
+                .filter(|(_, a)| *a == MOVE_TO_STATE)
+                .count(),
+            1,
+            "the placement's movement event: {sent:?}"
+        );
+    }
+}
+
+/// OpenAC `WorldProjectionHydratesCanonicalMovementAndTeleportState`: a
+/// teleport within the landblock the collision is built around is ready
+/// at once, so the player is placed in the pass it arrives; the body waits
+/// there in portal space until the portal space a window would show is
+/// over.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_teleport_within_the_loaded_landblock_is_placed_in_the_same_pass() {
     let mut session = Session::at(60.0, 150.0);
     login_completes(&mut session);
     let to = spot(0xA9B4_FFFF, 96.0, 97.0);
     teleport(&mut session, 1, to);
 
-    assert_eq!(login_completes(&mut session), 1);
+    assert_eq!(login_completes(&mut session), 0);
+    assert!(!session.state.movement.residency().is_recentring());
+    let controller = session.state.movement.controller().unwrap();
+    assert_eq!(controller.state, PlayerState::PortalSpace);
+    let placed = controller.current_cell_position().frame.origin;
+    assert!((placed.x - 96.0).abs() < 0.05 && (placed.y - 97.0).abs() < 0.05);
+    assert!(plugin_sees_portal_space(&mut session));
+
+    let mut sent = 0;
+    for _ in 0..(10 * 60) {
+        sent += pass(&mut session);
+        if session.state.transit.snapshot().completed {
+            break;
+        }
+    }
+    assert_eq!(sent, 1);
     let portal = session.state.transit.snapshot();
     assert!(portal.completed && !portal.cancelled);
     assert!(!plugin_sees_portal_space(&mut session));
-    assert!(!session.state.movement.residency().is_recentring());
-    let controller = session.state.movement.controller().unwrap();
-    assert_eq!(controller.state, PlayerState::InWorld);
-    let placed = controller.current_cell_position().frame.origin;
-    assert!((placed.x - 96.0).abs() < 0.05 && (placed.y - 97.0).abs() < 0.05);
+    assert_eq!(state(&session), PlayerState::InWorld);
 }
 
 /// OpenAC `DirectSinkRetiresAPortalRevealReplacedWhileItWaitsForItsDestination`:
@@ -236,7 +375,7 @@ fn a_newer_teleport_replaces_an_arrival_waiting_for_its_collision() {
     assert_eq!(login_completes(&mut session), 0);
 
     let mut sent = 0;
-    for _ in 0..20 {
+    for _ in 0..(10 * 60) {
         sent += pass(&mut session);
         if session.state.transit.snapshot().completed {
             break;
@@ -296,7 +435,7 @@ fn a_minimized_window_waits_for_the_collision_as_without_a_window() {
     assert!(session.state.movement.residency().is_recentring());
     assert_eq!(login_completes(&mut session), 0);
     let mut held_passes = 0;
-    while !session.state.transit.snapshot().completed && held_passes < 20 {
+    while !session.state.transit.snapshot().completed && held_passes < 10 * 60 {
         pass(&mut session);
         held_passes += 1;
     }

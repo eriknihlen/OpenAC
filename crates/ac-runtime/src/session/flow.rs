@@ -375,6 +375,15 @@ impl SessionFlow {
         self.events.push_back(SessionEvent::LoginCompleteSent);
     }
 
+    /// Send the house query that waited with login complete, leaving login
+    /// complete held (the character has entered; the login's portal space
+    /// still runs).
+    pub fn send_held_house_query(&mut self) {
+        if std::mem::take(&mut self.house_query_held) {
+            self.outbox.send_action(build_house_query);
+        }
+    }
+
     /// The wall clock (UTC milliseconds since the Unix epoch) at the
     /// messages handled next: a ban names its end from it.
     pub fn set_wall_clock(&mut self, unix_ms: i64) {

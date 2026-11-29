@@ -1541,9 +1541,10 @@ impl Drive<'_> {
         // the end of its presentation (OpenAC's window sends it there).
         self.flow
             .set_hold_login_complete(self.attached.is_some() && self.state.window_holds_login());
-        // Without that window, a session that simulates the world sends
-        // login complete when the character has entered it (OpenAC's
-        // no-window host sends it when its first entry completes).
+        // Without that window, a session that simulates the world holds
+        // login complete for the character's entry (OpenAC's no-window host
+        // sends the house query then), and then for the login's portal
+        // space timed on its own clock, so it goes when a window's would.
         self.flow
             .set_login_awaits_entry(self.state.movement.has_content());
         self.follow_held_login();
@@ -1564,8 +1565,9 @@ impl Drive<'_> {
     /// Login complete the flow holds: with a window presenting the login,
     /// the player's cell begins the login reveal the window presents and it
     /// goes out when the window has shown the destination; without one (no
-    /// window, or the window went) it goes when the character has entered
-    /// the world (at once when the session simulates no world).
+    /// window, or the window went) the character's entry into the world
+    /// begins it and it goes when the login's portal space ends on the
+    /// session's clock (at once when the session simulates no world).
     fn follow_held_login(&mut self) {
         if !self.flow.login_complete_held() {
             if self.flow.login_complete_sent() {
@@ -1602,6 +1604,15 @@ impl Drive<'_> {
             .map(|position| position.cell_id);
         let held = match cell {
             Some(cell) if window => self.state.hold_login(cell),
+            Some(cell) if entered && self.state.times_login() => {
+                let held = self.state.hold_login_timed(cell);
+                if self.state.is_login_presenting() {
+                    // The entry is done: the house query goes now, login
+                    // complete when the login's portal space ends.
+                    self.flow.send_held_house_query();
+                }
+                held
+            }
             _ => false,
         };
         if !held && (window || entered) {
