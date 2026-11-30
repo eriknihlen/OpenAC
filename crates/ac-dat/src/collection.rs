@@ -142,10 +142,26 @@ impl DatCollection {
     }
 
     /// The render surface a surface texture is drawn from with these dats
-    /// (see [`SurfaceTexture::source_level`]).
+    /// (see [`SurfaceTexture::source_level`]). When that is the full-detail
+    /// image and no dat holds it (a high-resolution dat older than the
+    /// portal dat lacks the images added since), the reduced image is drawn
+    /// instead of an image that is not there. A pack
+    /// that does not know yet whether it holds the image counts as holding
+    /// it.
     #[must_use]
     pub fn texture_source(&self, texture: &SurfaceTexture) -> Option<u32> {
-        texture.source_level(self.has_high_res())
+        let level = texture.source_level(self.has_high_res())?;
+        match texture.textures.as_slice() {
+            [full, reduced] if level == *full && self.lacks_portal_file(*full) => Some(*reduced),
+            _ => Some(level),
+        }
+    }
+
+    /// No dat a portal-type id is read from holds `id`: each one says it is
+    /// absent (a read error or a pack still asking counts as present).
+    fn lacks_portal_file(&self, id: u32) -> bool {
+        let absent = |file: &DatFile| matches!(file.presence(id), Ok(Presence::Absent));
+        self.high_res.as_ref().is_none_or(absent) && absent(&self.portal)
     }
 
     /// The open dats with their display names, in a fixed order.
@@ -682,6 +698,54 @@ mod tests {
         let held = |source| cached.occupancy().iter().find(|o| o.0 == source).unwrap().1;
         assert_eq!((held(DatSource::HighRes), held(DatSource::Portal)), (1, 1));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A texture whose full-detail image no dat holds is drawn from its
+    /// reduced image, not from a file that is not there (an older
+    /// `client_highres.dat` beside a newer portal dat drew such textures
+    /// as solid magenta).
+    #[test]
+    fn a_full_detail_image_no_dat_holds_falls_back_to_the_reduced_one() {
+        let texture = |full, reduced| SurfaceTexture {
+            id: 0x0500_0001,
+            data_category: 0,
+            texture_type: crate::objects::TextureType(0),
+            textures: vec![full, reduced],
+        };
+        let dir = dat_dir("texture-fallback", Some(HIGH_RES));
+        let with = DatCollection::open(&dir).unwrap();
+        // The high-resolution dat holds it, or the portal dat: the full image.
+        assert_eq!(
+            with.texture_source(&texture(0x0600_0001, 0x0600_0002)),
+            Some(0x0600_0001)
+        );
+        assert_eq!(
+            with.texture_source(&texture(0x0600_0003, 0x0600_0002)),
+            Some(0x0600_0003)
+        );
+        assert_eq!(
+            with.texture_source(&texture(0x0600_0002, 0x0600_0001)),
+            Some(0x0600_0002)
+        );
+        // Neither does: the reduced image.
+        assert_eq!(
+            with.texture_source(&texture(0x0600_0009, 0x0600_0002)),
+            Some(0x0600_0002)
+        );
+        let cached = CachedDats::open(&dir).unwrap();
+        assert_eq!(
+            cached.texture_source(&texture(0x0600_0009, 0x0600_0002)),
+            Some(0x0600_0002)
+        );
+        // Without a high-resolution dat the reduced image, as before.
+        let dir_without = dat_dir("texture-fallback-none", None);
+        let without = DatCollection::open(&dir_without).unwrap();
+        assert_eq!(
+            without.texture_source(&texture(0x0600_0001, 0x0600_0002)),
+            Some(0x0600_0002)
+        );
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(dir_without).ok();
     }
 
     #[test]
