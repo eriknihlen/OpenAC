@@ -82,6 +82,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             title: "openAC example: Holtburg".into(),
             width: 1280,
             height: 720,
+            position: None,
+            maximized: false,
             clear_color: Color {
                 r: 0.45,
                 g: 0.6,

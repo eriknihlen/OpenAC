@@ -88,6 +88,8 @@ fn script(handle: &HostHandle, events: &Receiver<HostEvent>, start: Instant) -> 
                 title: title.to_owned(),
                 width: 800,
                 height: 600,
+                position: None,
+                maximized: false,
                 clear_color,
             })
             .map_err(|e| e.to_string())?;

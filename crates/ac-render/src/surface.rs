@@ -395,12 +395,16 @@ impl AttachedWindow {
     ) -> Result<Self, RenderError> {
         // The size picked is in points on macOS (the UI's unit there), in
         // pixels elsewhere; the drawing surface follows in pixels.
-        let attributes = Window::default_attributes()
+        let mut attributes = Window::default_attributes()
             .with_title(spec.title.clone())
             .with_active(true)
             .with_inner_size(
                 crate::display_mode::size_unit(HostOs::current()).request(spec.width, spec.height),
-            );
+            )
+            .with_maximized(spec.maximized && !options.fullscreen);
+        if let Some((x, y)) = spec.position.filter(|_| !options.fullscreen) {
+            attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
         let window = Arc::new(event_loop.create_window(attributes)?);
         // A window opened onto a running session (the console's or the
         // launcher's switch to graphical) comes to the front with the
@@ -872,6 +876,34 @@ impl AttachedWindow {
 
     pub(crate) fn winit_window(&self) -> &Window {
         &self.window
+    }
+
+    /// Where the window is now, to open there next time: `None` while it
+    /// is fullscreen or minimized (neither is a place to come back to).
+    /// A maximized window reports only that; the size and position it
+    /// returns to are the ones remembered before.
+    pub(crate) fn placement(&self) -> Option<ac_host::settings::GameWindowPlacement> {
+        if self.window.fullscreen().is_some() || self.minimized() {
+            return None;
+        }
+        if self.window.is_minimized() == Some(true) {
+            return None;
+        }
+        if self.window.is_maximized() {
+            return Some(ac_host::settings::GameWindowPlacement {
+                position: None,
+                size: None,
+                maximized: true,
+            });
+        }
+        let inner = self.window.inner_size();
+        let size = crate::display_mode::size_unit(HostOs::current())
+            .from_pixels((inner.width, inner.height), || self.window.scale_factor());
+        Some(ac_host::settings::GameWindowPlacement {
+            position: self.window.outer_position().ok().map(|p| (p.x, p.y)),
+            size: Some(size),
+            maximized: false,
+        })
     }
 
     pub(crate) fn adapter(&self) -> &AdapterSummary {
