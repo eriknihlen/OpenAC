@@ -307,6 +307,10 @@ pub struct Movement {
     in_portal_space: bool,
     /// A portal arrival waits for the attached window.
     arrival_held: bool,
+    /// The placement of a held arrival owes the server the movement it
+    /// sends on placing the body; it goes when the arrival completes
+    /// ([`Movement::send_arrival_movement`]), never from portal space.
+    arrival_movement_owed: bool,
     /// A portal arrival waits for its destination's collision (no window
     /// holds it): the teleport's placement waits in `pending_place`.
     destination_hold: bool,
@@ -514,6 +518,7 @@ impl Movement {
             interface_text: Vec::new(),
             in_portal_space: false,
             arrival_held: false,
+            arrival_movement_owed: false,
             destination_hold: false,
             pending_place: None,
             destination_loaded: false,
@@ -543,6 +548,23 @@ impl Movement {
     /// arriving (a newer teleport replaced it).
     pub fn set_arrival_held(&mut self, held: bool) {
         self.arrival_held = held;
+        if !held {
+            self.arrival_movement_owed = false;
+        }
+    }
+
+    /// The movement a held arrival's placement owed the server goes now,
+    /// as the arrival completes (just before the server hears it ended);
+    /// nothing when none is owed.
+    pub fn send_arrival_movement(&mut self, world: &World, outbox: &mut Outbox) {
+        if std::mem::take(&mut self.arrival_movement_owed) {
+            self.send_movement_now(world, outbox);
+        }
+    }
+
+    /// The arrival was refused: the movement its placement owed never goes.
+    pub fn discard_arrival_movement(&mut self) {
+        self.arrival_movement_owed = false;
     }
 
     /// A portal arrival no window holds waits for its destination's
@@ -792,6 +814,7 @@ impl Movement {
         self.last_frame = None;
         self.in_portal_space = false;
         self.arrival_held = false;
+        self.arrival_movement_owed = false;
         self.release_destination_hold();
         self.applied_stats = None;
         self.applied_pk = None;
@@ -2879,9 +2902,15 @@ impl Movement {
                 PlayerState::InWorld
             };
             self.auto_run = false;
-            let movement = c.capture_presentation_result();
-            self.outbound
-                .try_send_movement(outbox, c, &movement, &stamps);
+            if self.arrival_held {
+                // Nothing goes to the server from portal space: the
+                // movement waits for the arrival to complete.
+                self.arrival_movement_owed = true;
+            } else {
+                let movement = c.capture_presentation_result();
+                self.outbound
+                    .try_send_movement(outbox, c, &movement, &stamps);
+            }
             // The body is out of portal space (or waits for the window); the
             // transit owner tells the server (login complete) when the
             // arrival completes.

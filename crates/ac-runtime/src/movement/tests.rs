@@ -1155,6 +1155,44 @@ fn a_held_arrival_keeps_the_placed_body_in_portal_space_until_it_arrives() {
     assert!((moved - placed).truncate().length() > 1.0, "moves again");
 }
 
+/// A held arrival's placement sends the server nothing from portal space:
+/// the movement it owes goes when the arrival completes, before the
+/// server hears the teleport ended (a move sent while the server still
+/// has the character in portal space can leave it lost).
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_held_arrival_sends_its_placement_movement_only_when_it_arrives() {
+    let mut rig = Rig::entered();
+    rig.frames(2);
+    let (start, _, _) = rig.body();
+    rig.movement.take_outbound_records();
+    let to = ground_position(&rig, 0xA9B4_0000, start.x + 20.0, start.y);
+    teleport_to(&mut rig, to);
+    assert!(
+        !rig.movement
+            .take_outbound_records()
+            .iter()
+            .any(|r| r.kind == OutboundKind::MoveToState),
+        "no movement from portal space"
+    );
+    rig.movement.arrive();
+    rig.movement
+        .send_arrival_movement(&rig.world, &mut rig.outbox);
+    assert!(
+        rig.movement
+            .take_outbound_records()
+            .iter()
+            .any(|r| r.kind == OutboundKind::MoveToState),
+        "the owed movement goes on arrival"
+    );
+    rig.movement
+        .send_arrival_movement(&rig.world, &mut rig.outbox);
+    assert!(
+        rig.movement.take_outbound_records().is_empty(),
+        "and only once"
+    );
+}
+
 /// A creature beside the entered character, with its motion sent (so it
 /// gets a body).
 fn creature_beside(rig: &mut Rig, guid: u32, dx: f32, weenie: Option<ac_proto::PublicWeenieDesc>) {
