@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 
 use crate::json::{self, Member, Node, Value};
 
+mod game_window;
 mod layout;
 mod markup_controls;
 pub mod render_pack;
 mod sections;
 
+pub use game_window::GameWindowPlacement;
 pub use layout::{UiWindowLayout, UiWindowPlacement, UiWindowPosition};
 pub use markup_controls::MarkupControlKey;
 pub use render_pack::RenderPackSelection;

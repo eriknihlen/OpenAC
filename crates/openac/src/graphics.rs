@@ -257,6 +257,8 @@ impl DisplayPrefs {
             title: ac_render::title::product(),
             width,
             height,
+            position: None,
+            maximized: false,
             clear_color: ac_render::Color {
                 r: 0.25,
                 g: 0.35,

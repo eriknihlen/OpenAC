@@ -47,6 +47,7 @@ pub mod meshing;
 mod model_requests;
 pub mod nearby_dump;
 pub mod pacing;
+mod placement;
 pub mod platform;
 pub mod portal_space;
 pub mod profiler;

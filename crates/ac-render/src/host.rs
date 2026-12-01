@@ -34,6 +34,12 @@ pub struct WindowSpec {
     pub width: u32,
     /// Inner height: pixels, points on macOS (as the resolution picks).
     pub height: u32,
+    /// Where the window's outer top-left corner goes on the desktop, in
+    /// pixels; `None` lets the system place it. The host fills it from the
+    /// remembered placement.
+    pub position: Option<(i32, i32)>,
+    /// Open maximized (the host fills it from the remembered placement).
+    pub maximized: bool,
     /// The color every frame is cleared to (the sky until a sky is drawn).
     pub clear_color: wgpu::Color,
 }
@@ -414,6 +420,8 @@ impl WindowHost {
                 .options
                 .settings_file
                 .map(ac_host::settings::SettingsStore::new),
+            placement: ac_host::settings::GameWindowPlacement::default(),
+            placement_saver: crate::placement::PlacementSaver::default(),
         };
         self.event_loop.run_app(&mut app)?;
         Ok(())
@@ -462,6 +470,10 @@ struct HostApp {
     settings: ac_host::settings::PlayerSettings,
     /// Where they are saved.
     store: Option<ac_host::settings::SettingsStore>,
+    /// Where the game window was last, as saved (see [`crate::placement`]).
+    placement: ac_host::settings::GameWindowPlacement,
+    /// When that is saved again after a move or resize.
+    placement_saver: crate::placement::PlacementSaver,
 }
 
 impl HostApp {
@@ -485,6 +497,62 @@ impl HostApp {
                 store.path().display()
             )
         })
+    }
+
+    /// The remembered placement, read again from the settings file (another
+    /// client sharing the file may have saved it since), into `spec`: its
+    /// size instead of the resolution's, its position while that is still
+    /// on a monitor, and whether to open maximized. A fullscreen window
+    /// takes none of it.
+    fn place(&mut self, spec: &mut WindowSpec, event_loop: &ActiveEventLoop) {
+        if let Some(store) = &self.store {
+            let (placement, warning) = store.load_game_window();
+            if let Some(warning) = warning {
+                self.report(HostEvent::Notice(warning));
+            }
+            self.placement = placement;
+        }
+        if self.settings.display.fullscreen {
+            return;
+        }
+        let placement = self.placement;
+        if let Some((width, height)) = placement.size {
+            spec.width = width;
+            spec.height = height;
+        }
+        let monitors: Vec<crate::placement::MonitorArea> = event_loop
+            .available_monitors()
+            .map(|m| {
+                let (p, s) = (m.position(), m.size());
+                ((p.x, p.y), (s.width, s.height))
+            })
+            .collect();
+        spec.position = placement
+            .position
+            .filter(|&p| crate::placement::on_a_monitor(p, &monitors));
+        spec.maximized = placement.maximized;
+    }
+
+    /// Save where the open window is now, when that differs from what was
+    /// saved.
+    fn remember_placement(&mut self) {
+        self.placement_saver.clear();
+        let Some(now) = self.window.as_ref().and_then(AttachedWindow::placement) else {
+            return;
+        };
+        let merged = crate::placement::merge(self.placement, now);
+        if merged == self.placement {
+            return;
+        }
+        self.placement = merged;
+        if let Some(store) = &self.store
+            && let Err(error) = store.save_game_window(&merged)
+        {
+            self.report(HostEvent::Notice(format!(
+                "settings: cannot save the game window's place to {}: {error}",
+                store.path().display()
+            )));
+        }
     }
 
     fn report(&self, event: HostEvent) {
@@ -561,6 +629,8 @@ impl HostApp {
             spec.width = width;
             spec.height = height;
         }
+        self.place(&mut spec, event_loop);
+        let display = &self.settings.display;
         let graphics = GraphicsOptions {
             vsync: display.vsync,
             fullscreen: display.fullscreen,
@@ -600,6 +670,7 @@ impl HostApp {
     }
 
     fn close(&mut self, reason: DetachReason) {
+        self.remember_placement();
         if let Some(window) = self.window.take() {
             self.game_window.closed();
             let (frames_presented, failure) = window.close();
@@ -703,11 +774,19 @@ impl ApplicationHandler<HostCommand> for HostApp {
     /// A window whose surface gave no image is asked again once its wait
     /// is over; until then the loop sleeps.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if self.placement_saver.take_due(now) {
+            self.remember_placement();
+        }
         let pending = self
             .window
             .as_mut()
-            .and_then(|window| window.pending_retry(Instant::now()));
-        event_loop.set_control_flow(pending.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+            .and_then(|window| window.pending_retry(now));
+        let wake = match (pending, self.placement_saver.due()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
@@ -717,6 +796,7 @@ impl ApplicationHandler<HostCommand> for HostApp {
     /// A window still open when the loop ends outlives the loop's display
     /// connection: what holds the screen awake goes now, while it is open.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.remember_placement();
         if let Some(window) = self.window.as_mut() {
             window.release_screen();
         }
@@ -823,9 +903,13 @@ impl ApplicationHandler<HostCommand> for HostApp {
         };
         match event {
             WindowEvent::CloseRequested => self.feed(event_loop, AttachInput::WindowClosedByUser),
-            WindowEvent::Resized(size) => window.resize(size),
+            WindowEvent::Resized(size) => {
+                window.resize(size);
+                self.placement_saver.changed(Instant::now());
+            }
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 window.monitor_changed();
+                self.placement_saver.changed(Instant::now());
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // Notches away from the user (positive y) or toward, and
