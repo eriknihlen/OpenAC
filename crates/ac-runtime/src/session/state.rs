@@ -812,8 +812,12 @@ impl SessionState {
                 self.transit.rejection_count(),
                 snapshot.invariant_failure_count,
             ));
+            self.movement.discard_arrival_movement();
             self.transit.cancel(generation);
         } else {
+            // The movement the placement held back from portal space goes
+            // first, then login complete ends the teleport.
+            self.movement.send_arrival_movement(&self.world, outbox);
             if std::mem::take(&mut self.login_release_on_arrival) {
                 // The login complete a window held at login goes out now.
                 self.login_release = true;
