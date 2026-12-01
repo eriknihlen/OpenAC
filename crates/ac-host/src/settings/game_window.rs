@@ -72,18 +72,17 @@ impl SettingsStore {
 
     /// Write the game window's placement (the other sections are kept).
     pub fn save_game_window(&self, p: &GameWindowPlacement) -> std::io::Result<()> {
-        let mut fields: Vec<(&str, String)> = Vec::new();
+        let mut fields: Vec<(&str, String)> = vec![("maximized", bool_text(p.maximized))];
         if let Some((width, height)) = p.size {
-            fields.push(("height", height.to_string()));
-            fields.push(("maximized", bool_text(p.maximized)));
             fields.push(("width", width.to_string()));
-        } else {
-            fields.push(("maximized", bool_text(p.maximized)));
+            fields.push(("height", height.to_string()));
         }
         if let Some((x, y)) = p.position {
             fields.push(("x", x.to_string()));
             fields.push(("y", y.to_string()));
         }
+        // Written in name order, as the other sections are.
+        fields.sort_unstable_by_key(|&(name, _)| name);
         self.save_section(SECTION, &object_text(&fields))
     }
 }
