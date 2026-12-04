@@ -354,9 +354,12 @@ macro_rules! import_table {
             /// Speak a line to one object by its id (the object, then the
             /// text), as a tell to a listener picked in the world goes: it
             /// reaches creatures and non-player characters a tell by name
-            /// cannot. The text goes as it is (no command is read from
-            /// it). False when nothing was sent: no text, object 0, or no
-            /// connection.
+            /// cannot. The text goes as it is (untrimmed; no command is
+            /// read from it). False when nothing was sent: text that is
+            /// empty once trimmed, object 0, no connection, no game action
+            /// allowed yet (not in the world), or text too long for the
+            /// message (also written in the chat: "That could not be
+            /// sent").
             ChatTellObject = chat_tell_object((u32, String)) -> bool,
                 permission: Some($crate::Permission::Chat), window: false, since: (1, 15);
 

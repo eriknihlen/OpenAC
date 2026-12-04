@@ -499,8 +499,17 @@ fn a_plugin_tell_to_an_object_goes_out_as_the_chat_windows_picked_tell() {
         [ac_proto::chat::build_talk_direct(1, PROFESSOR, "level 3").unwrap()]
     );
 
+    // The player has picked someone else to talk to in the chat window.
     let mut state = in_world();
     let mut outbox = Outbox::new();
+    let bob = E::SetTellTarget {
+        name: "Bob".into(),
+        guid: 0x5000_0002,
+    };
+    state.command(SessionCommand::ChatEntry(bob), &mut outbox, true, CLOCKS);
+    // Longer than a short string's length field holds, so the message
+    // carries its long form.
+    let long = "x".repeat(70_000);
     with_binding(&mut state, &mut outbox, |b| {
         assert!(call::<calls::ChatTellObject>(
             b,
@@ -508,34 +517,41 @@ fn a_plugin_tell_to_an_object_goes_out_as_the_chat_windows_picked_tell() {
         ));
         assert!(call::<calls::ChatTellObject>(
             b,
-            &(PROFESSOR, "/tell Bob, hi ".into())
+            &(PROFESSOR, " /tell Bob, hi ".into())
         ));
+        assert!(call::<calls::ChatTellObject>(b, &(PROFESSOR, long.clone())));
     });
     assert_eq!(
         bodies(&mut outbox),
         [
             picked[0].clone(),
-            ac_proto::chat::build_talk_direct(2, PROFESSOR, "/tell Bob, hi ").unwrap(),
+            ac_proto::chat::build_talk_direct(2, PROFESSOR, " /tell Bob, hi ").unwrap(),
+            ac_proto::chat::build_talk_direct(3, PROFESSOR, &long).unwrap(),
         ]
     );
     // The chat entry's talk focus is the player's and stays as it was.
     let entry = state.communication.chat_entry();
-    assert_eq!((entry.tell_target(), entry.tell_target_guid()), (None, 0));
-    assert_ne!(entry.active_channel(), ChatChannelKind::Tell);
+    assert_eq!(
+        (entry.tell_target(), entry.tell_target_guid()),
+        (Some("Bob"), 0x5000_0002)
+    );
+    assert_eq!(entry.active_channel(), ChatChannelKind::Tell);
 }
 
-// The chat window's tell sends nothing for an empty line, for an object it
-// has no id for (0), or while no game action may go out; the plugin hears
-// false then.
+// The chat window's tell sends nothing for a line that is empty once
+// trimmed, for an object it has no id for (0), or while no game action may
+// go out; the plugin hears false then.
 #[test]
 fn a_plugin_tell_that_cannot_go_out_is_refused_and_not_sent() {
     let mut state = in_world();
     let mut outbox = Outbox::new();
     with_binding(&mut state, &mut outbox, |b| {
-        assert!(!call::<calls::ChatTellObject>(
-            b,
-            &(PROFESSOR, String::new())
-        ));
+        for blank in ["", " ", " \t\r\n "] {
+            assert!(
+                !call::<calls::ChatTellObject>(b, &(PROFESSOR, blank.into())),
+                "{blank:?}"
+            );
+        }
         assert!(!call::<calls::ChatTellObject>(b, &(0, "level 3".into())));
         b.link.as_mut().unwrap().active = false;
         assert!(!call::<calls::ChatTellObject>(

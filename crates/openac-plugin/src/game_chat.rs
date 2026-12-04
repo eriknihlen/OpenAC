@@ -23,10 +23,14 @@ impl Host<'_> {
     /// listener picked in the world: it reaches creatures and non-player
     /// characters (an NPC that answers what it is told), which a tell by
     /// name ([`Self::chat_submit`] with `/tell`) cannot. The text goes as it
-    /// is: no command is read from it, and no input interceptor is asked.
-    /// The client does not check that it knows the object; the server
-    /// answers as it does to the chat window. False when nothing was sent:
-    /// empty text, object 0, or no connection. Needs the `chat` permission
+    /// is: untrimmed, no command is read from it, and no input interceptor
+    /// is asked. The client does not check that it knows the object; the
+    /// server answers as it does to the chat window. False when nothing was
+    /// sent: text that is empty once trimmed (only spaces, as the chat
+    /// window sends nothing for one), object 0, no connection, no game
+    /// action allowed yet (connected but not in the world), or text too
+    /// long for the message (the client also writes "That could not be
+    /// sent" in the chat). Needs the `chat` permission
     /// and API 1.15 (a client older than 1.15 refuses to load a plugin that
     /// calls it).
     pub fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool {

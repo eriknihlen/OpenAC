@@ -286,11 +286,13 @@ impl Communication {
 
     /// Speak `text` to one object by its id, as a line to a listener
     /// picked in the world goes (the text as it is: no verb is read from
-    /// it). Whether it was sent: not without text, to object 0, or without
-    /// a connection.
+    /// it). Whether it was sent: not for text that is empty once trimmed,
+    /// to object 0, while no game action may go out, or for text the
+    /// message cannot carry.
     pub fn tell_object(&mut self, guid: u32, text: &str, out: &mut Outbound<'_>) -> bool {
-        // An empty line is never sent, as in `send_chat`.
-        if text.is_empty() {
+        // A line that is blank once trimmed is never sent, as the chat box
+        // sends nothing for one; any other goes untrimmed.
+        if text.trim().is_empty() {
             return false;
         }
         let chat = SendChat {

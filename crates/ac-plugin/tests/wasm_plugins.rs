@@ -153,10 +153,11 @@ impl SessionApi for FakeSession {
                 })
                 .map_err(|error| error.to_string())
             }
-            // Sent, as the session sends it, for text to any object but 0.
+            // Sent, as the session sends it, for text not blank once trimmed
+            // to any object but 0.
             Import::ChatTellObject => {
                 serve::<calls::ChatTellObject>(request, |(object_id, text)| {
-                    let sent = object_id != 0 && !text.is_empty();
+                    let sent = object_id != 0 && !text.trim().is_empty();
                     if sent {
                         self.tells.push((object_id, text));
                     }

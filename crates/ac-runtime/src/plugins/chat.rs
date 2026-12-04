@@ -133,7 +133,8 @@ impl PluginBinding<'_> {
 
     /// Speak a line to one object by its id, now, as the chat window does
     /// to a listener picked in the world (API 1.15). False when nothing
-    /// was sent: no text, object 0, or no connection.
+    /// was sent: text blank once trimmed, object 0, no connection, no game
+    /// action allowed, or text the message cannot carry.
     pub(super) fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool {
         let Some(link) = self.link.as_mut() else {
             return false;

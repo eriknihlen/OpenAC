@@ -188,11 +188,14 @@ one object by its id, the message the chat window sends to a listener picked
 in the world. Unlike a tell by name (`/tell` through `Host::chat_submit`),
 which reaches only players online, it reaches creatures and non-player
 characters, such as an NPC that answers what it is told. The text goes now
-and as it is: no command is read from it and no input interceptor is asked.
-The client does not check that it knows the object, as the chat window does
-not; the server answers. It answers false when nothing was sent (empty text,
-object 0, no connection), needs the `chat` permission, and a client older than
-1.15 refuses to load a plugin that calls it.
+and as it is: untrimmed, no command is read from it and no input interceptor
+is asked. The client does not check that it knows the object, as the chat
+window does not; the server answers. It answers false when nothing was sent:
+text that is empty once trimmed (the chat window sends nothing for a line of
+only spaces), object 0, no connection, no game action allowed yet (connected
+but not in the world), or text too long for the message (the client also
+writes "That could not be sent" in the chat). It needs the `chat` permission,
+and a client older than 1.15 refuses to load a plugin that calls it.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
