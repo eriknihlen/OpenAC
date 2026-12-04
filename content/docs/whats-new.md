@@ -12,6 +12,22 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.22 (2026-12-04)
+
+- A headless client no longer tells the server it moved while it is still
+  in portal space after a teleport, a recall or a death's respawn. It now
+  sends that message when it arrives, just before it says the teleport is
+  over. With 0.2.21, bots could be "lost" by the server after a recall,
+  until they logged in again.
+- The game window opens where it was when it last closed: the same size
+  and position, and maximized if it was. A position on a monitor that is
+  no longer connected is ignored. Fullscreen opens as before. Code by
+  PeterSoder.
+- Plugin API 1.15: a plugin can send a tell to an object by its id
+  (`chat_tell_object`), the way the chat window tells a picked target. NPCs
+  such as the spell professors only hear a tell sent that way. Plugins
+  built for older API versions load as before.
+
 ## OpenAC (Rust) 0.2.21 (2026-11-29)
 
 - A headless client (one without a window) now comes out of a teleport,
