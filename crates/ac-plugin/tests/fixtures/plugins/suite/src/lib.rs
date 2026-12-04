@@ -51,6 +51,11 @@
 //!   effect, <k> without end`: how many enchantments are on the character
 //!   (API 1.10), how many are in effect, and how many of all never run out.
 //!
+//! Chat:
+//! - `/<verb> tell <id> <text>` speaks the text (the words after the id,
+//!   joined by one space; none for no text) to the object with that decimal
+//!   id (API 1.15) and logs `<verb> tell <id>: <sent>`.
+//!
 //! Callbacks the client asks (they need the `chat` permission):
 //! - `/<verb> filter <scoped id>` installs a chat filter, and `/<verb>
 //!   intercept <scoped id>` an input interceptor, that call that service
@@ -208,6 +213,12 @@ impl Plugin for Suite {
                     "{verb} enchantments: {} on, {in_effect} in effect, {endless} without end",
                     all.len()
                 ));
+            }
+            ["tell", id, rest @ ..] => {
+                let object_id = id.parse::<u32>().unwrap_or(0);
+                let text = rest.join(" ");
+                let sent = host.chat_tell_object(object_id, &text);
+                host.info(&format!("{verb} tell {object_id}: {sent}"));
             }
             ["list"] => {
                 let ids: Vec<String> = host

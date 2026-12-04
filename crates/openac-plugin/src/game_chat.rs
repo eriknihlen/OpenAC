@@ -19,6 +19,20 @@ impl Host<'_> {
         self.call::<calls::ChatCompose>(&text.to_owned())
     }
 
+    /// Speak `text` to one object by its id, as the chat window does to a
+    /// listener picked in the world: it reaches creatures and non-player
+    /// characters (an NPC that answers what it is told), which a tell by
+    /// name ([`Self::chat_submit`] with `/tell`) cannot. The text goes as it
+    /// is: no command is read from it, and no input interceptor is asked.
+    /// The client does not check that it knows the object; the server
+    /// answers as it does to the chat window. False when nothing was sent:
+    /// empty text, object 0, or no connection. Needs the `chat` permission
+    /// and API 1.15 (a client older than 1.15 refuses to load a plugin that
+    /// calls it).
+    pub fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool {
+        self.call::<calls::ChatTellObject>(&(object_id, text.to_owned()))
+    }
+
     /// The player is typing into the chat entry, so held movement keys go
     /// to text rather than the character.
     pub fn chat_input_active(&mut self) -> bool {

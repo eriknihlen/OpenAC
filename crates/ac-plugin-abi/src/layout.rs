@@ -214,8 +214,45 @@ mod tests {
     /// value as 1.12: it added WebP to the image formats the client
     /// decodes, not a shape, and API 1.14 (the screen and the registered
     /// windows: two events and five imports; world drawings: one import)
-    /// changed it again.
-    const PUBLISHED: u64 = 0x8acd_8072_4077_387e;
+    /// changed it again, and API 1.15 (a tell to an object by its id, an
+    /// import) again.
+    const PUBLISHED: u64 = 0xe616_4573_d7d9_b946;
+
+    /// The fingerprint API 1.14 was published with.
+    const PUBLISHED_1_14: u64 = 0x8acd_8072_4077_387e;
+
+    /// API 1.14 is published: it keeps the fingerprint it was published
+    /// with, whatever later versions add.
+    #[test]
+    fn api_1_14_keeps_its_published_fingerprint() {
+        let v1_14 = fingerprint_at(ApiVersion::new(1, 14));
+        assert_eq!(
+            v1_14, PUBLISHED_1_14,
+            "API 1.14's layout changed (fingerprint {v1_14:016x}, published {PUBLISHED_1_14:016x}): \
+             mark what was added `since` the version that adds it"
+        );
+    }
+
+    /// The import API 1.15 added: a tell to an object by its id.
+    const API_1_15_TELL: [Import; 1] = [Import::ChatTellObject];
+
+    /// API 1.15 added only an import, marked `since`: a plugin built for
+    /// API 1.14 keeps 1.15's core shape, lacks the import, and has every
+    /// other import as it is now.
+    #[test]
+    fn api_1_14_plugins_keep_their_core_and_import_shapes() {
+        let v1_14 = ApiVersion::new(1, 14);
+        assert_eq!(core_shape(v1_14), CORE_SHAPE);
+        let section = PluginLayout::parse(&section_at(v1_14)).unwrap();
+        for import in Import::ALL {
+            let new = API_1_15_TELL.contains(import);
+            assert_eq!(import.since() == ApiVersion::new(1, 15), new, "{import:?}");
+            assert_eq!(import.shape_at(v1_14), import.shape(), "{import:?}");
+            let expected = (!new).then(|| import.shape());
+            assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
+        }
+        assert_ne!(section_at(v1_14), LAYOUT_SECTION_BYTES);
+    }
 
     /// The fingerprint API 1.12 was published with.
     const PUBLISHED_1_12: u64 = 0x4ae5_d2f7_29f5_02b6;
@@ -266,7 +303,7 @@ mod tests {
             let new = API_1_14_IMPORTS.contains(import);
             assert_eq!(import.since() == ApiVersion::new(1, 14), new, "{import:?}");
             assert_eq!(import.shape_at(v1_13), import.shape(), "{import:?}");
-            let expected = (!new).then(|| import.shape());
+            let expected = import.since().is_at_most(v1_13).then(|| import.shape());
             assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
         }
         assert_ne!(section_at(v1_13), LAYOUT_SECTION_BYTES);

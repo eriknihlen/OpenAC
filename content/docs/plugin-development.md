@@ -183,6 +183,16 @@ gets ([Window layouts](#window-layouts), [Holding windows out of
 sight](#holding-windows-out-of-sight)). It also added drawings to the marker
 layers: `MarkerLayer::set_drawings`, pictures a plugin paints itself and hangs
 over objects or at positions (see *Drawings* under World drawing).
+API 1.15 added `Host::chat_tell_object(object_id, text)`: it speaks a line to
+one object by its id, the message the chat window sends to a listener picked
+in the world. Unlike a tell by name (`/tell` through `Host::chat_submit`),
+which reaches only players online, it reaches creatures and non-player
+characters, such as an NPC that answers what it is told. The text goes now
+and as it is: no command is read from it and no input interceptor is asked.
+The client does not check that it knows the object, as the chat window does
+not; the server answers. It answers false when nothing was sent (empty text,
+object 0, no connection), needs the `chat` permission, and a client older than
+1.15 refuses to load a plugin that calls it.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -795,7 +805,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.14",
+  "apiVersion": "1.15",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -811,7 +821,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.14"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.15"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

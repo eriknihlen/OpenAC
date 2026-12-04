@@ -463,3 +463,90 @@ fn a_notice_heard_early_then_drained_unpublished_hides_no_later_notice() {
     let heard = super::chat::published_chat(&state.plugin_services.chat, &published);
     assert_eq!(chat_events(&heard), [format!("status: {BUSY}")]);
 }
+
+/// An NPC the client does not hold in its world: a tell by id is sent all
+/// the same, as from the chat window, and the server answers.
+const PROFESSOR: u32 = 0x8001_1124;
+
+// API 1.15: a plugin's tell to an object goes out as the message a line to
+// a listener picked in the chat window does, byte for byte, the text as it
+// is (no verb read from it), and the plugin hears that it was sent.
+#[test]
+fn a_plugin_tell_to_an_object_goes_out_as_the_chat_windows_picked_tell() {
+    use crate::communication::{ChatChannelKind, ChatEntryCommand as E};
+    let bodies = |outbox: &mut Outbox| outbox.drain().map(|o| o.body).collect::<Vec<_>>();
+
+    // The chat window: a listener picked in the world, then a plain line.
+    let mut window = in_world();
+    let mut outbox = Outbox::new();
+    for command in [
+        E::SetTellTarget {
+            name: "Professor of Creature Magic".into(),
+            guid: PROFESSOR,
+        },
+        E::Submit(Some("level 3".into())),
+    ] {
+        window.command(
+            SessionCommand::ChatEntry(command),
+            &mut outbox,
+            true,
+            CLOCKS,
+        );
+    }
+    let picked = bodies(&mut outbox);
+    assert_eq!(
+        picked,
+        [ac_proto::chat::build_talk_direct(1, PROFESSOR, "level 3").unwrap()]
+    );
+
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        assert!(call::<calls::ChatTellObject>(
+            b,
+            &(PROFESSOR, "level 3".into())
+        ));
+        assert!(call::<calls::ChatTellObject>(
+            b,
+            &(PROFESSOR, "/tell Bob, hi ".into())
+        ));
+    });
+    assert_eq!(
+        bodies(&mut outbox),
+        [
+            picked[0].clone(),
+            ac_proto::chat::build_talk_direct(2, PROFESSOR, "/tell Bob, hi ").unwrap(),
+        ]
+    );
+    // The chat entry's talk focus is the player's and stays as it was.
+    let entry = state.communication.chat_entry();
+    assert_eq!((entry.tell_target(), entry.tell_target_guid()), (None, 0));
+    assert_ne!(entry.active_channel(), ChatChannelKind::Tell);
+}
+
+// The chat window's tell sends nothing for an empty line, for an object it
+// has no id for (0), or while no game action may go out; the plugin hears
+// false then.
+#[test]
+fn a_plugin_tell_that_cannot_go_out_is_refused_and_not_sent() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        assert!(!call::<calls::ChatTellObject>(
+            b,
+            &(PROFESSOR, String::new())
+        ));
+        assert!(!call::<calls::ChatTellObject>(b, &(0, "level 3".into())));
+        b.link.as_mut().unwrap().active = false;
+        assert!(!call::<calls::ChatTellObject>(
+            b,
+            &(PROFESSOR, "level 3".into())
+        ));
+        b.link = None;
+        assert!(!call::<calls::ChatTellObject>(
+            b,
+            &(PROFESSOR, "level 3".into())
+        ));
+    });
+    assert!(outbox.is_empty());
+}

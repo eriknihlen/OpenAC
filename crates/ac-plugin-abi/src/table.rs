@@ -351,6 +351,14 @@ macro_rules! import_table {
             /// Remove one of the plugin's filters.
             ChatRemoveFilter = chat_remove_filter(u32) -> bool,
                 permission: Some($crate::Permission::Chat), window: false, since: (1, 0);
+            /// Speak a line to one object by its id (the object, then the
+            /// text), as a tell to a listener picked in the world goes: it
+            /// reaches creatures and non-player characters a tell by name
+            /// cannot. The text goes as it is (no command is read from
+            /// it). False when nothing was sent: no text, object 0, or no
+            /// connection.
+            ChatTellObject = chat_tell_object((u32, String)) -> bool,
+                permission: Some($crate::Permission::Chat), window: false, since: (1, 15);
 
             // ── D. Character ────────────────────────────────────────────
             /// The character in the world, or none.

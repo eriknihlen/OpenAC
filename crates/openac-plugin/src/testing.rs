@@ -68,6 +68,10 @@ pub struct FakeHost {
     pub submitted: Vec<String>,
     /// Lines posted to the transcript, in order.
     pub posted: Vec<ChatPost>,
+    /// Lines spoken to objects by id (`Host::chat_tell_object`), in order:
+    /// the object and the text, those the client sends (text, an object
+    /// other than 0).
+    pub told: Vec<(u32, String)>,
     /// Registered verbs.
     pub commands: Vec<CommandDef>,
     /// Every import called, in order.
@@ -750,6 +754,16 @@ impl Transport for FakeHost {
                 self.posted.push(post);
                 Vec::new()
             }
+            Import::ChatTellObject => {
+                let (object_id, text): (u32, String) = request(import, bytes);
+                // The client sends any text to any object but 0; it does
+                // not check that it knows the object.
+                let sent = object_id != 0 && !text.is_empty();
+                if sent {
+                    self.told.push((object_id, text));
+                }
+                reply(&sent)
+            }
             Import::CharacterInfo => reply(&self.character),
             Import::ServiceRegister => {
                 let offer: ServiceRegistration = request(import, bytes);
@@ -932,7 +946,7 @@ mod tests {
         host.enable(&mut plugin).unwrap();
         assert_eq!(
             host.logs,
-            vec![(LogLevel::Info, "test.recorder on API 1.14".to_owned())]
+            vec![(LogLevel::Info, "test.recorder on API 1.15".to_owned())]
         );
         host.tick(&mut plugin);
         assert!(host.type_line(&mut plugin, " @R waves "));
@@ -966,6 +980,27 @@ mod tests {
         assert_eq!(
             host.enable(&mut Recorder::default()),
             Err(already_registered("rec"))
+        );
+    }
+
+    // API 1.15: a tell to an object by id goes through the encoding as the
+    // object and the text; the fake sends what the client sends (text, an
+    // object other than 0) and records it.
+    #[test]
+    fn a_tell_to_an_object_is_recorded_when_the_client_would_send_it() {
+        let mut fake = FakeHost::new("test.tell");
+        let mut host = Host::with_transport(&mut fake);
+        assert!(host.chat_tell_object(0x8001_1124, "level 3"));
+        assert!(!host.chat_tell_object(0x8001_1124, ""));
+        assert!(!host.chat_tell_object(0, "level 3"));
+        assert_eq!(fake.told, [(0x8001_1124, "level 3".to_owned())]);
+        assert_eq!(
+            fake.requests::<calls::ChatTellObject>(),
+            [
+                (0x8001_1124, "level 3".to_owned()),
+                (0x8001_1124, String::new()),
+                (0, "level 3".to_owned()),
+            ]
         );
     }
 

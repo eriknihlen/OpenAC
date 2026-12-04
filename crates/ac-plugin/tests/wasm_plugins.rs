@@ -43,6 +43,8 @@ struct FakeSession {
     /// Answers the clock with the computer's (off: the default reply, all
     /// zero, which keeps census lines the same on every run).
     clock: bool,
+    /// The lines plugins spoke to objects by id: the object and the text.
+    tells: Vec<(u32, String)>,
 }
 
 /// A spell record as long as the retail table's: three strings.
@@ -148,6 +150,17 @@ impl SessionApi for FakeSession {
                             seconds_remaining: f64::INFINITY,
                         },
                     ]
+                })
+                .map_err(|error| error.to_string())
+            }
+            // Sent, as the session sends it, for text to any object but 0.
+            Import::ChatTellObject => {
+                serve::<calls::ChatTellObject>(request, |(object_id, text)| {
+                    let sent = object_id != 0 && !text.is_empty();
+                    if sent {
+                        self.tells.push((object_id, text));
+                    }
+                    sent
                 })
                 .map_err(|error| error.to_string())
             }
@@ -468,7 +481,7 @@ fn hello_runs_its_verb_chat_tick_and_window_events() {
     assert_eq!(
         api.messages("openac.hello"),
         vec![
-            "hello openac.hello enabled on API 1.14 (client 0.1.0), window attached: false",
+            "hello openac.hello enabled on API 1.15 (client 0.1.0), window attached: false",
             "plugin loaded: openac.hello (Hello)",
         ]
     );
@@ -679,15 +692,15 @@ fn an_api_version_this_client_does_not_support_is_refused() {
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.14""#,
         r#""apiVersion": "1.15""#,
+        r#""apiVersion": "1.16""#,
     );
     let mut api = FakeSession::default();
     let mut plugins = session(&[&root.0], None);
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.probe").unwrap(),
-        "plugin 'openac.probe' declares apiVersion 1.15, but this build supports 1.0..1.14"
+        "plugin 'openac.probe' declares apiVersion 1.16, but this build supports 1.0..1.15"
     );
 }
 
@@ -736,7 +749,7 @@ fn a_status_notice_reaches_only_plugins_built_for_api_1_1() {
 
     let root = Root::new("status-1-0");
     let folder = install(&root.0, "hello");
-    edit_manifest(&folder, r#""apiVersion": "1.14""#, r#""apiVersion": "1.0""#);
+    edit_manifest(&folder, r#""apiVersion": "1.15""#, r#""apiVersion": "1.0""#);
     let wasm = folder.join("hello.wasm");
     let layout = section_at(ApiVersion::new(1, 0));
     let built = std::fs::read(&wasm).unwrap();
@@ -850,7 +863,7 @@ fn load_probe_built_for(tag: &str, version: &str, layout: &[u8]) -> (Vec<String>
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.14""#,
+        r#""apiVersion": "1.15""#,
         &format!(r#""apiVersion": "{version}""#),
     );
     let wasm = folder.join("probe.wasm");
@@ -970,6 +983,38 @@ fn a_plugin_built_for_api_1_11_still_loads() {
     let v1_11 = ApiVersion::new(1, 11);
     let (loaded, error) = load_probe_built_for("probe-1-11", "1.11", &section_at(v1_11));
     assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
+}
+
+/// API 1.15 added only an import (a tell to an object by its id): `probe`
+/// as an API 1.14 SDK built it still loads.
+#[test]
+fn a_plugin_built_for_api_1_14_still_loads() {
+    let v1_14 = ApiVersion::new(1, 14);
+    let (loaded, error) = load_probe_built_for("probe-1-14", "1.14", &section_at(v1_14));
+    assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
+}
+
+/// API 1.15: a plugin speaks to an object by its id through a real module;
+/// the session hears the object and the text as the plugin gave them, and
+/// the plugin hears whether it was sent (not for no text, nor object 0).
+#[test]
+fn a_plugin_speaks_to_an_object_by_its_id() {
+    let (_root, mut plugins, mut api) = suite_session("tell-object", engine(), &["suite"]);
+    assert_eq!(plugins.loaded_ids(), ["openac.suite"]);
+    let (p, a) = (&mut plugins, &mut api);
+    assert_eq!(
+        order(p, a, "suite", "tell 2147553572 level 3"),
+        "suite tell 2147553572: true"
+    );
+    assert_eq!(
+        order(p, a, "suite", "tell 2147553572"),
+        "suite tell 2147553572: false"
+    );
+    assert_eq!(
+        order(p, a, "suite", "tell 0 level 3"),
+        "suite tell 0: false"
+    );
+    assert_eq!(api.tells, [(0x8001_1124, "level 3".to_owned())]);
 }
 
 /// API 1.10: a plugin reads every enchantment on the character through a
@@ -1521,7 +1566,7 @@ fn an_import_this_client_does_not_have_is_named_at_load() {
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.future").unwrap(),
-        "imports openac.teleport_anywhere, which API 1.14 of this client does not have (the plugin was \
+        "imports openac.teleport_anywhere, which API 1.15 of this client does not have (the plugin was \
          built for API 1.0)"
     );
 }
@@ -2822,7 +2867,7 @@ fn a_new_copy_this_client_cannot_run_leaves_the_running_copy_alone() {
             "requires openAC 9.0.0 or newer (this is 0.1.20)",
         ),
         (
-            r#""apiVersion": "1.14""#,
+            r#""apiVersion": "1.15""#,
             r#""apiVersion": "99.0""#,
             "needs plugin API version 99.0",
         ),
@@ -3569,8 +3614,8 @@ fn a_service_that_fails_as_another_plugin_stops_is_reported() {
 /// function a later one added is refused at load, even with a layout
 /// section that matches: the plugin would never hear the events that go
 /// with it. `suite` imports plugin services (API 1.7), the status
-/// board's subscriptions (API 1.8) and every enchantment on the
-/// character (API 1.10).
+/// board's subscriptions (API 1.8), every enchantment on the character
+/// (API 1.10) and a tell to an object by its id (API 1.15).
 #[test]
 fn an_import_newer_than_the_plugins_api_version_is_refused() {
     let error = forged_suite_error("service-forged-1-6", ApiVersion::new(1, 6));
@@ -3588,6 +3633,14 @@ fn an_import_newer_than_the_plugins_api_version_is_refused() {
         error.contains(
             "imports openac.character_all_enchantments, which API 1.10 added (the plugin was \
              built for API 1.9)"
+        ),
+        "{error}"
+    );
+    let error = forged_suite_error("tell-forged-1-14", ApiVersion::new(1, 14));
+    assert!(
+        error.contains(
+            "imports openac.chat_tell_object, which API 1.15 added (the plugin was built for \
+             API 1.14)"
         ),
         "{error}"
     );

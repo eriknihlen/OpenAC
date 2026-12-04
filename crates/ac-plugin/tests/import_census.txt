@@ -83,6 +83,7 @@ chat_add_interceptor chat
 chat_remove_interceptor chat
 chat_add_filter chat
 chat_remove_filter chat
+chat_tell_object chat
 character_info -
 character_experience -
 character_skills -

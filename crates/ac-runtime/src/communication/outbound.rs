@@ -271,7 +271,9 @@ impl Communication {
                     self.send_action(out, |seq| wire::build_talk(seq, &spoken));
                 }
             }
-            ChatChannelKind::Tell => self.send_tell(&chat, out),
+            ChatChannelKind::Tell => {
+                self.send_tell(&chat, out);
+            }
             ChatChannelKind::Allegiance if !self.turbine.enabled() => {
                 self.send_legacy_channel(ChatChannelKind::AllegianceBroadcast, &chat.text, out);
             }
@@ -282,22 +284,42 @@ impl Communication {
         }
     }
 
-    fn send_tell(&mut self, chat: &SendChat, out: &mut Outbound<'_>) {
+    /// Speak `text` to one object by its id, as a line to a listener
+    /// picked in the world goes (the text as it is: no verb is read from
+    /// it). Whether it was sent: not without text, to object 0, or without
+    /// a connection.
+    pub fn tell_object(&mut self, guid: u32, text: &str, out: &mut Outbound<'_>) -> bool {
+        // An empty line is never sent, as in `send_chat`.
+        if text.is_empty() {
+            return false;
+        }
+        let chat = SendChat {
+            channel: ChatChannelKind::Tell,
+            target_name: None,
+            text: text.to_owned(),
+            target_guid: guid,
+        };
+        self.send_tell(&chat, out)
+    }
+
+    /// Whether the tell was sent.
+    fn send_tell(&mut self, chat: &SendChat, out: &mut Outbound<'_>) -> bool {
         // An addressee picked in the world is aimed at by id, which reaches
         // creatures a name lookup cannot; it leaves the retell target alone.
         if chat.target_guid != 0 {
             let (guid, text) = (chat.target_guid, chat.text.as_str());
-            self.send_action(out, |seq| wire::build_talk_direct(seq, guid, text));
-            return;
+            return self.send_action(out, |seq| wire::build_talk_direct(seq, guid, text));
         }
         let Some(target) = chat.target_name.as_deref().filter(|t| !t.is_empty()) else {
-            return;
+            return false;
         };
-        if self.send_action(out, |seq| wire::build_tell(seq, target, &chat.text)) {
+        let sent = self.send_action(out, |seq| wire::build_tell(seq, target, &chat.text));
+        if sent {
             // The transcript line for our own tell comes back from the
             // server without the addressee, so the send records it.
             self.targets.note_outgoing_tell(target);
         }
+        sent
     }
 
     fn send_turbine(&mut self, channel: TurbineChannel, text: &str, out: &mut Outbound<'_>) {

@@ -555,6 +555,7 @@ impl SessionApi for PluginBinding<'_> {
             ChatCaptured => |after| self.chat_captured(after),
             ChatCompose => |text| self.chat_compose(&text),
             ChatIsInputActive => |()| self.chat_is_input_active(),
+            ChatTellObject => |(object_id, text)| self.chat_tell_object(object_id, &text),
             // M. Peers (the status board is the plugin host's).
             PeersClients => |()| self.peers_clients(),
             PeersAnnounceCast => |cast| self.peers_announce_cast(&cast),

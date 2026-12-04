@@ -131,6 +131,22 @@ impl PluginBinding<'_> {
         }
     }
 
+    /// Speak a line to one object by its id, now, as the chat window does
+    /// to a listener picked in the world (API 1.15). False when nothing
+    /// was sent: no text, object 0, or no connection.
+    pub(super) fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool {
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        self.state.tell_object(
+            object_id,
+            text,
+            link.outbox,
+            link.active,
+            link.clocks.wall_unix_ms,
+        )
+    }
+
     /// Every retained line above `after` (OpenAC `CaptureMessages`).
     pub(super) fn chat_captured(&self, after: u64) -> Vec<ChatLine> {
         self.state

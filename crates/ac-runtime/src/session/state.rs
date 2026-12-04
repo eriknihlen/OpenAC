@@ -2132,6 +2132,31 @@ impl SessionState {
         player
     }
 
+    /// Speak `text` to one object by its id for a plugin: the message and
+    /// the path a line to a listener picked in the chat window takes, the
+    /// text as it is (no verb read from it, no interceptor asked). Whether
+    /// it was sent.
+    pub(crate) fn tell_object(
+        &mut self,
+        guid: u32,
+        text: &str,
+        outbox: &mut Outbox,
+        active: bool,
+        wall: i64,
+    ) -> bool {
+        let player = self.player_facts_now();
+        let mut out = Outbound {
+            outbox,
+            player,
+            now_unix_ms: wall,
+            active,
+            options: &mut self.options,
+        };
+        let sent = self.communication.tell_object(guid, text, &mut out);
+        self.forward();
+        sent
+    }
+
     /// Type one line into the chat box (the chat entry's, or a login
     /// command): the runtime's own verbs first, then the chat box's
     /// routing. A line the plugins' interceptors hold is sent on later with
