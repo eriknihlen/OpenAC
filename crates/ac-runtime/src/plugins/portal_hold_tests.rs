@@ -283,8 +283,10 @@ fn recall(window: Option<f32>) -> Vec<(f32, u32)> {
 /// complete when a window's portal space would have ended (about 6.6 s
 /// after the start for a destination ready at once), not as soon as the
 /// destination's collision is in, and meanwhile what a session with a
-/// window sends: the placement's movement event and position when the
-/// player is placed, then nothing while the body waits in portal space.
+/// window sends: the placement's position when the player is placed, then
+/// nothing while the body waits in portal space; the placement's movement
+/// event goes as the arrival completes, just before login complete, never
+/// from portal space.
 #[test]
 #[ignore = "needs the retail dat files"]
 fn a_recall_without_a_window_tells_the_server_what_a_window_does_when_it_does() {
@@ -299,23 +301,20 @@ fn a_recall_without_a_window_tells_the_server_what_a_window_does_when_it_does() 
     println!("with a window: {windowed:?}");
     assert_eq!(*windowed.last().unwrap(), (arrived, LOGIN_COMPLETE));
     for sent in [&windowless, &windowed] {
-        let before_arrival = &sent[..sent.len() - 1];
+        let (in_portal_space, arrival) = sent.split_at(sent.len() - 2);
         // The window loads the destination's collision at once, the
         // session without one over a few passes (the body waits at the
         // destination meanwhile, and its position names it).
         assert!(
-            before_arrival
+            in_portal_space
                 .iter()
-                .all(|(at, a)| *at < 0.5 && (*a == MOVE_TO_STATE || *a == AUTONOMOUS_POSITION)),
-            "only the placement goes out before the arrival: {sent:?}"
+                .all(|(at, a)| *at < 0.5 && *a == AUTONOMOUS_POSITION),
+            "only the placement's position goes out in portal space: {sent:?}"
         );
         assert_eq!(
-            before_arrival
-                .iter()
-                .filter(|(_, a)| *a == MOVE_TO_STATE)
-                .count(),
-            1,
-            "the placement's movement event: {sent:?}"
+            arrival,
+            [(arrived, MOVE_TO_STATE), (arrived, LOGIN_COMPLETE)],
+            "the placement's movement event goes with the arrival: {sent:?}"
         );
     }
 }
