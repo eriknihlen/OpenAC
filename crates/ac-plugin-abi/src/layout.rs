@@ -217,10 +217,11 @@ mod tests {
     /// changed it again, API 1.15 (a tell to an object by its id, an
     /// import) again, and API 1.16 (opening a trade, reading the open
     /// question, appending to a stored file and a stored file's
-    /// modification time: four imports; the trade's other events, who last
-    /// cleared it, an enchantment's whole duration and caster:
+    /// modification time: four imports; the trade's other events, the
+    /// character's own acceptance and the server's reason for a close, who
+    /// last cleared it, an enchantment's whole duration and caster:
     /// `since`-marked variants and fields) again.
-    const PUBLISHED: u64 = 0x4ec4_5bc0_74b6_230d;
+    const PUBLISHED: u64 = 0xe2d0_8037_f975_8273;
 
     /// The fingerprint API 1.15 was published with.
     const PUBLISHED_1_15: u64 = 0xe616_4573_d7d9_b946;

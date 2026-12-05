@@ -1274,9 +1274,9 @@ impl Inventory {
                 self.trade_changed(ctx.world);
             }
             GameEventType::CLOSE_TRADE => {
-                parse_trade_word(payload)?;
+                let reason = parse_trade_word(payload)?;
                 let released = self.trade.view().partner_items.clone();
-                let marks = self.trade.apply_close();
+                let marks = self.trade.apply_close(reason);
                 mark(ctx.world, &marks);
                 release_partner_items(ctx.world, released);
                 self.interface(TRADE_CANCELLED);

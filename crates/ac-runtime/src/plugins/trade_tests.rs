@@ -122,8 +122,12 @@ fn trade_events_follow_the_trade_window() {
         trade_events(&mut state),
         [TradeEvent::Closed, TradeEvent::Opened((PLAYER, OTHER))]
     );
-    server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
-    assert_eq!(trade_events(&mut state), [TradeEvent::Closed]);
+    // The server's close says why, just before the close (API 1.16).
+    server(&mut state, GameEventType::CLOSE_TRADE, &[0x51]);
+    assert_eq!(
+        trade_events(&mut state),
+        [TradeEvent::CloseReason(0x51), TradeEvent::Closed]
+    );
 }
 
 /// The trade window as a plugin reads it now.
@@ -169,6 +173,7 @@ fn a_completed_trade_is_heard_then_cleared_in_each_players_own_name() {
                 TradeEvent::ItemAdded((GEM, true)),
                 TradeEvent::ItemAdded((ORE, false)),
                 TradeEvent::PartnerAccepted(them),
+                TradeEvent::OwnAccepted(me),
                 TradeEvent::Completed,
                 TradeEvent::Reset(me),
             ],
@@ -290,12 +295,58 @@ fn the_trades_other_steps_are_heard_in_the_servers_order() {
     server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
     assert_eq!(
         trade_events(&mut state),
-        [TradeEvent::Reset(PARTNER), TradeEvent::Closed]
+        [
+            TradeEvent::Reset(PARTNER),
+            TradeEvent::CloseReason(0),
+            TradeEvent::Closed
+        ]
     );
     // With no trade open, the trade's steps are not heard.
     server(&mut state, GameEventType::RESET_TRADE, &[PARTNER]);
     server(&mut state, GameEventType::WEENIE_ERROR, &[TRADE_COMPLETE]);
     assert!(trade_events(&mut state).is_empty());
+}
+
+// API 1.16: the character's own acceptance (the server's accept in the
+// player's name) is heard in the server's order, once until it is withdrawn,
+// cleared, or a staging change takes it down; the partner's stays
+// `PartnerAccepted`.
+#[test]
+fn the_characters_own_acceptance_is_heard_once_each_time() {
+    let mut state = in_world();
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    let _ = trade_events(&mut state);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    assert_eq!(trade_events(&mut state), [TradeEvent::OwnAccepted(PLAYER)]);
+    assert!(trade_state_now(&mut state).my_accepted);
+    server(&mut state, GameEventType::DECLINE_TRADE, &[PLAYER]);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PARTNER]);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    server(&mut state, GameEventType::CLEAR_TRADE_ACCEPTANCE, &[]);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[ORE, SIDE_PARTNER, 0],
+    );
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::AcceptanceWithdrawn(PLAYER),
+            TradeEvent::PartnerAccepted(PARTNER),
+            TradeEvent::OwnAccepted(PLAYER),
+            TradeEvent::AcceptancesCleared,
+            TradeEvent::OwnAccepted(PLAYER),
+            TradeEvent::ItemAdded((ORE, false)),
+            TradeEvent::OwnAccepted(PLAYER),
+        ]
+    );
 }
 
 // The trade closes and another opens and closes, all within one pass: each
@@ -331,10 +382,12 @@ fn two_trades_within_one_pass_are_heard_as_two() {
         trade_events(&mut state),
         [
             TradeEvent::ItemAdded((GEM, true)),
+            TradeEvent::CloseReason(0),
             TradeEvent::Closed,
             TradeEvent::Opened((PLAYER, OTHER)),
             TradeEvent::ItemAdded((ORE, false)),
             TradeEvent::Reset(OTHER),
+            TradeEvent::CloseReason(0),
             TradeEvent::Closed,
         ]
     );
@@ -348,7 +401,11 @@ fn two_trades_within_one_pass_are_heard_as_two() {
     server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
     assert_eq!(
         trade_events(&mut state),
-        [TradeEvent::Opened((PLAYER, PARTNER)), TradeEvent::Closed]
+        [
+            TradeEvent::Opened((PLAYER, PARTNER)),
+            TradeEvent::CloseReason(0),
+            TradeEvent::Closed
+        ]
     );
     assert!(trade_events(&mut state).is_empty());
 }

@@ -1682,6 +1682,8 @@ mod tests {
             TradeEvent::AcceptancesCleared,
             TradeEvent::ItemRefused((0x8000_0001, 0x0426)),
             TradeEvent::Completed,
+            TradeEvent::OwnAccepted(0x5000_0001),
+            TradeEvent::CloseReason(0x51),
         ];
         for kind in new {
             let event = Event::Trade(kind);

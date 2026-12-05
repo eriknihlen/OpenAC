@@ -205,8 +205,12 @@ It added the trade's other steps as `TradeEvent` kinds, heard in the order
 the server said them: `Reset(who)` (the trade was cleared: both sides'
 items and acceptances went, the window stays open), `ItemRemoved((item,
 mine))`, `AcceptanceWithdrawn(who)`, `AcceptancesCleared`,
-`ItemRefused((item, code))` and `Completed` (the items changed hands).
-After `Completed` the server clears the trade on each player's client in
+`ItemRefused((item, code))`, `Completed` (the items changed hands),
+`OwnAccepted(who)` (the character accepted, in its own id; the partner's
+acceptance is still `PartnerAccepted`) and `CloseReason(code)` (the reason
+code the server sent with its close, heard just before `Closed`; a trade
+that closes without a word from the server, such as one replaced by another
+trade, has none). After `Completed` the server clears the trade on each player's client in
 that player's own name, so a `Reset` naming the partner is the partner
 clearing it, and one naming the character after `Completed` is the end of a
 trade that went through. `TradeState` gained `last_reset_by`, who last

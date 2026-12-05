@@ -95,6 +95,15 @@ wire_union! {
         /// stays open; the server clears it next ([`Self::Reset`])
         /// (API 1.16).
         9 => Completed since (1, 16),
+        /// The character accepted (its own id, as the server named it);
+        /// the partner's acceptance stays [`Self::PartnerAccepted`]
+        /// (API 1.16).
+        10 => OwnAccepted(u32) since (1, 16),
+        /// The server closed the trade and said why: its reason code, as
+        /// it sent it. [`Self::Closed`] follows at once. A trade that
+        /// closes without a word from the server (another trade replacing
+        /// it, the session ending) has none (API 1.16).
+        11 => CloseReason(u32) since (1, 16),
     }
 }
 

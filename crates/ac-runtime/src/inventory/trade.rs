@@ -75,9 +75,10 @@ pub enum TradeHappening {
     /// A trade opened with this partner (one opening while another shows
     /// open replaces it).
     Opened(u32),
-    /// The open trade closed (either side, the server, or the session's
-    /// end).
-    Closed,
+    /// The open trade closed: with the reason code the server gave when
+    /// it closed it; none when the client forgot it without a word from
+    /// the server (the session's end).
+    Closed(Option<u32>),
     /// An item was staged: (item, on the player's side).
     Added(u32, bool),
     /// An item left the trade: (item, it was on the player's side).
@@ -195,9 +196,10 @@ impl TradeState {
         }
     }
 
-    /// Either side closed the window: everything goes.
-    pub fn apply_close(&mut self) -> Vec<TradeMark> {
-        self.clear()
+    /// The server closed the window, saying why (its reason code):
+    /// everything goes.
+    pub fn apply_close(&mut self, reason: u32) -> Vec<TradeMark> {
+        self.forget(Some(reason))
     }
 
     /// An item was staged: side 1 is the player's own offer coming back,
@@ -327,10 +329,16 @@ impl TradeState {
         self.note(TradeHappening::AcceptancesCleared);
     }
 
-    /// Session end or close: the trade is forgotten.
+    /// Session end: the trade is forgotten.
     pub fn clear(&mut self) -> Vec<TradeMark> {
+        self.forget(None)
+    }
+
+    /// The trade is forgotten; an open one is noted closed, with the
+    /// server's reason when it gave one.
+    fn forget(&mut self, reason: Option<u32>) -> Vec<TradeMark> {
         if self.view.open {
-            self.note(TradeHappening::Closed);
+            self.note(TradeHappening::Closed(reason));
         }
         let v = &self.view;
         let changed = v.open
@@ -459,12 +467,33 @@ mod tests {
     fn close_and_clear_converge_the_ledger() {
         let mut trade = registered();
         trade.apply_add(&add(ITEM_A, SIDE_SELF));
-        assert_eq!(trade.apply_close(), [(ITEM_A, 0)]);
+        assert_eq!(trade.apply_close(0x51), [(ITEM_A, 0)]);
         assert!(!trade.view().open);
         assert!(trade.view().self_items.is_empty());
         let mut trade = registered();
         trade.clear();
         assert!(!trade.view().open);
+    }
+
+    // The server's close is noted with its reason code; a trade forgotten
+    // at the session's end without a word from the server, with none; a
+    // close with no trade open is not noted.
+    #[test]
+    fn a_close_is_noted_with_the_servers_reason() {
+        let closes = |trade: &TradeState| -> Vec<TradeHappening> {
+            trade
+                .happenings_from(0)
+                .map(|(_, h)| h)
+                .filter(|h| matches!(h, TradeHappening::Closed(_)))
+                .collect()
+        };
+        let mut trade = registered();
+        trade.apply_close(0x51);
+        trade.apply_close(2);
+        assert_eq!(closes(&trade), [TradeHappening::Closed(Some(0x51))]);
+        let mut trade = registered();
+        trade.clear();
+        assert_eq!(closes(&trade), [TradeHappening::Closed(None)]);
     }
 
     #[test]

@@ -1157,16 +1157,24 @@ fn a_new_trade_event_kind_reaches_only_plugins_built_for_api_1_16() {
         Event::Trade(TradeEvent::ItemAdded((0x8000_0001, true))),
         Event::Trade(TradeEvent::ItemRemoved((0x8000_0001, true))),
         Event::Trade(TradeEvent::AcceptanceWithdrawn(0x5000_0002)),
+        Event::Trade(TradeEvent::PartnerAccepted(0x5000_0002)),
+        Event::Trade(TradeEvent::OwnAccepted(0x5000_000A)),
         Event::Trade(TradeEvent::AcceptancesCleared),
         Event::Trade(TradeEvent::ItemRefused((0x8000_0001, 0x0426))),
         Event::Trade(TradeEvent::Completed),
         Event::Trade(TradeEvent::Reset(0x5000_000A)),
+        Event::Trade(TradeEvent::CloseReason(0x51)),
         Event::Trade(TradeEvent::Closed),
     ];
     let old = |event: &Event| {
         matches!(
             event,
-            Event::Trade(TradeEvent::Opened(_) | TradeEvent::ItemAdded(_) | TradeEvent::Closed)
+            Event::Trade(
+                TradeEvent::Opened(_)
+                    | TradeEvent::ItemAdded(_)
+                    | TradeEvent::PartnerAccepted(_)
+                    | TradeEvent::Closed
+            )
         )
     };
     for version in [ApiVersion::new(1, 15), API_CURRENT] {
