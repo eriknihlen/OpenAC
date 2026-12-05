@@ -67,6 +67,13 @@ pub trait DatSource {
     /// two-level surface texture is drawn from
     /// (`SurfaceTexture::source_level`).
     fn has_high_res(&self) -> bool;
+
+    /// The render surface a surface texture is drawn from with these dats:
+    /// its level for the high-resolution dat, or its reduced image when no
+    /// dat holds the full-detail one (`DatCollection::texture_source`).
+    fn texture_source(&self, texture: &ac_dat::objects::SurfaceTexture) -> Option<u32> {
+        texture.source_level(self.has_high_res())
+    }
 }
 
 impl DatSource for CachedDats {
@@ -80,6 +87,10 @@ impl DatSource for CachedDats {
     fn has_high_res(&self) -> bool {
         CachedDats::has_high_res(self)
     }
+
+    fn texture_source(&self, texture: &ac_dat::objects::SurfaceTexture) -> Option<u32> {
+        CachedDats::texture_source(self, texture)
+    }
 }
 
 impl DatSource for DatCollection {
@@ -92,6 +103,10 @@ impl DatSource for DatCollection {
 
     fn has_high_res(&self) -> bool {
         DatCollection::has_high_res(self)
+    }
+
+    fn texture_source(&self, texture: &ac_dat::objects::SurfaceTexture) -> Option<u32> {
+        DatCollection::texture_source(self, texture)
     }
 }
 
