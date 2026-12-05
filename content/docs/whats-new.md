@@ -12,6 +12,27 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.23 (2026-12-05)
+
+- Plugin API 1.16, made for the new
+  [DoThingsBot](https://github.com/eriknihlen/openac-dothingsbot) plugin
+  (trevis's tinker, buff, craft and portal bot, ported to OpenAC). A plugin
+  can now:
+  - ask another player for a trade, and hear every step of it: an item
+    taken back or refused, its own acceptance, an acceptance withdrawn or
+    cleared, the trade completed, who cleared it, and why the server
+    closed it;
+  - see how long each of the character's enchantments lasts in all, and
+    who cast it;
+  - read the yes/no question the server has open (such as the craft
+    success question) and answer it;
+  - stop the character the way the stop key does;
+  - add lines to the end of a saved file, and see when a saved file last
+    changed.
+- A trade acceptance that comes again after an item was refused (an
+  attuned item) now reaches plugins; before, the second one was lost.
+- Plugins built for older API versions load and behave as before.
+
 ## OpenAC (Rust) 0.2.22 (2026-12-04)
 
 - A headless client no longer tells the server it moved while it is still
