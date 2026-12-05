@@ -74,7 +74,9 @@ fn trade_commands_need_an_open_trade_and_an_item() {
 }
 
 // OpenAC `PollRaisesOpenedClosedAndItemAddedFromStateTransitions`,
-// `PollRaisesPartnerTradeAcceptedOnlyOnTheRisingEdge` and
+// `PollRaisesPartnerTradeAcceptedOnlyOnTheRisingEdge` (except that every
+// accept the server reports is heard: see
+// `an_acceptance_the_server_took_down_unseen_is_heard_again`) and
 // `APartnerSwapWithinOneOpenWindowClosesTheOldTradeAndOpensTheNew`.
 #[test]
 fn trade_events_follow_the_trade_window() {
@@ -112,7 +114,10 @@ fn trade_events_follow_the_trade_window() {
         [TradeEvent::PartnerAccepted(PARTNER)]
     );
     server(&mut state, GameEventType::ACCEPT_TRADE, &[PARTNER]);
-    assert!(trade_events(&mut state).is_empty());
+    assert_eq!(
+        trade_events(&mut state),
+        [TradeEvent::PartnerAccepted(PARTNER)]
+    );
     server(
         &mut state,
         GameEventType::REGISTER_TRADE,
@@ -307,47 +312,74 @@ fn the_trades_other_steps_are_heard_in_the_servers_order() {
     assert!(trade_events(&mut state).is_empty());
 }
 
-// API 1.16: the character's own acceptance (the server's accept in the
-// player's name) is heard in the server's order, once until it is withdrawn,
-// cleared, or a staging change takes it down; the partner's stays
-// `PartnerAccepted`.
+// API 1.16: every acceptance the server reports is heard, the character's
+// own as `OwnAccepted` and the partner's as `PartnerAccepted`, in the
+// server's order. The server takes both acceptances down whenever either
+// player offers an item, also one it refuses, and tells only the offering
+// player, and then only that the item was refused: so a second accept from
+// the same side after such a refusal is a new accept and must be heard.
 #[test]
-fn the_characters_own_acceptance_is_heard_once_each_time() {
+fn an_acceptance_the_server_took_down_unseen_is_heard_again() {
     let mut state = in_world();
     server(
         &mut state,
         GameEventType::REGISTER_TRADE,
         &[PLAYER, PARTNER, 0, 0],
     );
-    let _ = trade_events(&mut state);
-    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
-    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
-    assert_eq!(trade_events(&mut state), [TradeEvent::OwnAccepted(PLAYER)]);
-    assert!(trade_state_now(&mut state).my_accepted);
-    server(&mut state, GameEventType::DECLINE_TRADE, &[PLAYER]);
-    server(&mut state, GameEventType::ACCEPT_TRADE, &[PARTNER]);
-    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
-    server(&mut state, GameEventType::CLEAR_TRADE_ACCEPTANCE, &[]);
-    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
     server(
         &mut state,
         GameEventType::ADD_TO_TRADE,
         &[ORE, SIDE_PARTNER, 0],
     );
+    let _ = trade_events(&mut state);
+    // The character accepts, offers an attuned item the server refuses
+    // (both acceptances fall, unsaid), and accepts again.
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    server(
+        &mut state,
+        GameEventType::TRADE_FAILURE,
+        &[GEM, ATTUNED_ITEM],
+    );
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::OwnAccepted(PLAYER),
+            TradeEvent::ItemRefused((GEM, ATTUNED_ITEM)),
+            TradeEvent::OwnAccepted(PLAYER),
+        ]
+    );
+    assert!(trade_state_now(&mut state).my_accepted);
+    // The partner accepts, offers an attuned item the server refuses (this
+    // client hears nothing of it), and accepts again.
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PARTNER]);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PARTNER]);
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::PartnerAccepted(PARTNER),
+            TradeEvent::PartnerAccepted(PARTNER),
+        ]
+    );
+    // A withdrawn acceptance and a clear come between accepts as the
+    // server said them.
+    server(&mut state, GameEventType::DECLINE_TRADE, &[PLAYER]);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
+    server(&mut state, GameEventType::CLEAR_TRADE_ACCEPTANCE, &[]);
     server(&mut state, GameEventType::ACCEPT_TRADE, &[PLAYER]);
     assert_eq!(
         trade_events(&mut state),
         [
             TradeEvent::AcceptanceWithdrawn(PLAYER),
-            TradeEvent::PartnerAccepted(PARTNER),
             TradeEvent::OwnAccepted(PLAYER),
             TradeEvent::AcceptancesCleared,
-            TradeEvent::OwnAccepted(PLAYER),
-            TradeEvent::ItemAdded((ORE, false)),
             TradeEvent::OwnAccepted(PLAYER),
         ]
     );
 }
+
+/// The failure code the server sends with an attuned item it refuses.
+const ATTUNED_ITEM: u32 = 0x0426;
 
 // The trade closes and another opens and closes, all within one pass: each
 // is heard as its own trade, with its own steps.

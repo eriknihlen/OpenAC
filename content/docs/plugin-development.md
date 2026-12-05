@@ -207,11 +207,16 @@ items and acceptances went, the window stays open), `ItemRemoved((item,
 mine))`, `AcceptanceWithdrawn(who)`, `AcceptancesCleared`,
 `ItemRefused((item, code))`, `Completed` (the items changed hands),
 `OwnAccepted(who)` (the character accepted, in its own id; the partner's
-acceptance is still `PartnerAccepted`) and `CloseReason(code)` (the reason
-code the server sent with its close, heard just before `Closed`; a trade
-that closes without a word from the server, such as one replaced by another
-trade, has none). After `Completed` the server clears the trade on each player's client in
-that player's own name, so a `Reset` naming the partner is the partner
+acceptance is still `PartnerAccepted`) and `CloseReason(code)` (the
+reason code the server sent with its close, heard just before `Closed`).
+A trade that closes without a word from the server, such as one replaced
+by another trade, has no `CloseReason`. Every acceptance the server
+reports is heard, a second one from the same side too: the server takes
+both acceptances down when either player offers an item, even one it
+refuses, without telling the other player, so an accept after that is a
+new one. After `Completed` the server clears the trade on each player's
+client in that player's own name, so a `Reset` naming the partner is the
+partner
 clearing it, and one naming the character after `Completed` is the end of a
 trade that went through. `TradeState` gained `last_reset_by`, who last
 cleared the open trade (0 for no one since it opened). A plugin built for an
@@ -232,14 +237,16 @@ message even when it stood still; call it once, not every tick. A plugin
 built for an older version keeps what the call did then: only the moves
 under way end. `Host::stop_moving_channel` still ends one move only.
 API 1.16 also added two storage calls, with the rules of the others (the
-plugin's own files are read only; a key is relative, without `..` or `\`):
+plugin's own files are read only; a key is relative, not blank, and has no
+`..`, `\` or `:`):
 `Host::storage_append(place, key, bytes)` and
 `Host::storage_append_text(place, key, text)` (UTF-8, no byte order mark)
 add to the end of the file under the key, creating it and its folders when
 missing. Unlike `storage_write`, which replaces the file atomically, an
 append leaves what is there and writes only the new bytes, so a log that
-grows all day is not written whole on every flush (a crash can leave a
-partly written last line). `Host::storage_modified(place, key)` is when
+grows all day is not written whole on every flush. It is not atomic: an
+append that fails part way (a full disk, a crash) can leave some of its
+bytes, a partly written last line. `Host::storage_modified(place, key)` is when
 the file under the key was last changed, in milliseconds since 1970-01-01
 UTC (`None` when there is no file), so a plugin can order what
 `storage_list` lists by time, newest first. A client older than 1.16

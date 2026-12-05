@@ -1070,7 +1070,8 @@ macro_rules! import_table {
                 permission: None, window: false, since: (1, 0);
             /// Add bytes to the end of what is stored under a key, the file
             /// (and its folders) created when missing: what is there stays,
-            /// so a file that grows is not written whole again.
+            /// so a file that grows is not written whole again. Not atomic:
+            /// one that fails part way can leave some of the bytes.
             StorageAppend = storage_append($crate::storage::StorageWrite)
                 -> Result<(), String> = Err("storage is unavailable".to_owned()),
                 permission: None, window: false, since: (1, 16);

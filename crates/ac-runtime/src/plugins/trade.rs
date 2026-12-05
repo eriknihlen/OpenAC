@@ -24,9 +24,6 @@ use crate::session::{SessionCommand, SessionState};
 pub struct TradeWatch {
     open: bool,
     partner: u32,
-    partner_accepted: bool,
-    /// The character's own acceptance was reported.
-    self_accepted: bool,
     /// The number of the first trade happening not yet reported.
     next_happening: u64,
     self_items: HashSet<u32>,
@@ -48,8 +45,6 @@ impl TradeWatch {
     fn reset_trade(&mut self) {
         self.self_items.clear();
         self.partner_items.clear();
-        self.partner_accepted = false;
-        self.self_accepted = false;
     }
 
     /// The trade reported open closed; the reason the server gave, when it
@@ -76,8 +71,11 @@ impl TradeWatch {
     }
 
     /// One happening of the trade window as plugins hear it: nothing for
-    /// one that tells them nothing new (an offer echoed again, a second
-    /// accept by the same side) or that comes with no trade reported open.
+    /// an offer echoed again, or for one that comes with no trade reported
+    /// open. Every acceptance the server reports is heard: it reports one
+    /// per accept, and it can take acceptances down without a word to this
+    /// client (an item the partner offered and it refused), so a second
+    /// accept from the same side is a new one, not an echo.
     fn hear(&mut self, happening: TradeHappening, player: u32, out: &mut Vec<Event>) {
         match happening {
             TradeHappening::Opened(partner) => return self.open(partner, player, out),
@@ -96,9 +94,6 @@ impl TradeWatch {
                 if !side.insert(item) {
                     return;
                 }
-                // A staging change withdraws both acceptances.
-                self.partner_accepted = false;
-                self.self_accepted = false;
                 TradeEvent::ItemAdded((item, own))
             }
             TradeHappening::Removed(item, own) => {
@@ -106,37 +101,14 @@ impl TradeWatch {
                 self.partner_items.remove(&item);
                 TradeEvent::ItemRemoved((item, own))
             }
-            TradeHappening::Accepted(who) if who == player => {
-                if self.self_accepted {
-                    return;
-                }
-                self.self_accepted = true;
-                TradeEvent::OwnAccepted(who)
-            }
-            TradeHappening::Accepted(who) => {
-                if self.partner_accepted {
-                    return;
-                }
-                self.partner_accepted = true;
-                TradeEvent::PartnerAccepted(who)
-            }
-            TradeHappening::Declined(who) => {
-                if who == player {
-                    self.self_accepted = false;
-                } else {
-                    self.partner_accepted = false;
-                }
-                TradeEvent::AcceptanceWithdrawn(who)
-            }
+            TradeHappening::Accepted(who) if who == player => TradeEvent::OwnAccepted(who),
+            TradeHappening::Accepted(who) => TradeEvent::PartnerAccepted(who),
+            TradeHappening::Declined(who) => TradeEvent::AcceptanceWithdrawn(who),
             TradeHappening::Reset(who) => {
                 self.reset_trade();
                 TradeEvent::Reset(who)
             }
-            TradeHappening::AcceptancesCleared => {
-                self.partner_accepted = false;
-                self.self_accepted = false;
-                TradeEvent::AcceptancesCleared
-            }
+            TradeHappening::AcceptancesCleared => TradeEvent::AcceptancesCleared,
             TradeHappening::Refused(item, reason) => {
                 self.self_items.remove(&item);
                 self.partner_items.remove(&item);
@@ -153,7 +125,8 @@ impl TradeWatch {
 /// vendor observer): every trade's opening, steps and close, in the order
 /// the server said them, each with its own trade, even several in one pass
 /// (a trade opening while one shows open, a partner swap, is a close then
-/// an open; each side's acceptance and a newly offered item once each); a
+/// an open; every acceptance the server reports, and a newly offered item
+/// once); a
 /// vendor opening clears the
 /// plugin's lists, closing clears them and drops a pending transaction;
 /// using the vendor already open opens it again, keeping the lists and

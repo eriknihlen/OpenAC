@@ -69,14 +69,6 @@
 //!   joined by one space; none for no text) to the object with that decimal
 //!   id (API 1.15) and logs `<verb> tell <id>: <sent>`.
 //!
-//! Storage (API 1.16):
-//! - `/<verb> append <root> <key> <text>` adds the text (the words after
-//!   the key, joined by one space) and a line break to the file under the
-//!   key, in the plugin's data (`data`) or its own files (`files`), and
-//!   logs `<verb> append <key>: <result>`.
-//! - `/<verb> modified <key>` logs `<verb> modified <key>: <result>`, the
-//!   modification time of the file under the key in the plugin's data.
-//!
 //! Callbacks the client asks (they need the `chat` permission):
 //! - `/<verb> filter <scoped id>` installs a chat filter, and `/<verb>
 //!   intercept <scoped id>` an input interceptor, that call that service
@@ -94,7 +86,6 @@
 
 use openac_plugin::items::{LootAction, LootClassification, LootContext};
 use openac_plugin::services::MAX_PAYLOAD;
-use openac_plugin::storage::{StoragePlace, StorageRoot};
 use openac_plugin::{Callback, CallbackAnswer, Event, Host, InterceptDecision, Plugin, StartInfo};
 
 #[derive(Default)]
@@ -263,21 +254,6 @@ impl Plugin for Suite {
                     |q| format!("{} {} {}", q.context_id, q.kind, q.text),
                 );
                 host.info(&format!("{verb} dialog: {text}"));
-            }
-            ["append", root, key, rest @ ..] => {
-                let root = if *root == "files" {
-                    StorageRoot::PluginFiles
-                } else {
-                    StorageRoot::PluginData
-                };
-                let line = format!("{}\n", rest.join(" "));
-                let appended = host.storage_append_text(&StoragePlace::global(root), key, &line);
-                host.info(&format!("{verb} append {key}: {appended:?}"));
-            }
-            ["modified", key] => {
-                let place = StoragePlace::global(StorageRoot::PluginData);
-                let modified = host.storage_modified(&place, key);
-                host.info(&format!("{verb} modified {key}: {modified:?}"));
             }
             ["tell", id, rest @ ..] => {
                 let object_id = id.parse::<u32>().unwrap_or(0);

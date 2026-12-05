@@ -69,7 +69,9 @@ wire_union! {
         0 => Opened((u32, u32)),
         /// The trade closed.
         1 => Closed,
-        /// The partner accepted (the partner's id).
+        /// The partner accepted (the partner's id): each accept the server
+        /// reports, a second one too (the server can take acceptances down
+        /// without telling this client).
         2 => PartnerAccepted(u32),
         /// An item was offered: (item, offered by the character).
         3 => ItemAdded((u32, bool)),
@@ -96,13 +98,15 @@ wire_union! {
         /// (API 1.16).
         9 => Completed since (1, 16),
         /// The character accepted (its own id, as the server named it);
-        /// the partner's acceptance stays [`Self::PartnerAccepted`]
-        /// (API 1.16).
+        /// each accept the server reports, as for the partner's, which
+        /// stays [`Self::PartnerAccepted`] (API 1.16).
         10 => OwnAccepted(u32) since (1, 16),
         /// The server closed the trade and said why: its reason code, as
         /// it sent it. [`Self::Closed`] follows at once. A trade that
         /// closes without a word from the server (another trade replacing
-        /// it, the session ending) has none (API 1.16).
+        /// it, the session ending) has none, and so does one whose close
+        /// the client heard only from the window, when more of the trade's
+        /// steps came in one update than it keeps (256) (API 1.16).
         11 => CloseReason(u32) since (1, 16),
     }
 }

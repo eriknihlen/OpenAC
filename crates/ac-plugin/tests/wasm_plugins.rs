@@ -384,44 +384,82 @@ fn a_plugin_stores_text_in_its_own_folder() {
     plugins.shutdown(&mut api);
 }
 
-/// Appending and modification times (API 1.16) through a real plugin: the
-/// first append creates the file and its folder, the next adds to its end
-/// (as UTF-8 without a byte order mark); the file's modification time is
-/// the file system's in Unix milliseconds, none for a file that is not
-/// there; the plugin's own files and a key that climbs out are refused.
+/// Appending and modification times (API 1.16) through a real module (the
+/// parity relay, which calls a client function by name): the first append
+/// creates the file and its folder, the next adds to its end; the file's
+/// modification time is the file system's in Unix milliseconds, none for a
+/// file that is not there; the plugin's own files and a key that climbs out
+/// are refused, and nothing is written for them.
 #[test]
 fn a_plugin_appends_to_a_stored_file_and_reads_its_modification_time() {
+    use ac_plugin::abi::storage::{StorageKey, StoragePlace, StorageRoot, StorageWrite};
     let root = Root::new("append-plugins");
     let data = Root::new("append-data");
-    let package = install(&root.0, "suite");
-    let mut options = options(&[&root.0], Some(&["openac.suite"]));
+    let package = install(&root.0, "parity");
+    let mut options = options(&[&root.0], Some(&["openac.parity"]));
     options.storage = ac_plugin::storage::StorageRoots {
         plugin_data: Some(data.0.clone()),
         profiles: None,
     };
     let mut plugins = PluginSession::new(engine(), options);
-    let mut api = FakeSession {
-        clock: true,
-        ..FakeSession::default()
-    };
+    let mut api = FakeSession::default();
     plugins.start(&mut api);
-    assert_eq!(plugins.loaded_ids(), ["openac.suite"]);
-    let (p, a) = (&mut plugins, &mut api);
+    assert_eq!(plugins.loaded_ids(), ["openac.parity"]);
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    };
+    let mut seq = 0;
+    let mut reply = |import: Import, request: Vec<u8>| -> Vec<u8> {
+        seq += 1;
+        let line = format!("/parity call {seq} {} {}", import.name(), hex(&request));
+        assert!(plugins.handle_line(&line, &mut api));
+        let prefix = format!("parity reply {seq} ");
+        let messages = api.messages("openac.parity");
+        let answer = messages
+            .iter()
+            .find_map(|m| m.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("no reply {seq}: {messages:?}"));
+        unhex(answer)
+    };
+    let data_place = StoragePlace::global(StorageRoot::PluginData);
+    let append = |place: &StoragePlace, key: &str, text: &str| {
+        StorageWrite {
+            place: place.clone(),
+            key: key.into(),
+            bytes: text.as_bytes().to_vec(),
+        }
+        .to_bytes()
+    };
+    let key = |key: &str| {
+        StorageKey {
+            place: data_place.clone(),
+            key: key.into(),
+        }
+        .to_bytes()
+    };
+    let appended = |bytes: Vec<u8>| Result::<(), String>::from_bytes(&bytes).unwrap();
+    let modified = |bytes: Vec<u8>| Result::<Option<i64>, String>::from_bytes(&bytes).unwrap();
+
     assert_eq!(
-        order(p, a, "suite", "modified logs/day.log"),
-        "suite modified logs/day.log: Ok(None)"
+        modified(reply(Import::StorageModified, key("logs/day.log"))),
+        Ok(None)
     );
-    assert_eq!(
-        order(p, a, "suite", "append data logs/day.log first line"),
-        "suite append logs/day.log: Ok(())"
-    );
-    assert_eq!(
-        order(p, a, "suite", "append data logs/day.log second \u{e5}"),
-        "suite append logs/day.log: Ok(())"
-    );
+    for line in ["first line\n", "second \u{e5}\n"] {
+        assert_eq!(
+            appended(reply(
+                Import::StorageAppend,
+                append(&data_place, "logs/day.log", line)
+            )),
+            Ok(())
+        );
+    }
     let file = data
         .0
-        .join("openac.suite")
+        .join("openac.parity")
         .join(ac_host::paths::PLUGIN_FILES_FOLDER_NAME)
         .join("logs")
         .join("day.log");
@@ -437,23 +475,34 @@ fn a_plugin_appends_to_a_stored_file_and_reads_its_modification_time() {
         .unwrap()
         .as_millis();
     assert_eq!(
-        order(p, a, "suite", "modified logs/day.log"),
-        format!("suite modified logs/day.log: Ok(Some({on_disk}))")
+        modified(reply(Import::StorageModified, key("logs/day.log"))),
+        Ok(Some(i64::try_from(on_disk).unwrap()))
     );
     assert_eq!(
-        order(p, a, "suite", "append files day.log x"),
-        "suite append day.log: Err(\"the plugin's own files are read only\")"
+        appended(reply(
+            Import::StorageAppend,
+            append(
+                &StoragePlace::global(StorageRoot::PluginFiles),
+                "day.log",
+                "x"
+            )
+        )),
+        Err("the plugin's own files are read only".to_owned())
     );
     assert!(!package.join("day.log").exists());
+    let climbs = "'../day.log' is not a relative storage key".to_owned();
     assert_eq!(
-        order(p, a, "suite", "append data ../day.log x"),
-        "suite append ../day.log: Err(\"'../day.log' is not a relative storage key\")"
+        appended(reply(
+            Import::StorageAppend,
+            append(&data_place, "../day.log", "x")
+        )),
+        Err(climbs.clone())
     );
     assert_eq!(
-        order(p, a, "suite", "modified ../day.log"),
-        "suite modified ../day.log: Err(\"'../day.log' is not a relative storage key\")"
+        modified(reply(Import::StorageModified, key("../day.log"))),
+        Err(climbs)
     );
-    assert!(!data.0.join("openac.suite").join("day.log").exists());
+    assert!(!data.0.join("openac.parity").join("day.log").exists());
     plugins.shutdown(&mut api);
 }
 
@@ -3840,9 +3889,8 @@ fn a_service_that_fails_as_another_plugin_stops_is_reported() {
 /// section that matches: the plugin would never hear the events that go
 /// with it. `suite` imports plugin services (API 1.7), the status
 /// board's subscriptions (API 1.8), every enchantment on the character
-/// (API 1.10), a tell to an object by its id (API 1.15), and opening a
-/// trade, reading the open question, appending to a stored file and a
-/// stored file's modification time (API 1.16).
+/// (API 1.10), a tell to an object by its id (API 1.15) and opening a
+/// trade and reading the open question (API 1.16).
 #[test]
 fn an_import_newer_than_the_plugins_api_version_is_refused() {
     let error = forged_suite_error("service-forged-1-6", ApiVersion::new(1, 6));
@@ -3855,16 +3903,16 @@ fn an_import_newer_than_the_plugins_api_version_is_refused() {
         error.contains("which API 1.8 added (the plugin was built for API 1.7)"),
         "{error}"
     );
-    // The first newer import the module lists is named: since `suite`
-    // calls API 1.16's, that may be one of those.
     let error = forged_suite_error("enchantments-forged-1-9", ApiVersion::new(1, 9));
     assert!(
         error.contains(
             "imports openac.character_all_enchantments, which API 1.10 added (the plugin was \
              built for API 1.9)"
-        ) || error.contains("which API 1.16 added (the plugin was built for API 1.9)"),
+        ),
         "{error}"
     );
+    // The first newer import the module lists is named: since `suite`
+    // calls API 1.16's, that may be one of those.
     let error = forged_suite_error("tell-forged-1-14", ApiVersion::new(1, 14));
     assert!(
         error.contains(

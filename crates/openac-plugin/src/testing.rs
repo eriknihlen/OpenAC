@@ -1039,6 +1039,53 @@ mod tests {
         );
     }
 
+    // API 1.16: an append sends the text as UTF-8 without a byte order
+    // mark, and a modification time goes through the encoding; unset, they
+    // answer as a client without storage does.
+    #[test]
+    fn appending_and_modification_times_answer_inert_until_set() {
+        use ac_plugin_abi::storage::{StorageKey, StoragePlace, StorageRoot, StorageWrite};
+        let place = StoragePlace::character(StorageRoot::PluginData, "+Horan");
+        let mut fake = FakeHost::new("test.storage");
+        let mut host = Host::with_transport(&mut fake);
+        assert_eq!(
+            host.storage_append_text(&place, "logs/day.log", "s\u{e5}\n"),
+            Err("storage is unavailable".to_owned())
+        );
+        assert_eq!(host.storage_modified(&place, "logs/day.log"), Ok(None));
+        fake.set_reply::<calls::StorageAppend>(&Ok(()));
+        fake.set_reply::<calls::StorageModified>(&Ok(Some(1_764_950_400_000)));
+        let mut host = Host::with_transport(&mut fake);
+        assert_eq!(host.storage_append(&place, "raw.bin", vec![0, 1]), Ok(()));
+        assert_eq!(
+            host.storage_modified(&place, "logs/day.log"),
+            Ok(Some(1_764_950_400_000))
+        );
+        assert_eq!(
+            fake.requests::<calls::StorageAppend>(),
+            [
+                StorageWrite {
+                    place: place.clone(),
+                    key: "logs/day.log".to_owned(),
+                    bytes: b"s\xC3\xA5\n".to_vec(),
+                },
+                StorageWrite {
+                    place: place.clone(),
+                    key: "raw.bin".to_owned(),
+                    bytes: vec![0, 1],
+                },
+            ]
+        );
+        let key = StorageKey {
+            place,
+            key: "logs/day.log".to_owned(),
+        };
+        assert_eq!(
+            fake.requests::<calls::StorageModified>(),
+            [key.clone(), key]
+        );
+    }
+
     #[test]
     fn unset_calls_answer_inert_and_set_replies_win() {
         let mut fake = FakeHost::new("test.inert");

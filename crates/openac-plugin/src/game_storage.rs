@@ -81,8 +81,10 @@ impl Host<'_> {
     /// Add `bytes` to the end of what is stored under `key`, creating the
     /// file (and its folders) when missing. Unlike
     /// [`Host::storage_write`] it is not atomic and does not rewrite the
-    /// file: for a log that grows. New in API 1.16: a client older than
-    /// 1.16 refuses to load a plugin that calls it.
+    /// file: for a log that grows. An append that fails part way (a full
+    /// disk, say) can leave some of the bytes at the end of the file. New
+    /// in API 1.16: a client older than 1.16 refuses to load a plugin that
+    /// calls it.
     ///
     /// # Errors
     /// As [`Host::storage_write`].
@@ -100,7 +102,9 @@ impl Host<'_> {
     }
 
     /// Add `text` (UTF-8, no byte order mark) to the end of what is stored
-    /// under `key`, creating the file when missing. New in API 1.16.
+    /// under `key`, creating the file when missing; as
+    /// [`Host::storage_append`], a failed append can leave part of the
+    /// text. New in API 1.16.
     ///
     /// # Errors
     /// As [`Host::storage_write`].
