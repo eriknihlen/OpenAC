@@ -1061,6 +1061,12 @@ impl Movement {
         self.intent.take().is_some()
     }
 
+    /// Autorun is on (the run lock), with or without a character body.
+    #[must_use]
+    pub fn auto_run(&self) -> bool {
+        self.auto_run
+    }
+
     /// A plugin's held keys steer the character (a direction or turn is
     /// held).
     #[must_use]

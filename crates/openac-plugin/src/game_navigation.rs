@@ -98,11 +98,15 @@ impl Host<'_> {
         })
     }
 
-    /// Do what the stop key does: every move under way ends, the held
-    /// movement keys ([`Self::set_movement_intent`]) and autorun are let
-    /// go, and the character goes back to standing ready. Like the key,
-    /// that sends the server a movement message, even when the character
-    /// stood still, so call it once, not every tick.
+    /// Since API 1.16 it does what the stop key does: every move under way
+    /// ends, autorun and the held movement keys are let go (among them the
+    /// keys plugins hold with [`Self::set_movement_intent`], whichever plugin
+    /// set them, as the key lets go of them), and the character goes back
+    /// to standing ready. Like the key, that sends the server a movement
+    /// message, even when the character stood still, so call it once, not
+    /// every tick. `Rejected` when the client refused the stop,
+    /// `Unavailable` out of the world. A plugin built for an older API
+    /// version keeps what the call did then: only the moves under way end.
     pub fn stop_moving(&mut self) -> NavigationStatus {
         self.call::<calls::NavigationStopMoving>(&None)
     }

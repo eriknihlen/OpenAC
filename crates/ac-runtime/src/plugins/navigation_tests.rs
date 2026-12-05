@@ -266,6 +266,111 @@ fn a_held_intent_needs_a_character_and_clears() {
     });
 }
 
+/// [`call_as`] by a plugin built for API `version`.
+fn call_at<C: ac_plugin::abi::Call>(
+    binding: &mut PluginBinding<'_>,
+    version: ac_plugin::abi::ApiVersion,
+    request: &C::Request,
+) -> C::Reply {
+    let bytes = binding
+        .call(
+            Caller {
+                plugin_id: "a",
+                api_version: version,
+            },
+            C::IMPORT,
+            &request.to_bytes_at(version),
+        )
+        .expect("a well-formed request");
+    C::Reply::from_bytes_at(&bytes, version).expect("a well-formed reply")
+}
+
+/// The run lock on, as its key turns it on, and what a stop by a plugin
+/// built for `version` (on `channel`, or none) leaves of it.
+fn run_lock_after_a_plugins_stop(
+    version: ac_plugin::abi::ApiVersion,
+    channel: Option<ac_plugin::abi::navigation::MoveChannel>,
+) -> (NavigationStatus, bool) {
+    use crate::movement::MovementCommand;
+    use crate::session::SessionCommand;
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    let lock = SessionCommand::Movement(MovementCommand::ToggleRunLock);
+    state.command(lock, &mut outbox, true, super::tests::CLOCKS);
+    assert!(state.movement.auto_run());
+    let status = with_binding(&mut state, &mut outbox, |b| {
+        call_at::<calls::NavigationStopMoving>(b, version, &channel)
+    });
+    (status, state.movement.auto_run())
+}
+
+// API 1.16: a plugin built for 1.16 stopping with no channel does what the
+// stop key does, through the same command, so it also lets go of the run
+// lock (and the held keys, as the key does); a plugin built for 1.15 keeps
+// what the call did then, ending only the moves; stopping one channel ends
+// only that channel's move, whatever the version. The key itself, for the
+// comparison, lets go of the run lock.
+#[test]
+fn a_plugins_stop_is_the_stop_key_only_from_api_1_16() {
+    use crate::movement::MovementCommand;
+    use crate::session::SessionCommand;
+    use ac_plugin::abi::ApiVersion;
+    use ac_plugin::abi::navigation::MoveChannel;
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    let clocks = super::tests::CLOCKS;
+    state.command(
+        SessionCommand::Movement(MovementCommand::ToggleRunLock),
+        &mut outbox,
+        true,
+        clocks,
+    );
+    state.command(
+        SessionCommand::Movement(MovementCommand::Stop),
+        &mut outbox,
+        true,
+        clocks,
+    );
+    assert!(
+        !state.movement.auto_run(),
+        "the stop key lets go of autorun"
+    );
+
+    let (v1_15, v1_16) = (ApiVersion::new(1, 15), ApiVersion::new(1, 16));
+    assert_eq!(
+        run_lock_after_a_plugins_stop(v1_16, None),
+        (NavigationStatus::Accepted, false)
+    );
+    assert_eq!(
+        run_lock_after_a_plugins_stop(v1_15, None),
+        (NavigationStatus::Accepted, true)
+    );
+    for version in [v1_15, v1_16] {
+        assert_eq!(
+            run_lock_after_a_plugins_stop(version, Some(MoveChannel::Travel)),
+            (NavigationStatus::Rejected, true),
+            "{version}: no move on that channel, and the lock stays"
+        );
+    }
+}
+
+// Out of the world a plugin's stop is unavailable, whatever its version.
+#[test]
+fn a_plugins_stop_out_of_the_world_is_unavailable() {
+    let mut state =
+        crate::session::SessionState::new(crate::communication::CommunicationPaths::default());
+    let mut outbox = Outbox::new();
+    for version in [
+        ac_plugin::abi::ApiVersion::new(1, 15),
+        ac_plugin::abi::ApiVersion::new(1, 16),
+    ] {
+        let status = with_binding(&mut state, &mut outbox, |b| {
+            call_at::<calls::NavigationStopMoving>(b, version, &None)
+        });
+        assert_eq!(status, NavigationStatus::Unavailable, "{version}");
+    }
+}
+
 // OpenAC `RuntimeNavigationAutomation.PreviewPathAsync`:
 // a target or arrival out of range is `InvalidTarget`, a session that
 // cannot walk (here: no dats) is `Unavailable`; every preview gets its own

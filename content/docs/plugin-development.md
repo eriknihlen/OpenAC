@@ -219,11 +219,14 @@ that does not run out), and `caster_id`; the time since a buff was cast is
 server's open question as `Event::ConfirmationRequested` told it, so a
 plugin can answer one raised before it listened (`Host::answer_dialog` with
 its `context_id`). A client older than 1.16 refuses to load a plugin that
-calls `open_trade` or `open_dialog`. `Host::stop_moving()` (the call
-API 1.0 had) now does what the stop key does: every move ends, the held
-movement keys and autorun are let go, and the character stands ready, which
-sends the server a movement message even when it stood still; call it once,
-not every tick. `Host::stop_moving_channel` still ends one move only.
+calls `open_trade` or `open_dialog`. For a plugin built for 1.16 or
+later, `Host::stop_moving()` (the call API 1.0 had) does what the stop key
+does: every move ends, autorun and the held movement keys are let go (the
+keys plugins hold with `Host::set_movement_intent` too, as the key lets go
+of them), and the character stands ready, which sends the server a movement
+message even when it stood still; call it once, not every tick. A plugin
+built for an older version keeps what the call did then: only the moves
+under way end. `Host::stop_moving_channel` still ends one move only.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,

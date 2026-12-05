@@ -843,10 +843,12 @@ macro_rules! import_table {
             NavigationMove = navigation_move($crate::navigation::MoveRequest)
                 -> $crate::navigation::NavigationStatus,
                 permission: None, window: false, since: (1, 0);
-            /// End the move on one channel; with none, do what the stop
-            /// key does: every move ends, held keys and autorun are let
-            /// go, and the character stands ready, which sends the server
-            /// a movement message even when it stood still.
+            /// End the move on one channel, or every move (none). Since
+            /// API 1.16, none does what the stop key does for a plugin
+            /// built for 1.16 or later: every move ends, autorun and the
+            /// held keys (plugins' held intent too) are let go, and the
+            /// character stands ready, which sends the server a movement
+            /// message even when it stood still.
             NavigationStopMoving = navigation_stop_moving(Option<$crate::navigation::MoveChannel>)
                 -> $crate::navigation::NavigationStatus,
                 permission: None, window: false, since: (1, 0);

@@ -17,7 +17,6 @@ use ac_nav::motor::{self, ScriptedMoveSnapshot, ScriptedMoveState};
 use ac_nav::walk::{NavPlan, NavReach, PlanStatus, PreviewTarget, WalkReport, WalkState};
 use ac_physics::movement::MovementInput;
 use ac_physics::placement_room::PlacementRoom;
-use ac_plugin::abi::Event;
 use ac_plugin::abi::navigation::{
     CellReach, FindObject, GoToPlace, GoToReport, GoToState, MoveChannel, MoveDirection, MovePace,
     MoveProgress, MoveReport, MoveRequest, MoveState, MoveUnit, MovementIntent, NavigationObject,
@@ -25,10 +24,11 @@ use ac_plugin::abi::navigation::{
     PathPreviewRequest, PauseChange, ReachRequest, RoomAhead, RoomAheadStatus,
 };
 use ac_plugin::abi::world::Position;
+use ac_plugin::abi::{ApiVersion, Event};
 use glam::Vec3;
 
-use super::PluginBinding;
 use super::world::position_of;
+use super::{PluginBinding, Ran};
 use crate::movement::MovementCommand;
 use crate::navigation::{Answered, NavigationSurface};
 use crate::session::{SessionCommand, SessionState};
@@ -598,24 +598,32 @@ impl PluginBinding<'_> {
         self.navigate(owner, |s| s.move_by(request))
     }
 
-    /// Ends the move on one channel; with none, does what the stop key
-    /// does, through the same command: every move ends, the held keys and
-    /// autorun are let go, and the character goes back to standing ready,
-    /// which tells the server (a movement message), even when it stood
-    /// still.
+    /// Ends the move on one channel, or (none) every move. For a plugin
+    /// built for API 1.16 or later, none does what the stop key does,
+    /// through the same command: every move ends, the held keys (a
+    /// plugin's held intent too) and autorun are let go, and the character
+    /// goes back to standing ready, which tells the server (a movement
+    /// message), even when it stood still. A plugin built for an older
+    /// version keeps what the call did then: only the moves end.
     pub(super) fn navigation_stop_moving(
         &mut self,
         owner: &str,
+        api_version: ApiVersion,
         channel: Option<MoveChannel>,
     ) -> NavigationStatus {
-        let Some(channel) = channel else {
-            let status = self.navigate(owner, |s| s.stop_moving(None));
-            if status == NavigationStatus::Accepted {
-                self.run(SessionCommand::Movement(MovementCommand::Stop));
+        match channel {
+            None if ApiVersion::new(1, 16).is_at_most(api_version) => {
+                if !self.in_world() {
+                    return NavigationStatus::Unavailable;
+                }
+                match self.run(SessionCommand::Movement(MovementCommand::Stop)) {
+                    Ran::Done => NavigationStatus::Accepted,
+                    Ran::Refused(_) => NavigationStatus::Rejected,
+                    Ran::NoConnection => NavigationStatus::Unavailable,
+                }
             }
-            return status;
-        };
-        self.navigate(owner, |s| s.stop_moving(Some(move_channel(channel))))
+            channel => self.navigate(owner, |s| s.stop_moving(channel.map(move_channel))),
+        }
     }
 
     pub(super) fn navigation_jump(&mut self, owner: &str, power: f32) -> NavigationStatus {

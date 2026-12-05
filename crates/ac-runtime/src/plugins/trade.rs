@@ -27,8 +27,6 @@ pub struct TradeWatch {
     partner_accepted: bool,
     /// The number of the first trade happening not yet reported.
     next_happening: u64,
-    /// The trade owner's count of registered trades, last seen.
-    opens: u64,
     self_items: HashSet<u32>,
     partner_items: HashSet<u32>,
     vendor: u32,
@@ -51,11 +49,38 @@ impl TradeWatch {
         self.partner_accepted = false;
     }
 
-    /// One happening of the open trade as plugins hear it: nothing for one
-    /// that tells them nothing new (an offer echoed again, a partner's
-    /// second accept, the player's own accept).
+    /// The trade reported open closed.
+    fn close(&mut self, out: &mut Vec<Event>) {
+        if self.open {
+            self.open = false;
+            self.partner = 0;
+            self.reset_trade();
+            out.push(Event::Trade(TradeEvent::Closed));
+        }
+    }
+
+    /// A trade opened with `partner`: one reported open closes first.
+    fn open(&mut self, partner: u32, player: u32, out: &mut Vec<Event>) {
+        self.close(out);
+        self.open = true;
+        self.partner = partner;
+        self.reset_trade();
+        out.push(Event::Trade(TradeEvent::Opened((player, partner))));
+    }
+
+    /// One happening of the trade window as plugins hear it: nothing for
+    /// one that tells them nothing new (an offer echoed again, a partner's
+    /// second accept, the player's own accept) or that comes with no trade
+    /// reported open.
     fn hear(&mut self, happening: TradeHappening, player: u32, out: &mut Vec<Event>) {
+        match happening {
+            TradeHappening::Opened(partner) => return self.open(partner, player, out),
+            TradeHappening::Closed => return self.close(out),
+            _ if !self.open => return,
+            _ => {}
+        }
         let event = match happening {
+            TradeHappening::Opened(_) | TradeHappening::Closed => return,
             TradeHappening::Added(item, own) => {
                 let side = if own {
                     &mut self.self_items
@@ -108,11 +133,11 @@ impl TradeWatch {
 
 /// The trade and vendor events of this pass (OpenAC
 /// `RuntimeTradeAutomation.Poll`, `RuntimeVendorAutomation.Poll` and its
-/// vendor observer): a trade opening while one shows open (a partner swap)
-/// is a close then an open; what happened in the open trade follows, in
-/// the order the server said it (an accepted partner and a newly offered
-/// item once each); what happened in a trade that closed comes before its
-/// close; a vendor opening clears the
+/// vendor observer): every trade's opening, steps and close, in the order
+/// the server said them, each with its own trade, even several in one pass
+/// (a trade opening while one shows open, a partner swap, is a close then
+/// an open; an accepted partner and a newly offered item once each); a
+/// vendor opening clears the
 /// plugin's lists, closing clears them and drops a pending transaction;
 /// using the vendor already open opens it again, keeping the lists and
 /// the pending transaction (the listing the server sends after a purchase
@@ -161,52 +186,28 @@ pub fn follow(state: &mut SessionState) -> Vec<Event> {
     out
 }
 
-/// The trade's events of this pass: its close, its opening and what
-/// happened in it, in order.
+/// The trade's events of this pass, from what happened to the trade
+/// window in order. Should more have happened than the trade owner keeps,
+/// the opening or close the window shows now is reported.
 fn follow_trade(
     trade: &crate::inventory::TradeState,
     watch: &mut TradeWatch,
     player: u32,
     out: &mut Vec<Event>,
 ) {
-    let view = trade.view();
-    let opened_at = trade.opened_at();
-    let pending: Vec<(u64, TradeHappening)> = trade.happenings_from(watch.next_happening).collect();
+    let pending: Vec<TradeHappening> = trade
+        .happenings_from(watch.next_happening)
+        .map(|(_, happening)| happening)
+        .collect();
     watch.next_happening = trade.happening_count();
-    // Another trade was registered since the last pass while one showed
-    // open: that one ended.
-    let replaced = view.open
-        && watch.open
-        && (trade.opens() != watch.opens || view.partner_guid != watch.partner);
-    watch.opens = trade.opens();
-    if watch.open && (!view.open || replaced) {
-        for &(number, happening) in &pending {
-            if !view.open || number < opened_at {
-                watch.hear(happening, player, out);
-            }
-        }
-        watch.open = false;
-        watch.partner = 0;
-        watch.reset_trade();
-        out.push(Event::Trade(TradeEvent::Closed));
+    for happening in pending {
+        watch.hear(happening, player, out);
     }
-    if view.open && !watch.open {
-        watch.open = true;
-        watch.partner = view.partner_guid;
-        watch.reset_trade();
-        out.push(Event::Trade(TradeEvent::Opened((
-            player,
-            view.partner_guid,
-        ))));
-        for &(number, happening) in &pending {
-            if number >= opened_at {
-                watch.hear(happening, player, out);
-            }
-        }
-    } else if view.open {
-        for (_, happening) in pending {
-            watch.hear(happening, player, out);
-        }
+    let view = trade.view();
+    if !view.open {
+        watch.close(out);
+    } else if !watch.open || view.partner_guid != watch.partner {
+        watch.open(view.partner_guid, player, out);
     }
 }
 

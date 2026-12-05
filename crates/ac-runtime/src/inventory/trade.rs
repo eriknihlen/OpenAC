@@ -54,27 +54,30 @@ pub struct TradeState {
     player_initiated: bool,
     /// Who last cleared the open trade, 0 for no one since it opened.
     last_reset_by: u32,
-    /// What happened in the open trade, in order, numbered from 0 (the
+    /// What happened to the trade window, in order, numbered from 0 (the
     /// most recent [`HAPPENINGS_KEPT`]).
     happenings: VecDeque<(u64, TradeHappening)>,
     /// How many happenings were ever noted (the next one's number).
     happening_count: u64,
-    /// The number the first happening of the latest opened trade took.
-    opened_at: u64,
-    /// How many trades the server registered.
-    opens: u64,
 }
 
 /// How many trade happenings are kept for followers that read them once a
 /// pass.
 pub const HAPPENINGS_KEPT: usize = 256;
 
-/// One thing the server said happened in the open trade, in the order it
+/// One thing the server said happened to the trade window, in the order it
 /// said them. The view keeps only the outcome (an item offered and taken
-/// back leaves no trace, a clear does not say who); a follower that reads
-/// these in order hears each step.
+/// back leaves no trace, a clear does not say who, a trade opened and
+/// closed between two looks is not seen at all); a follower that reads
+/// these in order hears each step, each with its own trade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TradeHappening {
+    /// A trade opened with this partner (one opening while another shows
+    /// open replaces it).
+    Opened(u32),
+    /// The open trade closed (either side, the server, or the session's
+    /// end).
+    Closed,
     /// An item was staged: (item, on the player's side).
     Added(u32, bool),
     /// An item left the trade: (item, it was on the player's side).
@@ -131,20 +134,6 @@ impl TradeState {
         self.happening_count
     }
 
-    /// The number the first happening of the latest opened trade took (or
-    /// will take): happenings before it belong to an earlier trade.
-    #[must_use]
-    pub fn opened_at(&self) -> u64 {
-        self.opened_at
-    }
-
-    /// How many trades the server registered (one opening while another
-    /// shows open replaces it).
-    #[must_use]
-    pub fn opens(&self) -> u64 {
-        self.opens
-    }
-
     fn note(&mut self, happening: TradeHappening) {
         if self.happenings.len() == HAPPENINGS_KEPT {
             self.happenings.pop_front();
@@ -183,8 +172,8 @@ impl TradeState {
         v.last_failure_reason = 0;
         v.revision += 1;
         self.last_reset_by = 0;
-        self.opened_at = self.happening_count;
-        self.opens += 1;
+        let partner = v.partner_guid;
+        self.note(TradeHappening::Opened(partner));
     }
 
     /// The trade the player accepts, as an accept sends it: the partner,
@@ -238,22 +227,28 @@ impl TradeState {
         }
     }
 
-    /// An item left the trade.
+    /// An item left the trade, from the side the server names (1 the
+    /// player's, as for a staging). It is noted as the server said it,
+    /// whether or not it was staged here.
     pub fn apply_remove(&mut self, update: &RemoveFromTrade) -> Vec<TradeMark> {
         let v = &mut self.view;
         if !v.open {
             return Vec::new();
         }
-        let own = v.self_items.contains(&update.item_guid);
         let before = v.self_items.len() + v.partner_items.len();
         v.self_items.retain(|&id| id != update.item_guid);
         v.partner_items.retain(|&id| id != update.item_guid);
-        if v.self_items.len() + v.partner_items.len() == before {
-            return Vec::new();
+        let staged = v.self_items.len() + v.partner_items.len() != before;
+        if staged {
+            v.revision += 1;
         }
-        v.revision += 1;
+        let own = update.side != SIDE_PARTNER;
         self.note(TradeHappening::Removed(update.item_guid, own));
-        vec![(update.item_guid, 0)]
+        if staged {
+            vec![(update.item_guid, 0)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Someone accepted; the player when it is their guid.
@@ -334,6 +329,9 @@ impl TradeState {
 
     /// Session end or close: the trade is forgotten.
     pub fn clear(&mut self) -> Vec<TradeMark> {
+        if self.view.open {
+            self.note(TradeHappening::Closed);
+        }
         let v = &self.view;
         let changed = v.open
             || !v.self_items.is_empty()

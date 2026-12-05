@@ -298,6 +298,91 @@ fn the_trades_other_steps_are_heard_in_the_servers_order() {
     assert!(trade_events(&mut state).is_empty());
 }
 
+// The trade closes and another opens and closes, all within one pass: each
+// is heard as its own trade, with its own steps.
+#[test]
+fn two_trades_within_one_pass_are_heard_as_two() {
+    let mut state = in_world();
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    let _ = trade_events(&mut state);
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[GEM, SIDE_SELF, 0],
+    );
+    server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, OTHER, 0, 0],
+    );
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[ORE, SIDE_PARTNER, 0],
+    );
+    server(&mut state, GameEventType::RESET_TRADE, &[OTHER]);
+    server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::ItemAdded((GEM, true)),
+            TradeEvent::Closed,
+            TradeEvent::Opened((PLAYER, OTHER)),
+            TradeEvent::ItemAdded((ORE, false)),
+            TradeEvent::Reset(OTHER),
+            TradeEvent::Closed,
+        ]
+    );
+    // A trade that opened and closed between two looks, the plugin having
+    // heard no trade open, is heard too.
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
+    assert_eq!(
+        trade_events(&mut state),
+        [TradeEvent::Opened((PLAYER, PARTNER)), TradeEvent::Closed]
+    );
+    assert!(trade_events(&mut state).is_empty());
+}
+
+// An item leaving the trade is heard from the side the server names, also
+// one the client had not seen staged.
+#[test]
+fn an_item_leaving_is_heard_from_the_servers_side() {
+    let mut state = in_world();
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    let _ = trade_events(&mut state);
+    server(
+        &mut state,
+        GameEventType::REMOVE_FROM_TRADE,
+        &[ORE, SIDE_PARTNER],
+    );
+    server(
+        &mut state,
+        GameEventType::REMOVE_FROM_TRADE,
+        &[GEM, SIDE_SELF],
+    );
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::ItemRemoved((ORE, false)),
+            TradeEvent::ItemRemoved((GEM, true)),
+        ]
+    );
+}
+
 // A trade that replaces the open one within a pass: what happened in the
 // old one, its close, the new one's opening and what happened in it.
 #[test]

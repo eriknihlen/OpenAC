@@ -60,17 +60,17 @@ impl AddToTrade {
 pub struct RemoveFromTrade {
     /// The item.
     pub item_guid: u32,
-    /// Removal mode.
-    pub mode: u32,
+    /// Whose side it left (1 self, 2 partner).
+    pub side: u32,
 }
 
 impl RemoveFromTrade {
-    /// Parse the event payload: item, mode.
+    /// Parse the event payload: item, side.
     pub fn parse(payload: &[u8]) -> Result<Self> {
         let mut r = Reader::new(payload);
         Ok(Self {
             item_guid: r.u32()?,
-            mode: r.u32()?,
+            side: r.u32()?,
         })
     }
 }

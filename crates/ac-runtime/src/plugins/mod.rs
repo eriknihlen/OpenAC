@@ -616,7 +616,9 @@ impl SessionApi for PluginBinding<'_> {
             NavigationClearIntent => |()| self.navigation_clear_intent(),
             NavigationFace => |heading| self.navigation_face(caller.plugin_id, heading),
             NavigationMove => |request| self.navigation_move(caller.plugin_id, &request),
-            NavigationStopMoving => |channel| self.navigation_stop_moving(caller.plugin_id, channel),
+            NavigationStopMoving => |channel| {
+                self.navigation_stop_moving(caller.plugin_id, caller.api_version, channel)
+            },
             NavigationJump => |power| self.navigation_jump(caller.plugin_id, power),
             NavigationMoveReport => |()| self.navigation_move_report(),
             NavigationGoTo => |goal| self.navigation_go_to(caller.plugin_id, goal),
