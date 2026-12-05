@@ -38,6 +38,19 @@ impl Host<'_> {
         self.call::<calls::TradeEnd>(&())
     }
 
+    /// Ask another player for a secure trade, as using them does in the
+    /// game. [`TradeStatus::Sent`](ac_plugin_abi::trade::TradeStatus::Sent)
+    /// when the request went out, or when a trade with them is already
+    /// open; `Refused` (with why) for an id the client does not know as
+    /// another player; `Unavailable` out of the world. The server opens the
+    /// window ([`TradeEvent::Opened`](ac_plugin_abi::trade::TradeEvent::Opened))
+    /// or says why not in the chat (the player ignores trades, either is
+    /// already trading or in combat, too far away). Needs API 1.16 (a
+    /// client older than 1.16 refuses to load a plugin that calls it).
+    pub fn open_trade(&mut self, partner_id: u32) -> TradeResult {
+        self.call::<calls::TradeOpen>(&partner_id)
+    }
+
     /// The open vendor and this plugin's buy and sell lists.
     pub fn vendor(&mut self) -> VendorState {
         self.call::<calls::VendorState>(&())

@@ -184,6 +184,7 @@ trade_accept -
 trade_decline -
 trade_reset -
 trade_end -
+trade_open -
 vendor_state -
 vendor_properties -
 vendor_add_buy -
@@ -286,5 +287,6 @@ selection_select -
 selection_clear -
 selection_execute -
 dialog_answer -
+dialog_open -
 recovery_busy_state -
 recovery_clear_one_busy -

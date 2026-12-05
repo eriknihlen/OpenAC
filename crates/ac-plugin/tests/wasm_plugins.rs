@@ -45,6 +45,10 @@ struct FakeSession {
     clock: bool,
     /// The lines plugins spoke to objects by id: the object and the text.
     tells: Vec<(u32, String)>,
+    /// The players plugins asked for a trade, in order.
+    trades_asked: Vec<u32>,
+    /// The server's open question.
+    question: Option<ac_plugin::abi::world::Confirmation>,
 }
 
 /// A spell record as long as the retail table's: three strings.
@@ -142,12 +146,16 @@ impl SessionApi for FakeSession {
                             family: 5,
                             tier: 7,
                             seconds_remaining: 3600.0,
+                            duration_seconds: 5400.0,
+                            caster_id: 0x5000_00C1,
                         },
                         ActiveEnchantment {
                             spell_id: 0x101,
                             family: 5,
                             tier: 5,
                             seconds_remaining: f64::INFINITY,
+                            duration_seconds: f64::INFINITY,
+                            caster_id: 0x5000_000A,
                         },
                     ]
                 })
@@ -165,6 +173,25 @@ impl SessionApi for FakeSession {
                 })
                 .map_err(|error| error.to_string())
             }
+            // Sent for any id but 0, as the session sends it for a player
+            // it knows; 0 is refused.
+            Import::TradeOpen => serve::<calls::TradeOpen>(request, |partner| {
+                use ac_plugin::abi::trade::{TradeResult, TradeStatus};
+                if partner == 0 {
+                    return TradeResult {
+                        status: TradeStatus::Refused,
+                        notice: Some("not another player".to_owned()),
+                    };
+                }
+                self.trades_asked.push(partner);
+                TradeResult {
+                    status: TradeStatus::Sent,
+                    notice: None,
+                }
+            })
+            .map_err(|error| error.to_string()),
+            Import::DialogOpen => serve::<calls::DialogOpen>(request, |()| self.question.clone())
+                .map_err(|error| error.to_string()),
             other => Ok(other.default_reply()),
         }
     }
@@ -482,7 +509,7 @@ fn hello_runs_its_verb_chat_tick_and_window_events() {
     assert_eq!(
         api.messages("openac.hello"),
         vec![
-            "hello openac.hello enabled on API 1.15 (client 0.1.0), window attached: false",
+            "hello openac.hello enabled on API 1.16 (client 0.1.0), window attached: false",
             "plugin loaded: openac.hello (Hello)",
         ]
     );
@@ -693,15 +720,15 @@ fn an_api_version_this_client_does_not_support_is_refused() {
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.15""#,
         r#""apiVersion": "1.16""#,
+        r#""apiVersion": "1.17""#,
     );
     let mut api = FakeSession::default();
     let mut plugins = session(&[&root.0], None);
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.probe").unwrap(),
-        "plugin 'openac.probe' declares apiVersion 1.16, but this build supports 1.0..1.15"
+        "plugin 'openac.probe' declares apiVersion 1.17, but this build supports 1.0..1.16"
     );
 }
 
@@ -750,7 +777,7 @@ fn a_status_notice_reaches_only_plugins_built_for_api_1_1() {
 
     let root = Root::new("status-1-0");
     let folder = install(&root.0, "hello");
-    edit_manifest(&folder, r#""apiVersion": "1.15""#, r#""apiVersion": "1.0""#);
+    edit_manifest(&folder, r#""apiVersion": "1.16""#, r#""apiVersion": "1.0""#);
     let wasm = folder.join("hello.wasm");
     let layout = section_at(ApiVersion::new(1, 0));
     let built = std::fs::read(&wasm).unwrap();
@@ -864,7 +891,7 @@ fn load_probe_built_for(tag: &str, version: &str, layout: &[u8]) -> (Vec<String>
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.15""#,
+        r#""apiVersion": "1.16""#,
         &format!(r#""apiVersion": "{version}""#),
     );
     let wasm = folder.join("probe.wasm");
@@ -993,6 +1020,122 @@ fn a_plugin_built_for_api_1_14_still_loads() {
     let v1_14 = ApiVersion::new(1, 14);
     let (loaded, error) = load_probe_built_for("probe-1-14", "1.14", &section_at(v1_14));
     assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
+}
+
+/// API 1.16 added imports, trade event kinds and record fields, each
+/// marked `since`: `probe` as an API 1.15 SDK built it still loads.
+#[test]
+fn a_plugin_built_for_api_1_15_still_loads() {
+    let v1_15 = ApiVersion::new(1, 15);
+    let (loaded, error) = load_probe_built_for("probe-1-15", "1.15", &section_at(v1_15));
+    assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
+}
+
+/// API 1.16: a plugin asks another player for a trade and reads the
+/// server's open question through a real module; the session hears whom
+/// it asked, and the plugin hears the answers.
+#[test]
+fn a_plugin_asks_for_a_trade_and_reads_the_open_question() {
+    let (_root, mut plugins, mut api) = suite_session("trade-open", engine(), &["suite"]);
+    assert_eq!(plugins.loaded_ids(), ["openac.suite"]);
+    let (p, a) = (&mut plugins, &mut api);
+    assert_eq!(
+        order(p, a, "suite", "trade open 1342177282"),
+        "suite trade open 1342177282: Sent -"
+    );
+    assert_eq!(
+        order(p, a, "suite", "trade open 0"),
+        "suite trade open 0: Refused not another player"
+    );
+    assert_eq!(api.trades_asked, [0x5000_0002]);
+    let (p, a) = (&mut plugins, &mut api);
+    assert_eq!(order(p, a, "suite", "dialog"), "suite dialog: none");
+    api.question = Some(ac_plugin::abi::world::Confirmation {
+        context_id: 7,
+        kind: 5,
+        text: "You determine that you have a 33 percent chance to succeed.".to_owned(),
+    });
+    assert_eq!(
+        order(&mut plugins, &mut api, "suite", "dialog"),
+        "suite dialog: 7 5 You determine that you have a 33 percent chance to succeed."
+    );
+}
+
+/// API 1.16: an enchantment's whole duration and caster reach a plugin
+/// through a real module (infinite for one that does not run out).
+#[test]
+fn a_plugin_reads_an_enchantments_whole_duration_and_caster() {
+    let (_root, mut plugins, mut api) = suite_session("durations", engine(), &["suite"]);
+    assert_eq!(
+        order(&mut plugins, &mut api, "suite", "durations"),
+        "suite durations: 0x100 5400 0x500000c1, 0x101 inf 0x5000000a"
+    );
+}
+
+/// The trade events API 1.16 added reach a plugin built for it through a
+/// real module, in order with the kinds API 1.0 had; `rawbytes` as an API
+/// 1.15 SDK built it is never handed one (its SDK would stop the plugin
+/// on a kind it cannot read) and still gets the older kinds, byte for byte.
+#[test]
+fn a_new_trade_event_kind_reaches_only_plugins_built_for_api_1_16() {
+    use ac_plugin::abi::trade::TradeEvent;
+    let events = [
+        Event::Trade(TradeEvent::Opened((0x5000_000A, 0x5000_0002))),
+        Event::Trade(TradeEvent::ItemAdded((0x8000_0001, true))),
+        Event::Trade(TradeEvent::ItemRemoved((0x8000_0001, true))),
+        Event::Trade(TradeEvent::AcceptanceWithdrawn(0x5000_0002)),
+        Event::Trade(TradeEvent::AcceptancesCleared),
+        Event::Trade(TradeEvent::ItemRefused((0x8000_0001, 0x0426))),
+        Event::Trade(TradeEvent::Completed),
+        Event::Trade(TradeEvent::Reset(0x5000_000A)),
+        Event::Trade(TradeEvent::Closed),
+    ];
+    let old = |event: &Event| {
+        matches!(
+            event,
+            Event::Trade(TradeEvent::Opened(_) | TradeEvent::ItemAdded(_) | TradeEvent::Closed)
+        )
+    };
+    for version in [ApiVersion::new(1, 15), API_CURRENT] {
+        let root = Root::new(&format!("raw-trade-{version}"));
+        install_built_for(&root.0, "rawbytes", version);
+        let mut api = FakeSession::default();
+        let mut plugins = session(&[&root.0], Some(&["openac.rawbytes"]));
+        plugins.start(&mut api);
+        assert_eq!(plugins.loaded_ids(), ["openac.rawbytes"], "{version}");
+        for event in &events {
+            plugins.queue_event(event.clone());
+        }
+        plugins.pump(0.0, None, &mut api);
+        let loaded = plugins.loaded_ids();
+        plugins.shutdown(&mut api);
+        assert_eq!(loaded, ["openac.rawbytes"], "{version}: still running");
+        let expected: Vec<Vec<u8>> = events
+            .iter()
+            .filter(|event| version == API_CURRENT || old(event))
+            .map(|event| event.to_bytes_at(version))
+            .collect();
+        assert_eq!(raw_handed(&api, "event"), expected, "{version}");
+    }
+    // The suite decodes each kind as the client sent it.
+    let (_root, mut plugins, mut api) = suite_session("trade-events", engine(), &["suite"]);
+    for event in &events {
+        plugins.queue_event(event.clone());
+    }
+    plugins.pump(0.0, None, &mut api);
+    let heard: Vec<String> = api
+        .messages("openac.suite")
+        .into_iter()
+        .filter(|m| m.starts_with("suite heard trade "))
+        .collect();
+    let expected: Vec<String> = events
+        .iter()
+        .map(|event| match event {
+            Event::Trade(trade) => format!("suite heard trade {trade:?}"),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(heard, expected);
 }
 
 /// API 1.15: a plugin speaks to an object by its id through a real module;
@@ -1567,7 +1710,7 @@ fn an_import_this_client_does_not_have_is_named_at_load() {
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.future").unwrap(),
-        "imports openac.teleport_anywhere, which API 1.15 of this client does not have (the plugin was \
+        "imports openac.teleport_anywhere, which API 1.16 of this client does not have (the plugin was \
          built for API 1.0)"
     );
 }
@@ -2868,7 +3011,7 @@ fn a_new_copy_this_client_cannot_run_leaves_the_running_copy_alone() {
             "requires openAC 9.0.0 or newer (this is 0.1.20)",
         ),
         (
-            r#""apiVersion": "1.15""#,
+            r#""apiVersion": "1.16""#,
             r#""apiVersion": "99.0""#,
             "needs plugin API version 99.0",
         ),
@@ -3616,7 +3759,8 @@ fn a_service_that_fails_as_another_plugin_stops_is_reported() {
 /// section that matches: the plugin would never hear the events that go
 /// with it. `suite` imports plugin services (API 1.7), the status
 /// board's subscriptions (API 1.8), every enchantment on the character
-/// (API 1.10) and a tell to an object by its id (API 1.15).
+/// (API 1.10), a tell to an object by its id (API 1.15) and opening a
+/// trade and reading the open question (API 1.16).
 #[test]
 fn an_import_newer_than_the_plugins_api_version_is_refused() {
     let error = forged_suite_error("service-forged-1-6", ApiVersion::new(1, 6));
@@ -3637,12 +3781,19 @@ fn an_import_newer_than_the_plugins_api_version_is_refused() {
         ),
         "{error}"
     );
+    // The first newer import the module lists is named: since `suite`
+    // calls API 1.16's, that may be one of those.
     let error = forged_suite_error("tell-forged-1-14", ApiVersion::new(1, 14));
     assert!(
         error.contains(
             "imports openac.chat_tell_object, which API 1.15 added (the plugin was built for \
              API 1.14)"
-        ),
+        ) || error.contains("which API 1.16 added (the plugin was built for API 1.14)"),
+        "{error}"
+    );
+    let error = forged_suite_error("trade-open-forged-1-15", ApiVersion::new(1, 15));
+    assert!(
+        error.contains("which API 1.16 added (the plugin was built for API 1.15)"),
         "{error}"
     );
 }

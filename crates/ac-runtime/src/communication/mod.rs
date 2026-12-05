@@ -232,6 +232,9 @@ pub struct Communication {
     held: Vec<HeldText>,
     /// How many status notices were raised: the last one's sequence.
     status_notices: u64,
+    /// The server said a trade's items changed hands, not yet taken by the
+    /// trade's owner ([`Self::take_trade_completed`]).
+    trade_completed: bool,
 }
 
 /// The version `/version` reports.
@@ -267,6 +270,7 @@ impl Communication {
             chat_poses: std::sync::Arc::default(),
             pose_motions: Vec::new(),
             window_requests: Vec::new(),
+            trade_completed: false,
             plugin_filtering: false,
             held: Vec::new(),
             status_notices: 0,
@@ -326,6 +330,12 @@ impl Communication {
             (Some(client), _) => Some(client.clone()),
             (None, server) => server.clone(),
         }
+    }
+
+    /// Whether the server said a trade's items changed hands since the
+    /// last call (its trade-complete notice); the trade's owner takes it.
+    pub fn take_trade_completed(&mut self) -> bool {
+        std::mem::take(&mut self.trade_completed)
     }
 
     /// The server's open question.
@@ -807,6 +817,11 @@ impl Communication {
             }
             GameEventType::WEENIE_ERROR => {
                 let code = wire_chat::parse_weenie_error(payload)?;
+                // The trade's completion comes as a failure code: its line
+                // is written here, and the trade's owner is told.
+                if code == ac_proto::trade::TRADE_COMPLETE {
+                    self.trade_completed = true;
+                }
                 self.show_weenie_error(now, code, None);
             }
             GameEventType::WEENIE_ERROR_WITH_STRING => {

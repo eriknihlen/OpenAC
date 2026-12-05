@@ -152,6 +152,13 @@ wire_record! {
         /// Seconds left: 0 for a timed one that has run out, infinite
         /// (`f64::INFINITY`) for one that does not run out (an item's spell).
         pub seconds_remaining: f64,
+        /// How long the server said it lasts in all, seconds (the
+        /// duration it granted, not the spell's base duration): infinite
+        /// (`f64::INFINITY`) for one that does not run out (API 1.16).
+        /// The time since it was cast is this less `seconds_remaining`.
+        since (1, 16) pub duration_seconds: f64,
+        /// Who cast it, 0 when the server named no one (API 1.16).
+        since (1, 16) pub caster_id: u32,
     }
 }
 

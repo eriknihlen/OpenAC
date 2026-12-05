@@ -1,6 +1,8 @@
 //! The secure-trade window: who the partner is, what each side staged, who
 //! accepted. The server drives it; this keeps what it said.
 
+use std::collections::VecDeque;
+
 use ac_proto::trade::{
     AddToTrade, RegisterTrade, RemoveFromTrade, TRADE_STATUS_REGISTERED, TradeAcceptance,
     TradeFailure,
@@ -50,6 +52,45 @@ pub struct TradeState {
     /// The player opened the trade (the registered initiator is the
     /// player).
     player_initiated: bool,
+    /// Who last cleared the open trade, 0 for no one since it opened.
+    last_reset_by: u32,
+    /// What happened in the open trade, in order, numbered from 0 (the
+    /// most recent [`HAPPENINGS_KEPT`]).
+    happenings: VecDeque<(u64, TradeHappening)>,
+    /// How many happenings were ever noted (the next one's number).
+    happening_count: u64,
+    /// The number the first happening of the latest opened trade took.
+    opened_at: u64,
+    /// How many trades the server registered.
+    opens: u64,
+}
+
+/// How many trade happenings are kept for followers that read them once a
+/// pass.
+pub const HAPPENINGS_KEPT: usize = 256;
+
+/// One thing the server said happened in the open trade, in the order it
+/// said them. The view keeps only the outcome (an item offered and taken
+/// back leaves no trace, a clear does not say who); a follower that reads
+/// these in order hears each step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TradeHappening {
+    /// An item was staged: (item, on the player's side).
+    Added(u32, bool),
+    /// An item left the trade: (item, it was on the player's side).
+    Removed(u32, bool),
+    /// Someone accepted (their guid).
+    Accepted(u32),
+    /// Someone withdrew their acceptance (their guid).
+    Declined(u32),
+    /// Someone cleared the trade (their guid).
+    Reset(u32),
+    /// Both acceptances came down; the items stay.
+    AcceptancesCleared,
+    /// The server refused an item: (item, failure code).
+    Refused(u32, u32),
+    /// The items changed hands.
+    Completed,
 }
 
 /// A trade-state mark to set on an item record: (guid, 1 staged / 0 not).
@@ -66,6 +107,59 @@ impl TradeState {
     #[must_use]
     pub fn view(&self) -> &TradeView {
         &self.view
+    }
+
+    /// Who last cleared the open trade, as the server named them; 0 when
+    /// no one has since it opened (or none is open).
+    #[must_use]
+    pub fn last_reset_by(&self) -> u32 {
+        self.last_reset_by
+    }
+
+    /// The happenings numbered `from` or later that are still kept, oldest
+    /// first, with their numbers.
+    pub fn happenings_from(&self, from: u64) -> impl Iterator<Item = (u64, TradeHappening)> + '_ {
+        self.happenings
+            .iter()
+            .copied()
+            .filter(move |(number, _)| *number >= from)
+    }
+
+    /// The number the next happening will take.
+    #[must_use]
+    pub fn happening_count(&self) -> u64 {
+        self.happening_count
+    }
+
+    /// The number the first happening of the latest opened trade took (or
+    /// will take): happenings before it belong to an earlier trade.
+    #[must_use]
+    pub fn opened_at(&self) -> u64 {
+        self.opened_at
+    }
+
+    /// How many trades the server registered (one opening while another
+    /// shows open replaces it).
+    #[must_use]
+    pub fn opens(&self) -> u64 {
+        self.opens
+    }
+
+    fn note(&mut self, happening: TradeHappening) {
+        if self.happenings.len() == HAPPENINGS_KEPT {
+            self.happenings.pop_front();
+        }
+        self.happenings.push_back((self.happening_count, happening));
+        self.happening_count += 1;
+    }
+
+    /// The server said the items changed hands (its trade-complete
+    /// notice): noted while a trade is open. The window stays open; the
+    /// server clears it next.
+    pub fn apply_completed(&mut self) {
+        if self.view.open {
+            self.note(TradeHappening::Completed);
+        }
     }
 
     /// The window opened on both clients. The partner is whichever of the
@@ -88,6 +182,9 @@ impl TradeState {
         v.last_failure_item = 0;
         v.last_failure_reason = 0;
         v.revision += 1;
+        self.last_reset_by = 0;
+        self.opened_at = self.happening_count;
+        self.opens += 1;
     }
 
     /// The trade the player accepts, as an accept sends it: the partner,
@@ -133,6 +230,7 @@ impl TradeState {
         v.self_accepted = false;
         v.partner_accepted = false;
         v.revision += 1;
+        self.note(TradeHappening::Added(update.item_guid, !partner));
         if partner {
             Vec::new()
         } else {
@@ -146,6 +244,7 @@ impl TradeState {
         if !v.open {
             return Vec::new();
         }
+        let own = v.self_items.contains(&update.item_guid);
         let before = v.self_items.len() + v.partner_items.len();
         v.self_items.retain(|&id| id != update.item_guid);
         v.partner_items.retain(|&id| id != update.item_guid);
@@ -153,6 +252,7 @@ impl TradeState {
             return Vec::new();
         }
         v.revision += 1;
+        self.note(TradeHappening::Removed(update.item_guid, own));
         vec![(update.item_guid, 0)]
     }
 
@@ -168,6 +268,7 @@ impl TradeState {
             v.partner_accepted = true;
         }
         v.revision += 1;
+        self.note(TradeHappening::Accepted(who));
     }
 
     /// Someone withdrew their acceptance.
@@ -182,11 +283,12 @@ impl TradeState {
             v.partner_accepted = false;
         }
         v.revision += 1;
+        self.note(TradeHappening::Declined(who));
     }
 
-    /// Either player cleared the trade: both sides' items and acceptances
-    /// go; the window stays open.
-    pub fn apply_reset(&mut self) -> Vec<TradeMark> {
+    /// A player cleared the trade (`who`, as the server names them): both
+    /// sides' items and acceptances go; the window stays open.
+    pub fn apply_reset(&mut self, who: u32) -> Vec<TradeMark> {
         if !self.view.open {
             return Vec::new();
         }
@@ -197,6 +299,8 @@ impl TradeState {
         v.self_accepted = false;
         v.partner_accepted = false;
         v.revision += 1;
+        self.last_reset_by = who;
+        self.note(TradeHappening::Reset(who));
         marks
     }
 
@@ -212,6 +316,7 @@ impl TradeState {
         v.last_failure_item = failure.item_guid;
         v.last_failure_reason = failure.reason;
         v.revision += 1;
+        self.note(TradeHappening::Refused(failure.item_guid, failure.reason));
         vec![(failure.item_guid, 0)]
     }
 
@@ -224,6 +329,7 @@ impl TradeState {
         v.self_accepted = false;
         v.partner_accepted = false;
         v.revision += 1;
+        self.note(TradeHappening::AcceptancesCleared);
     }
 
     /// Session end or close: the trade is forgotten.
@@ -242,6 +348,7 @@ impl TradeState {
         };
         self.stamp = 0.0;
         self.player_initiated = false;
+        self.last_reset_by = 0;
         marks
     }
 
@@ -324,7 +431,7 @@ mod tests {
         trade.apply_add(&add(ITEM_A, SIDE_SELF));
         trade.apply_add(&add(ITEM_B, SIDE_PARTNER));
         trade.apply_accept(SELF, SELF);
-        assert_eq!(trade.apply_reset(), [(ITEM_A, 0)]);
+        assert_eq!(trade.apply_reset(PARTNER), [(ITEM_A, 0)]);
         let v = trade.view();
         assert!(v.open);
         assert!(v.self_items.is_empty() && v.partner_items.is_empty());
@@ -367,7 +474,7 @@ mod tests {
         let mut trade = TradeState::new();
         trade.apply_add(&add(ITEM_A, SIDE_SELF));
         trade.apply_accept(PARTNER, SELF);
-        trade.apply_reset();
+        trade.apply_reset(PARTNER);
         let v = trade.view();
         assert!(!v.open);
         assert!(v.self_items.is_empty());

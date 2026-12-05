@@ -196,6 +196,34 @@ only spaces), object 0, no connection, no game action allowed yet (connected
 but not in the world), or text too long for the message (the client also
 writes "That could not be sent" in the chat). It needs the `chat` permission,
 and a client older than 1.15 refuses to load a plugin that calls it.
+API 1.16 added `Host::open_trade(partner_id)`, which asks another player for
+a secure trade as using them does in the game: `Sent` when the request went
+out (or a trade with them is already open), `Refused` with why for an id the
+client does not know as another player, `Unavailable` out of the world. The
+server opens the window (`TradeEvent::Opened`) or says why not in the chat.
+It added the trade's other steps as `TradeEvent` kinds, heard in the order
+the server said them: `Reset(who)` (the trade was cleared: both sides'
+items and acceptances went, the window stays open), `ItemRemoved((item,
+mine))`, `AcceptanceWithdrawn(who)`, `AcceptancesCleared`,
+`ItemRefused((item, code))` and `Completed` (the items changed hands).
+After `Completed` the server clears the trade on each player's client in
+that player's own name, so a `Reset` naming the partner is the partner
+clearing it, and one naming the character after `Completed` is the end of a
+trade that went through. `TradeState` gained `last_reset_by`, who last
+cleared the open trade (0 for no one since it opened). A plugin built for an
+older version never gets the new kinds and reads the trade window without
+the field. `ActiveEnchantment` gained `duration_seconds`, the whole
+duration the server granted (not the spell's base duration; infinite for one
+that does not run out), and `caster_id`; the time since a buff was cast is
+`duration_seconds - seconds_remaining`. `Host::open_dialog()` reads the
+server's open question as `Event::ConfirmationRequested` told it, so a
+plugin can answer one raised before it listened (`Host::answer_dialog` with
+its `context_id`). A client older than 1.16 refuses to load a plugin that
+calls `open_trade` or `open_dialog`. `Host::stop_moving()` (the call
+API 1.0 had) now does what the stop key does: every move ends, the held
+movement keys and autorun are let go, and the character stands ready, which
+sends the server a movement message even when it stood still; call it once,
+not every tick. `Host::stop_moving_channel` still ends one move only.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -808,7 +836,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.15",
+  "apiVersion": "1.16",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -824,7 +852,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.15"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.16"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

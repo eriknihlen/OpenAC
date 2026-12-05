@@ -377,6 +377,47 @@ fn all_enchantments_lists_a_surpassed_one_too() {
     });
 }
 
+// API 1.16: an enchantment carries the whole duration the server granted
+// (not the spell's base) and who cast it; one that does not run out (the
+// server's negative duration) reads infinite for both its times. Every
+// enchantment import fills them alike.
+#[test]
+fn an_enchantment_carries_its_whole_duration_and_its_caster() {
+    const CASTER: u32 = 0x5000_00C1;
+    let mut state = with_spells(vec![family_five(0x100, 7), family_five(0x101, 5)], &[]);
+    state.world.update_spellbook(|book| {
+        // Cast 20 seconds before the binding's session time, for 3600.
+        book.on_enchantment_added(ActiveEnchantmentRecord {
+            start_time: CLOCKS.session.as_secs_f64() - 20.0,
+            caster_guid: CASTER,
+            ..family_five_record(0x100, 7, 3600.0)
+        });
+        book.on_enchantment_added(ActiveEnchantmentRecord {
+            layer_id: 2,
+            ..family_five_record(0x101, 5, -1.0)
+        });
+    });
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let all = call::<calls::CharacterAllEnchantments>(b, &());
+        let timed = call::<calls::CharacterEnchantments>(b, &true);
+        let in_effect = call::<calls::CharacterEnchantments>(b, &false);
+        for list in [&all, &timed, &in_effect] {
+            let buff = list.iter().find(|e| e.spell_id == 0x100).expect("the buff");
+            assert_eq!(buff.duration_seconds, 3600.0, "{list:?}");
+            assert!((buff.seconds_remaining - 3580.0).abs() < 1e-6, "{list:?}");
+            assert_eq!(buff.caster_id, CASTER, "{list:?}");
+        }
+        let endless = all
+            .iter()
+            .find(|e| e.spell_id == 0x101)
+            .expect("the item's");
+        assert!(endless.duration_seconds.is_infinite() && endless.duration_seconds > 0.0);
+        assert!(endless.seconds_remaining.is_infinite());
+        assert_eq!(endless.caster_id, PLAYER);
+    });
+}
+
 // Every list is in it, vitae and cooldowns too, in order of layer then
 // spell id; a record with no spell-table entry reads family and tier 0.
 #[test]

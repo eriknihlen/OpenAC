@@ -541,6 +541,7 @@ impl SessionApi for PluginBinding<'_> {
             TradeDecline => |()| self.trade_decline(),
             TradeReset => |()| self.trade_reset(),
             TradeEnd => |()| self.trade_end(),
+            TradeOpen => |partner| self.trade_open(partner),
             VendorState => |()| self.vendor_state(),
             VendorProperties => |id| self.vendor_properties(id),
             VendorAddBuy => |entry| self.vendor_add_buy(entry),
@@ -602,6 +603,7 @@ impl SessionApi for PluginBinding<'_> {
             SelectionClear => |()| self.selection_clear(),
             SelectionExecute => |action| self.selection_execute(action),
             DialogAnswer => |answer| self.dialog_answer(answer),
+            DialogOpen => |()| self.dialog_open(),
             RecoveryBusyState => |()| self.recovery_busy_state(),
             RecoveryClearOneBusy => |()| self.recovery_clear_one_busy(),
             // I. Navigation.

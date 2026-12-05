@@ -425,6 +425,11 @@ impl SessionState {
         self.gameplay.follow_selected_object(selected, &mut ctx);
         self.follow_combat(outbox, active, clocks);
         self.communication.apply(message, clocks.wall_unix_ms);
+        // The trade's completion arrives as a failure code the
+        // communication owner words; the trade hears of it from there.
+        if self.communication.take_trade_completed() {
+            self.inventory.trade_completed();
+        }
         if description.is_some() {
             // The server said what the character's options are: the
             // declared ones go on now if login complete is already out.

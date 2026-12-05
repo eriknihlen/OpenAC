@@ -58,7 +58,7 @@ pub use interaction::{
     USE_THROTTLE_MS,
 };
 pub use shop::{ShopItems, StagedRow, VendorLists, VendorListsView};
-pub use trade::{SIDE_PARTNER, SIDE_SELF, TradeState, TradeView};
+pub use trade::{SIDE_PARTNER, SIDE_SELF, TradeHappening, TradeState, TradeView};
 pub use views::{InventoryView, ItemSummary, PackView, ground_view, inventory_view};
 pub use wield::{AUTO_EQUIP_ORDER, AUTO_WEAR_MASK, WEAPON_READY_MASK, is_auto_wear_item};
 
@@ -1090,6 +1090,19 @@ impl Inventory {
         self.trade.view()
     }
 
+    /// The secure trade with what happened in it, in order, and who last
+    /// cleared it.
+    #[must_use]
+    pub fn trade_state(&self) -> &TradeState {
+        &self.trade
+    }
+
+    /// The server said the open trade's items changed hands (its
+    /// trade-complete notice, which reaches the session as a failure code).
+    pub fn trade_completed(&mut self) {
+        self.trade.apply_completed();
+    }
+
     /// An auto-wield switch is in flight.
     #[must_use]
     pub fn is_wield_busy(&self) -> bool {
@@ -1300,13 +1313,13 @@ impl Inventory {
                 self.trade_changed(ctx.world);
             }
             GameEventType::RESET_TRADE => {
-                parse_trade_word(payload)?;
+                let who = parse_trade_word(payload)?;
                 let released = if self.trade.view().open {
                     self.trade.view().partner_items.clone()
                 } else {
                     Vec::new()
                 };
-                let marks = self.trade.apply_reset();
+                let marks = self.trade.apply_reset(who);
                 mark(ctx.world, &marks);
                 release_partner_items(ctx.world, released);
                 self.trade_changed(ctx.world);

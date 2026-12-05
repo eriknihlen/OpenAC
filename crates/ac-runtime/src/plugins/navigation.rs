@@ -29,8 +29,9 @@ use glam::Vec3;
 
 use super::PluginBinding;
 use super::world::position_of;
+use crate::movement::MovementCommand;
 use crate::navigation::{Answered, NavigationSurface};
-use crate::session::SessionState;
+use crate::session::{SessionCommand, SessionState};
 use crate::world::World;
 
 /// The public flag of a door.
@@ -597,13 +598,24 @@ impl PluginBinding<'_> {
         self.navigate(owner, |s| s.move_by(request))
     }
 
+    /// Ends the move on one channel; with none, does what the stop key
+    /// does, through the same command: every move ends, the held keys and
+    /// autorun are let go, and the character goes back to standing ready,
+    /// which tells the server (a movement message), even when it stood
+    /// still.
     pub(super) fn navigation_stop_moving(
         &mut self,
         owner: &str,
         channel: Option<MoveChannel>,
     ) -> NavigationStatus {
-        let channel = channel.map(move_channel);
-        self.navigate(owner, |s| s.stop_moving(channel))
+        let Some(channel) = channel else {
+            let status = self.navigate(owner, |s| s.stop_moving(None));
+            if status == NavigationStatus::Accepted {
+                self.run(SessionCommand::Movement(MovementCommand::Stop));
+            }
+            return status;
+        };
+        self.navigate(owner, |s| s.stop_moving(Some(move_channel(channel))))
     }
 
     pub(super) fn navigation_jump(&mut self, owner: &str, power: f32) -> NavigationStatus {

@@ -52,13 +52,20 @@ wire_record! {
         pub my_accepted: bool,
         /// The partner accepted.
         pub partner_accepted: bool,
+        /// Who last cleared the open trade, as the server named them: the
+        /// partner or the character; 0 when no one has since it opened
+        /// (API 1.16). When the items have changed hands the server clears
+        /// the trade in the character's own name
+        /// ([`TradeEvent::Completed`], then [`TradeEvent::Reset`]).
+        since (1, 16) pub last_reset_by: u32,
     }
 }
 
 wire_union! {
-    /// The trade changed ([`crate::Event::Trade`]).
+    /// The trade changed ([`crate::Event::Trade`]). The kinds API 1.16
+    /// added are sent only to plugins built for API 1.16 or later.
     pub enum TradeEvent: "trade event" {
-        /// A trade opened: (initiator, partner).
+        /// A trade opened: (the character, the partner).
         0 => Opened((u32, u32)),
         /// The trade closed.
         1 => Closed,
@@ -66,6 +73,28 @@ wire_union! {
         2 => PartnerAccepted(u32),
         /// An item was offered: (item, offered by the character).
         3 => ItemAdded((u32, bool)),
+        /// The trade was cleared: both sides' items and acceptances went,
+        /// the window stays open. The id is who cleared it, as the server
+        /// named them: the partner or the character. When the items have
+        /// changed hands ([`Self::Completed`]) the server clears it in the
+        /// character's own name (API 1.16).
+        4 => Reset(u32) since (1, 16),
+        /// An item left the trade: (item, it was the character's)
+        /// (API 1.16).
+        5 => ItemRemoved((u32, bool)) since (1, 16),
+        /// A player withdrew their acceptance: their id, the partner's or
+        /// the character's (API 1.16).
+        6 => AcceptanceWithdrawn(u32) since (1, 16),
+        /// The server withdrew both acceptances; the items stay
+        /// (API 1.16).
+        7 => AcceptancesCleared since (1, 16),
+        /// The server refused an item, which left the trade: (item, the
+        /// server's failure code) (API 1.16).
+        8 => ItemRefused((u32, u32)) since (1, 16),
+        /// Both players accepted and the items changed hands. The window
+        /// stays open; the server clears it next ([`Self::Reset`])
+        /// (API 1.16).
+        9 => Completed since (1, 16),
     }
 }
 

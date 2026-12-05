@@ -128,6 +128,10 @@ pub fn build_add_to_trade(sequence: u32, item_guid: u32, trade_slot: u32) -> Vec
     w.into_vec()
 }
 
+/// The failure code the server sends each player when a trade's items have
+/// changed hands (a weenie error, worded "Trade Complete!").
+pub const TRADE_COMPLETE: u32 = 0x0529;
+
 /// The status of a trade the server registered (the window opened).
 pub const TRADE_STATUS_REGISTERED: u32 = 2;
 

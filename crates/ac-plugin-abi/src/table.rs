@@ -767,6 +767,15 @@ macro_rules! import_table {
             /// End the trade.
             TradeEnd = trade_end(()) -> $crate::trade::TradeResult,
                 permission: None, window: false, since: (1, 0);
+            /// Ask another player for a secure trade (their id), as using
+            /// them does in the game: `Sent` when the request went out, or
+            /// when a trade with them is already open; `Refused` (with why)
+            /// for one the client does not know as another player;
+            /// `Unavailable` out of the world. The server opens the window
+            /// ([`crate::trade::TradeEvent::Opened`]) or says why not in
+            /// the chat.
+            TradeOpen = trade_open(u32) -> $crate::trade::TradeResult,
+                permission: None, window: false, since: (1, 16);
             /// The open vendor and the plugin's buy and sell lists.
             VendorState = vendor_state(()) -> $crate::trade::VendorState,
                 permission: None, window: false, since: (1, 0);
@@ -834,7 +843,10 @@ macro_rules! import_table {
             NavigationMove = navigation_move($crate::navigation::MoveRequest)
                 -> $crate::navigation::NavigationStatus,
                 permission: None, window: false, since: (1, 0);
-            /// End the move on one channel, or every move (none).
+            /// End the move on one channel; with none, do what the stop
+            /// key does: every move ends, held keys and autorun are let
+            /// go, and the character stands ready, which sends the server
+            /// a movement message even when it stood still.
             NavigationStopMoving = navigation_stop_moving(Option<$crate::navigation::MoveChannel>)
                 -> $crate::navigation::NavigationStatus,
                 permission: None, window: false, since: (1, 0);
@@ -1189,6 +1201,10 @@ macro_rules! import_table {
             /// false when no such question is open.
             DialogAnswer = dialog_answer((u32, bool)) -> bool,
                 permission: None, window: false, since: (1, 0);
+            /// The server's open question, as `Event::ConfirmationRequested`
+            /// told it; none when no question is open.
+            DialogOpen = dialog_open(()) -> Option<$crate::world::Confirmation>,
+                permission: None, window: false, since: (1, 16);
             /// What holds the character busy.
             RecoveryBusyState = recovery_busy_state(()) -> $crate::social::BusyState,
                 permission: None, window: false, since: (1, 0);

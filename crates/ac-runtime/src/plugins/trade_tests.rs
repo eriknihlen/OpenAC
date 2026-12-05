@@ -126,6 +126,301 @@ fn trade_events_follow_the_trade_window() {
     assert_eq!(trade_events(&mut state), [TradeEvent::Closed]);
 }
 
+/// The trade window as a plugin reads it now.
+fn trade_state_now(state: &mut SessionState) -> ac_plugin::abi::trade::TradeState {
+    let mut outbox = Outbox::new();
+    with_binding(state, &mut outbox, |b| call::<calls::TradeState>(b, &()))
+}
+
+/// The failure code the server sends each player when the items have
+/// changed hands.
+const TRADE_COMPLETE: u32 = 0x0529;
+
+/// A trade with `them`, seen from the session whose player is `me`, run to
+/// its end as the server runs it: each offers an item, both accept, the
+/// items change hands ("Trade Complete!"), and the server clears the trade
+/// in the receiving player's own name.
+fn completed_trade(state: &mut SessionState, me: u32, them: u32) -> Vec<TradeEvent> {
+    server(state, GameEventType::REGISTER_TRADE, &[them, them, 0, 0]);
+    server(state, GameEventType::ADD_TO_TRADE, &[GEM, SIDE_SELF, 0]);
+    server(state, GameEventType::ADD_TO_TRADE, &[ORE, SIDE_PARTNER, 0]);
+    let mut heard = trade_events(state);
+    server(state, GameEventType::ACCEPT_TRADE, &[them]);
+    server(state, GameEventType::ACCEPT_TRADE, &[me]);
+    server(state, GameEventType::WEENIE_ERROR, &[TRADE_COMPLETE]);
+    server(state, GameEventType::RESET_TRADE, &[me]);
+    heard.extend(trade_events(state));
+    heard
+}
+
+// After a completed trade the server clears it once on each client, each
+// time in that client's own player's name, so a plugin tells a trade that
+// went through (its own name after `Completed`) from a partner clearing it
+// (the partner's name).
+#[test]
+fn a_completed_trade_is_heard_then_cleared_in_each_players_own_name() {
+    for (me, them) in [(PLAYER, PARTNER), (PARTNER, PLAYER)] {
+        let mut state = in_world();
+        state.world.set_player(me);
+        assert_eq!(
+            completed_trade(&mut state, me, them),
+            [
+                TradeEvent::Opened((me, them)),
+                TradeEvent::ItemAdded((GEM, true)),
+                TradeEvent::ItemAdded((ORE, false)),
+                TradeEvent::PartnerAccepted(them),
+                TradeEvent::Completed,
+                TradeEvent::Reset(me),
+            ],
+            "{me:x}"
+        );
+        let trade = trade_state_now(&mut state);
+        assert!(trade.is_open);
+        assert!(trade.my_items.is_empty() && trade.partner_items.is_empty());
+        assert_eq!(trade.last_reset_by, me);
+    }
+}
+
+// The partner clearing the trade is heard in their name; the trade window
+// says who cleared it last until another trade opens.
+#[test]
+fn a_partners_clear_is_heard_in_their_name_until_the_next_trade() {
+    let mut state = in_world();
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    assert_eq!(trade_state_now(&mut state).last_reset_by, 0);
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[ORE, SIDE_PARTNER, 0],
+    );
+    server(&mut state, GameEventType::RESET_TRADE, &[PARTNER]);
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::Opened((PLAYER, PARTNER)),
+            TradeEvent::ItemAdded((ORE, false)),
+            TradeEvent::Reset(PARTNER),
+        ]
+    );
+    assert_eq!(trade_state_now(&mut state).last_reset_by, PARTNER);
+    // The same item offered again after the clear is heard again.
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[ORE, SIDE_PARTNER, 0],
+    );
+    assert_eq!(
+        trade_events(&mut state),
+        [TradeEvent::ItemAdded((ORE, false))]
+    );
+    server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
+    assert_eq!(trade_state_now(&mut state).last_reset_by, 0);
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, OTHER, 0, 0],
+    );
+    assert_eq!(trade_state_now(&mut state).last_reset_by, 0);
+}
+
+// Everything else the server says of the open trade reaches plugins in the
+// order it said it, within one pass too: an item taken back (whose it
+// was), an acceptance withdrawn (whose), both acceptances cleared, an item
+// refused (with the server's code).
+#[test]
+fn the_trades_other_steps_are_heard_in_the_servers_order() {
+    let mut state = in_world();
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    let _ = trade_events(&mut state);
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[GEM, SIDE_SELF, 0],
+    );
+    server(
+        &mut state,
+        GameEventType::REMOVE_FROM_TRADE,
+        &[GEM, SIDE_SELF],
+    );
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[ORE, SIDE_PARTNER, 0],
+    );
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PARTNER]);
+    server(&mut state, GameEventType::DECLINE_TRADE, &[PARTNER]);
+    server(&mut state, GameEventType::ACCEPT_TRADE, &[PARTNER]);
+    server(&mut state, GameEventType::CLEAR_TRADE_ACCEPTANCE, &[]);
+    server(
+        &mut state,
+        GameEventType::REMOVE_FROM_TRADE,
+        &[ORE, SIDE_PARTNER],
+    );
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[GEM, SIDE_SELF, 0],
+    );
+    server(&mut state, GameEventType::TRADE_FAILURE, &[GEM, 0x0426]);
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::ItemAdded((GEM, true)),
+            TradeEvent::ItemRemoved((GEM, true)),
+            TradeEvent::ItemAdded((ORE, false)),
+            TradeEvent::PartnerAccepted(PARTNER),
+            TradeEvent::AcceptanceWithdrawn(PARTNER),
+            TradeEvent::PartnerAccepted(PARTNER),
+            TradeEvent::AcceptancesCleared,
+            TradeEvent::ItemRemoved((ORE, false)),
+            TradeEvent::ItemAdded((GEM, true)),
+            TradeEvent::ItemRefused((GEM, 0x0426)),
+        ]
+    );
+    // What happened before a close is heard before it.
+    server(&mut state, GameEventType::RESET_TRADE, &[PARTNER]);
+    server(&mut state, GameEventType::CLOSE_TRADE, &[0]);
+    assert_eq!(
+        trade_events(&mut state),
+        [TradeEvent::Reset(PARTNER), TradeEvent::Closed]
+    );
+    // With no trade open, the trade's steps are not heard.
+    server(&mut state, GameEventType::RESET_TRADE, &[PARTNER]);
+    server(&mut state, GameEventType::WEENIE_ERROR, &[TRADE_COMPLETE]);
+    assert!(trade_events(&mut state).is_empty());
+}
+
+// A trade that replaces the open one within a pass: what happened in the
+// old one, its close, the new one's opening and what happened in it.
+#[test]
+fn a_trade_that_replaces_the_open_one_keeps_each_ones_steps_with_it() {
+    let mut state = in_world();
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    let _ = trade_events(&mut state);
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[GEM, SIDE_SELF, 0],
+    );
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, OTHER, 0, 0],
+    );
+    server(
+        &mut state,
+        GameEventType::ADD_TO_TRADE,
+        &[ORE, SIDE_PARTNER, 0],
+    );
+    assert_eq!(
+        trade_events(&mut state),
+        [
+            TradeEvent::ItemAdded((GEM, true)),
+            TradeEvent::Closed,
+            TradeEvent::Opened((PLAYER, OTHER)),
+            TradeEvent::ItemAdded((ORE, false)),
+        ]
+    );
+}
+
+/// The player in the world nearby, as the server describes another player.
+fn a_player_nearby(state: &mut SessionState, guid: u32) {
+    let player = described(
+        guid,
+        1,
+        "Horan",
+        ItemType::CREATURE.bits(),
+        PublicWeenieFlags::PLAYER.bits(),
+        Some(0x0101_0001),
+    );
+    state.apply(&player, &mut Outbox::new(), true, CLOCKS);
+}
+
+/// The game actions in the outbox, each as its type and first word.
+fn sent_actions(outbox: &mut Outbox) -> Vec<(u32, u32)> {
+    outbox
+        .drain()
+        .filter_map(|o| {
+            let word = |at: usize| {
+                o.body
+                    .get(at..at + 4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            };
+            (word(0) == Some(0xF7B1)).then(|| (word(8).unwrap_or(0), word(12).unwrap_or(0)))
+        })
+        .collect()
+}
+
+/// The game action that asks for a trade.
+const OPEN_TRADE_NEGOTIATIONS: u32 = 0x01F6;
+
+// API 1.16: a plugin asks another player for a trade as using them does;
+// an id that is not another player the client knows is refused, saying
+// why, and nothing is sent; with the trade already open with them, nothing
+// more is sent.
+#[test]
+fn a_plugin_asks_another_player_for_a_trade() {
+    let mut state = in_world();
+    a_player_nearby(&mut state, PARTNER);
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        assert_eq!(
+            call::<calls::TradeOpen>(b, &PARTNER).status,
+            TradeStatus::Sent
+        );
+    });
+    assert_eq!(
+        sent_actions(&mut outbox),
+        [(OPEN_TRADE_NEGOTIATIONS, PARTNER)]
+    );
+    with_binding(&mut state, &mut outbox, |b| {
+        for refused in [0, PLAYER, GEM, OTHER] {
+            let answer = call::<calls::TradeOpen>(b, &refused);
+            assert_eq!(answer.status, TradeStatus::Refused, "{refused:x}");
+            assert!(answer.notice.is_some_and(|n| !n.is_empty()), "{refused:x}");
+        }
+    });
+    assert!(sent_actions(&mut outbox).is_empty());
+    server(
+        &mut state,
+        GameEventType::REGISTER_TRADE,
+        &[PLAYER, PARTNER, 0, 0],
+    );
+    with_binding(&mut state, &mut outbox, |b| {
+        assert_eq!(
+            call::<calls::TradeOpen>(b, &PARTNER).status,
+            TradeStatus::Sent
+        );
+    });
+    assert!(sent_actions(&mut outbox).is_empty());
+}
+
+// Out of the world nothing is asked.
+#[test]
+fn a_trade_is_not_asked_for_out_of_the_world() {
+    let mut state = SessionState::new(crate::communication::CommunicationPaths::default());
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        assert_eq!(
+            call::<calls::TradeOpen>(b, &PARTNER).status,
+            TradeStatus::Unavailable
+        );
+    });
+    assert!(outbox.is_empty());
+}
+
 // OpenAC `ReportsClosedUntilAVendorOpens`,
 // `WithNoVendorOpenTheValueLimitsReadNoLimitRatherThanZero`,
 // `BuyAllReportsInvalidItemWhenTheBuyListIsEmpty`.

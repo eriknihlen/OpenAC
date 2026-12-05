@@ -51,6 +51,19 @@
 //!   effect, <k> without end`: how many enchantments are on the character
 //!   (API 1.10), how many are in effect, and how many of all never run out.
 //!
+//! - `/<verb> durations` logs `<verb> durations: <spell> <whole> <caster>,
+//!   ...`: each enchantment's spell, the whole duration the server granted
+//!   (`inf` without end) and its caster (API 1.16).
+//!
+//! Trade and dialogs:
+//! - `/<verb> trade open <id>` asks the player with that decimal id for a
+//!   trade (API 1.16) and logs `<verb> trade open <id>: <status> <notice>`
+//!   (`-` for no notice).
+//! - `/<verb> dialog` logs the server's open question (API 1.16), `<verb>
+//!   dialog: <context> <kind> <text>`, or `<verb> dialog: none`.
+//! - It logs every trade event it hears, `<verb> heard trade <event>` (the
+//!   event as Rust debug-prints it).
+//!
 //! Chat:
 //! - `/<verb> tell <id> <text>` speaks the text (the words after the id,
 //!   joined by one space; none for no text) to the object with that decimal
@@ -123,6 +136,10 @@ impl Plugin for Suite {
                     "{} heard service {} {} {}",
                     self.verb, change.id, change.owner, change.available
                 ));
+                return;
+            }
+            Event::Trade(trade) => {
+                host.info(&format!("{} heard trade {trade:?}", self.verb));
                 return;
             }
             Event::StatusChanged(change) => {
@@ -213,6 +230,30 @@ impl Plugin for Suite {
                     "{verb} enchantments: {} on, {in_effect} in effect, {endless} without end",
                     all.len()
                 ));
+            }
+            ["durations"] => {
+                let all: Vec<String> = host
+                    .all_enchantments()
+                    .iter()
+                    .map(|e| format!("{:#x} {} {:#x}", e.spell_id, e.duration_seconds, e.caster_id))
+                    .collect();
+                host.info(&format!("{verb} durations: {}", all.join(", ")));
+            }
+            ["trade", "open", id] => {
+                let partner = id.parse::<u32>().unwrap_or(0);
+                let answer = host.open_trade(partner);
+                let notice = answer.notice.as_deref().unwrap_or("-");
+                host.info(&format!(
+                    "{verb} trade open {partner}: {:?} {notice}",
+                    answer.status
+                ));
+            }
+            ["dialog"] => {
+                let text = host.open_dialog().map_or_else(
+                    || "none".to_owned(),
+                    |q| format!("{} {} {}", q.context_id, q.kind, q.text),
+                );
+                host.info(&format!("{verb} dialog: {text}"));
             }
             ["tell", id, rest @ ..] => {
                 let object_id = id.parse::<u32>().unwrap_or(0);

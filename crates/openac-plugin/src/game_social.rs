@@ -8,6 +8,8 @@ use ac_plugin_abi::social::{
     SelectionAction, SelectionState,
 };
 
+use ac_plugin_abi::world::Confirmation;
+
 use crate::Host;
 
 /// J. Social and session.
@@ -136,6 +138,15 @@ impl Host<'_> {
     /// Answer the server's open question.
     pub fn answer_dialog(&mut self, context_id: u32, accept: bool) -> bool {
         self.call::<calls::DialogAnswer>(&(context_id, accept))
+    }
+
+    /// The server's open question, as [`Event::ConfirmationRequested`](crate::Event::ConfirmationRequested)
+    /// told it (answer it with [`Self::answer_dialog`] and its `context_id`);
+    /// none when no question is open. Lets a plugin answer a question raised
+    /// before it listened, or before it was reloaded. Needs API 1.16 (a
+    /// client older than 1.16 refuses to load a plugin that calls it).
+    pub fn open_dialog(&mut self) -> Option<Confirmation> {
+        self.call::<calls::DialogOpen>(&())
     }
 
     /// What holds the character busy.

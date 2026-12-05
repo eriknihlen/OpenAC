@@ -297,8 +297,9 @@ impl PluginBinding<'_> {
     }
 
     /// Enchantment records as plugins read them: family and tier from the
-    /// spell table, seconds left at session time (infinite for one that
-    /// does not run out).
+    /// spell table, seconds left at session time and the whole duration
+    /// the server granted (both infinite for one that does not run out:
+    /// the server gives it a negative duration), and its caster.
     fn enchantment_records(
         &self,
         book: &Spellbook,
@@ -309,15 +310,22 @@ impl PluginBinding<'_> {
             .into_iter()
             .map(|record| {
                 let meta = book.try_get_metadata(record.spell_id);
+                let endless = record.duration < 0.0;
                 ActiveEnchantment {
                     spell_id: record.spell_id,
                     family: meta.map_or(0, |m| m.family),
                     tier: meta.map_or(0, |m| m.generation),
-                    seconds_remaining: if record.duration < 0.0 {
+                    seconds_remaining: if endless {
                         f64::INFINITY
                     } else {
                         (record.start_time + record.duration - now).max(0.0)
                     },
+                    duration_seconds: if endless {
+                        f64::INFINITY
+                    } else {
+                        record.duration
+                    },
+                    caster_id: record.caster_guid,
                 }
             })
             .collect()

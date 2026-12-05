@@ -248,6 +248,40 @@ fn a_dialog_is_answered_only_while_its_question_is_open() {
     });
 }
 
+// API 1.16: the server's open question reads as the event told it, until
+// the player answers it.
+#[test]
+fn the_servers_open_question_reads_as_the_event_told_it() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        assert_eq!(call::<calls::DialogOpen>(b, &()), None);
+    });
+    let request = ac_proto::social::ConfirmationRequest {
+        confirmation_type: 5,
+        context_id: 0x0102,
+        message: "You determine that you have a 33 percent chance to succeed.".to_owned(),
+    };
+    assert!(state.communication.server_confirmation_request(&request));
+    let told: Vec<_> = state
+        .drain_host_events()
+        .iter()
+        .filter_map(|e| match e {
+            crate::session::HostEvent::Confirmation(q) => super::events::server_question(q),
+            _ => None,
+        })
+        .collect();
+    with_binding(&mut state, &mut outbox, |b| {
+        let open = call::<calls::DialogOpen>(b, &());
+        assert_eq!(told, [open.clone().expect("an open question")]);
+        let open = open.unwrap();
+        assert_eq!((open.context_id, open.kind), (0x0102, 5));
+        assert_eq!(open.text, request.message);
+        assert!(call::<calls::DialogAnswer>(b, &(open.context_id, false)));
+        assert_eq!(call::<calls::DialogOpen>(b, &()), None);
+    });
+}
+
 // OpenAC `SelectionState.Set`: a selection that does not change answers
 // false.
 #[test]

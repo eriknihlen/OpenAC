@@ -98,12 +98,17 @@ impl Host<'_> {
         })
     }
 
-    /// End every move under way.
+    /// Do what the stop key does: every move under way ends, the held
+    /// movement keys ([`Self::set_movement_intent`]) and autorun are let
+    /// go, and the character goes back to standing ready. Like the key,
+    /// that sends the server a movement message, even when the character
+    /// stood still, so call it once, not every tick.
     pub fn stop_moving(&mut self) -> NavigationStatus {
         self.call::<calls::NavigationStopMoving>(&None)
     }
 
-    /// End the move on one channel.
+    /// End the move on one channel ([`Self::move_by`]); the other
+    /// channels, the held keys and autorun go on.
     pub fn stop_moving_channel(&mut self, channel: MoveChannel) -> NavigationStatus {
         self.call::<calls::NavigationStopMoving>(&Some(channel))
     }

@@ -12,7 +12,7 @@ use ac_plugin::abi::social::{
     RecallRequest, RecallResult, RecallState, RecallStatus, RecoveryResult, SelectionAction,
     SelectionState,
 };
-use ac_plugin::abi::world::{ObjectClass, Position};
+use ac_plugin::abi::world::{Confirmation, ObjectClass, Position};
 
 use super::combat::global;
 use super::world::{classify, position_of};
@@ -514,6 +514,15 @@ impl PluginBinding<'_> {
             }),
             Ran::Done
         )
+    }
+
+    /// The server's open question, as `Event::ConfirmationRequested` told
+    /// it (API 1.16).
+    pub(super) fn dialog_open(&self) -> Option<Confirmation> {
+        self.state
+            .communication
+            .server_confirmation()
+            .and_then(super::events::server_question)
     }
 
     pub(super) fn recovery_busy_state(&self) -> BusyState {

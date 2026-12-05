@@ -1588,11 +1588,14 @@ impl<'a> Encodings<'a> {
 /// line or status notice needs the `chat` permission. A canvas pointer
 /// event of a kind a later version added (hover, leave) goes only to
 /// plugins built for that version or later: an older plugin may read a kind
-/// it does not know as a drag.
+/// it does not know as a drag. A trade event of a kind a later version added
+/// (a clear, an item leaving, a completed trade, ...) goes only to plugins
+/// built for that version or later: an older SDK cannot read it.
 #[must_use]
 pub fn hears(manifest: &PluginManifest, event: &Event) -> bool {
     let kind_known = match event {
         Event::Ui(UiEvent::Pointer(pointer)) => pointer.since().is_at_most(manifest.api_version),
+        Event::Trade(trade) => trade.since().is_at_most(manifest.api_version),
         _ => true,
     };
     event.since().is_at_most(manifest.api_version)
@@ -1664,6 +1667,44 @@ mod tests {
             PointerEvent::CANCELLED,
         ] {
             assert!(hears(&manifest("1.0", false), &pointer(kind)));
+        }
+    }
+
+    // API 1.16's trade event kinds go only to plugins built for 1.16 or
+    // later; the kinds API 1.0 had reach every plugin, as they were.
+    #[test]
+    fn a_new_trade_event_kind_goes_only_to_plugins_built_for_api_1_16() {
+        use ac_plugin_abi::trade::TradeEvent;
+        let new = [
+            TradeEvent::Reset(0x5000_0001),
+            TradeEvent::ItemRemoved((0x8000_0001, true)),
+            TradeEvent::AcceptanceWithdrawn(0x5000_0002),
+            TradeEvent::AcceptancesCleared,
+            TradeEvent::ItemRefused((0x8000_0001, 0x0426)),
+            TradeEvent::Completed,
+        ];
+        for kind in new {
+            let event = Event::Trade(kind);
+            assert!(!hears(&manifest("1.15", false), &event), "{event:?}");
+            assert!(!hears(&manifest("1.0", false), &event), "{event:?}");
+            assert!(hears(&manifest("1.16", false), &event), "{event:?}");
+        }
+        for kind in [
+            TradeEvent::Opened((0x5000_0001, 0x5000_0002)),
+            TradeEvent::Closed,
+            TradeEvent::PartnerAccepted(0x5000_0002),
+            TradeEvent::ItemAdded((0x8000_0001, false)),
+        ] {
+            let event = Event::Trade(kind);
+            assert!(hears(&manifest("1.0", false), &event), "{event:?}");
+            assert!(hears(&manifest("1.15", false), &event), "{event:?}");
+            // A 1.15 plugin reads an old kind as its SDK wrote it.
+            let older = Encodings::new(&event).at(ApiVersion::new(1, 15)).to_vec();
+            assert_eq!(older, event.to_bytes());
+            assert_eq!(
+                Event::from_bytes_at(&older, ApiVersion::new(1, 15)).unwrap(),
+                event
+            );
         }
     }
 

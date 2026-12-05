@@ -796,3 +796,92 @@ fn a_reach_search_in_a_dungeon_answers_the_plugin_that_asked() {
         && c.cell_id >> 16 == CELL >> 16
         && !c.place.is_outdoor));
 }
+
+// ── The stop key from a plugin ──────────────────────────────────────────
+
+/// The game actions that went out in `passes` passes from now (each pass
+/// at 60 a second), in order.
+fn actions_over(session: &mut Session, passes: u32) -> Vec<u32> {
+    let mut sent = Vec::new();
+    for _ in 0..passes {
+        session.now += std::time::Duration::from_micros(16_667);
+        let clocks = session.clocks();
+        session
+            .state
+            .advance_movement(&mut session.outbox, true, clocks);
+        session.state.tick(&mut session.outbox, true, clocks);
+        session.events.extend(session.state.drain_host_events());
+        sent.extend(session.outbox.drain().map(|o| {
+            let word = |at: usize| {
+                o.body
+                    .get(at..at + 4)
+                    .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()))
+            };
+            // A game action: its type after the sequence number.
+            if word(0) == 0xF7B1 { word(8) } else { 0 }
+        }));
+    }
+    sent
+}
+
+/// The movement message the server hears when the character's motion
+/// changes.
+const MOVE_TO_STATE: u32 = 0xF61C;
+
+/// A character standing still on open ground, its arrival's messages sent.
+fn standing() -> Session {
+    let mut session = Session::at(60.0, 150.0);
+    let _ = actions_over(&mut session, 60);
+    assert!(
+        !actions_over(&mut session, 30).contains(&MOVE_TO_STATE),
+        "standing still sends no movement"
+    );
+    session
+}
+
+/// A plugin's `stop_moving()` does what the stop key does, through the same
+/// command: standing still, both tell the server the character stands
+/// ready (one movement message), in the same pass. Stopping one channel
+/// sends nothing.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_plugins_stop_does_what_the_stop_key_does_while_standing_still() {
+    let mut session = standing();
+    let clocks = session.clocks();
+    session.state.command(
+        crate::session::SessionCommand::Movement(crate::movement::MovementCommand::Stop),
+        &mut session.outbox,
+        true,
+        clocks,
+    );
+    let by_key = actions_over(&mut session, 30);
+    assert_eq!(
+        by_key.iter().filter(|a| **a == MOVE_TO_STATE).count(),
+        1,
+        "{by_key:x?}"
+    );
+
+    let mut session = standing();
+    let status = {
+        let Session { state, outbox, .. } = &mut session;
+        with_binding(state, outbox, |b| {
+            call_as::<calls::NavigationStopMoving>(b, "a", &None)
+        })
+    };
+    assert_eq!(status, NavigationStatus::Accepted);
+    let by_plugin = actions_over(&mut session, 30);
+    assert_eq!(by_plugin, by_key);
+
+    let mut session = standing();
+    {
+        let Session { state, outbox, .. } = &mut session;
+        with_binding(state, outbox, |b| {
+            call_as::<calls::NavigationStopMoving>(
+                b,
+                "a",
+                &Some(ac_plugin::abi::navigation::MoveChannel::Travel),
+            )
+        });
+    }
+    assert!(!actions_over(&mut session, 30).contains(&MOVE_TO_STATE));
+}

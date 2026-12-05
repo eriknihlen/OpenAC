@@ -38,6 +38,22 @@ fn selection_source_code(source: SelectionSource) -> u8 {
     }
 }
 
+/// The server's question as plugins read it; none for the client's own.
+pub(super) fn server_question(question: &ClientConfirmation) -> Option<Confirmation> {
+    match question {
+        ClientConfirmation::Server {
+            confirmation_type,
+            context_id,
+            message,
+        } => Some(Confirmation {
+            context_id: *context_id,
+            kind: i32::try_from(*confirmation_type).unwrap_or(i32::MAX),
+            text: message.clone(),
+        }),
+        _ => None,
+    }
+}
+
 /// The runtime state kept for plugins, owned by the session state.
 #[derive(Debug)]
 pub struct PluginServices {
@@ -416,15 +432,11 @@ pub fn host_events(state: &mut SessionState, events: &[HostEvent]) -> Vec<Event>
             HostEvent::Chat(line) if !services.chat.heard_early(line.sequence) => {
                 services.chat.retain(super::plugin_chat_line(line));
             }
-            HostEvent::Confirmation(ClientConfirmation::Server {
-                confirmation_type,
-                context_id,
-                message,
-            }) => out.push(Event::ConfirmationRequested(Confirmation {
-                context_id: *context_id,
-                kind: i32::try_from(*confirmation_type).unwrap_or(i32::MAX),
-                text: message.clone(),
-            })),
+            HostEvent::Confirmation(question) => {
+                if let Some(confirmation) = server_question(question) {
+                    out.push(Event::ConfirmationRequested(confirmation));
+                }
+            }
             HostEvent::Portal(snapshot) => portal(services, snapshot, house.as_ref(), &mut out),
             _ => {}
         }

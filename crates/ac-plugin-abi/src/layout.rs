@@ -214,9 +214,85 @@ mod tests {
     /// value as 1.12: it added WebP to the image formats the client
     /// decodes, not a shape, and API 1.14 (the screen and the registered
     /// windows: two events and five imports; world drawings: one import)
-    /// changed it again, and API 1.15 (a tell to an object by its id, an
-    /// import) again.
-    const PUBLISHED: u64 = 0xe616_4573_d7d9_b946;
+    /// changed it again, API 1.15 (a tell to an object by its id, an
+    /// import) again, and API 1.16 (opening a trade and reading the open
+    /// question: two imports; the trade's other events, who last cleared
+    /// it, an enchantment's whole duration and caster: `since`-marked
+    /// variants and fields) again.
+    const PUBLISHED: u64 = 0xe58a_2d2e_727e_5267;
+
+    /// The fingerprint API 1.15 was published with.
+    const PUBLISHED_1_15: u64 = 0xe616_4573_d7d9_b946;
+
+    /// API 1.15 is published: it keeps the fingerprint it was published
+    /// with, whatever later versions add.
+    #[test]
+    fn api_1_15_keeps_its_published_fingerprint() {
+        let v1_15 = fingerprint_at(ApiVersion::new(1, 15));
+        assert_eq!(
+            v1_15, PUBLISHED_1_15,
+            "API 1.15's layout changed (fingerprint {v1_15:016x}, published {PUBLISHED_1_15:016x}): \
+             mark what was added `since` the version that adds it"
+        );
+    }
+
+    /// The core shape every plugin built for API 1.14 or 1.15 carries.
+    const API_1_15_CORE: u64 = 0x2d00_9e96_5997_304e;
+
+    /// The calls API 1.16 changed, with the shape each had in API 1.15: an
+    /// enchantment gained its whole duration and its caster, the trade
+    /// window who last cleared it.
+    const API_1_15_CHANGED: [(Import, u64); 3] = [
+        (Import::CharacterEnchantments, 0xe602_cd1e_717a_a958),
+        (Import::CharacterAllEnchantments, 0x7455_aab1_4ca4_99d5),
+        (Import::TradeState, 0x5b71_4a95_b9b1_eb3f),
+    ];
+
+    /// The imports API 1.16 added: opening a trade, and the open question.
+    const API_1_16_IMPORTS: [Import; 2] = [Import::TradeOpen, Import::DialogOpen];
+
+    /// An import's shape as API 1.15 had it: its shape before API 1.16
+    /// changed it, else its shape now.
+    fn shape_before_1_16(import: Import) -> u64 {
+        API_1_15_CHANGED
+            .iter()
+            .find(|(i, _)| *i == import)
+            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+    }
+
+    /// API 1.16 added trade event kinds (in the core shape), fields at the
+    /// end of the enchantment and trade window records (the calls in
+    /// [`API_1_15_CHANGED`]) and two imports, each marked `since`. A plugin
+    /// built for API 1.15 keeps its core shape and its own shapes for
+    /// those calls, lacks the imports, and has every other import as it is
+    /// now.
+    #[test]
+    fn api_1_15_plugins_keep_their_core_and_import_shapes() {
+        let v1_15 = ApiVersion::new(1, 15);
+        assert_eq!(core_shape(v1_15), API_1_15_CORE);
+        assert_ne!(CORE_SHAPE, API_1_15_CORE);
+        for (import, shape) in API_1_15_CHANGED {
+            assert_eq!(import.shape_at(v1_15), shape, "{import:?}");
+            assert_ne!(import.shape(), shape, "{import:?}");
+        }
+        let section = PluginLayout::parse(&section_at(v1_15)).unwrap();
+        for import in Import::ALL {
+            let new = API_1_16_IMPORTS.contains(import);
+            assert_eq!(import.since() == ApiVersion::new(1, 16), new, "{import:?}");
+            let expected = (!new).then(|| shape_before_1_16(*import));
+            assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
+            if !new {
+                assert_eq!(
+                    import.shape_at(v1_15),
+                    shape_before_1_16(*import),
+                    "{import:?}"
+                );
+            }
+        }
+        assert_ne!(section_at(v1_15), LAYOUT_SECTION_BYTES);
+        assert_eq!(core_shape(API_CURRENT), CORE_SHAPE);
+        assert_eq!(section_at(API_CURRENT), LAYOUT_SECTION_BYTES.to_vec());
+    }
 
     /// The fingerprint API 1.14 was published with.
     const PUBLISHED_1_14: u64 = 0x8acd_8072_4077_387e;
@@ -237,19 +313,28 @@ mod tests {
     const API_1_15_TELL: [Import; 1] = [Import::ChatTellObject];
 
     /// API 1.15 added only an import, marked `since`: a plugin built for
-    /// API 1.14 keeps 1.15's core shape, lacks the import, and has every
-    /// other import as it is now.
+    /// API 1.14 keeps 1.15's core shape, lacks the import (and those of
+    /// later versions), and has every other import as 1.15 had it.
     #[test]
     fn api_1_14_plugins_keep_their_core_and_import_shapes() {
         let v1_14 = ApiVersion::new(1, 14);
-        assert_eq!(core_shape(v1_14), CORE_SHAPE);
+        assert_eq!(core_shape(v1_14), API_1_15_CORE);
         let section = PluginLayout::parse(&section_at(v1_14)).unwrap();
         for import in Import::ALL {
             let new = API_1_15_TELL.contains(import);
             assert_eq!(import.since() == ApiVersion::new(1, 15), new, "{import:?}");
-            assert_eq!(import.shape_at(v1_14), import.shape(), "{import:?}");
-            let expected = (!new).then(|| import.shape());
+            let expected = import
+                .since()
+                .is_at_most(v1_14)
+                .then(|| shape_before_1_16(*import));
             assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
+            if expected.is_some() {
+                assert_eq!(
+                    import.shape_at(v1_14),
+                    shape_before_1_16(*import),
+                    "{import:?}"
+                );
+            }
         }
         assert_ne!(section_at(v1_14), LAYOUT_SECTION_BYTES);
     }
@@ -302,8 +387,15 @@ mod tests {
         for import in Import::ALL {
             let new = API_1_14_IMPORTS.contains(import);
             assert_eq!(import.since() == ApiVersion::new(1, 14), new, "{import:?}");
-            assert_eq!(import.shape_at(v1_13), import.shape(), "{import:?}");
-            let expected = import.since().is_at_most(v1_13).then(|| import.shape());
+            assert_eq!(
+                import.shape_at(v1_13),
+                shape_before_1_16(*import),
+                "{import:?}"
+            );
+            let expected = import
+                .since()
+                .is_at_most(v1_13)
+                .then(|| shape_before_1_16(*import));
             assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
         }
         assert_ne!(section_at(v1_13), LAYOUT_SECTION_BYTES);
@@ -341,12 +433,12 @@ mod tests {
     const API_1_12_CANVAS: [Import; 1] = [Import::UiCanvasResize];
 
     /// An import's shape as API 1.11 had it: its shape before API 1.12
-    /// changed it, else its shape now.
+    /// changed it, else its shape before API 1.16 did.
     fn shape_before_1_12(import: Import) -> u64 {
         API_1_11_CHANGED
             .iter()
             .find(|(i, _)| *i == import)
-            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+            .map_or_else(|| shape_before_1_16(import), |(_, shape)| *shape)
     }
 
     /// API 1.12 added a field at the end of a projectile path query and of

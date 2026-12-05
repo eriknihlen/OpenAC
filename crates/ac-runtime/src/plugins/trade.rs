@@ -16,7 +16,7 @@ use ac_plugin::abi::world::ItemProperties;
 
 use super::world::properties_of;
 use super::{PluginBinding, Ran};
-use crate::inventory::{ItemCommand, ObjectRef};
+use crate::inventory::{ItemCommand, ObjectRef, TradeHappening};
 use crate::session::{SessionCommand, SessionState};
 
 /// What the trade and vendor events were last reported from.
@@ -25,7 +25,10 @@ pub struct TradeWatch {
     open: bool,
     partner: u32,
     partner_accepted: bool,
-    revision: u64,
+    /// The number of the first trade happening not yet reported.
+    next_happening: u64,
+    /// The trade owner's count of registered trades, last seen.
+    opens: u64,
     self_items: HashSet<u32>,
     partner_items: HashSet<u32>,
     vendor: u32,
@@ -47,12 +50,69 @@ impl TradeWatch {
         self.partner_items.clear();
         self.partner_accepted = false;
     }
+
+    /// One happening of the open trade as plugins hear it: nothing for one
+    /// that tells them nothing new (an offer echoed again, a partner's
+    /// second accept, the player's own accept).
+    fn hear(&mut self, happening: TradeHappening, player: u32, out: &mut Vec<Event>) {
+        let event = match happening {
+            TradeHappening::Added(item, own) => {
+                let side = if own {
+                    &mut self.self_items
+                } else {
+                    &mut self.partner_items
+                };
+                if !side.insert(item) {
+                    return;
+                }
+                // A staging change withdraws both acceptances.
+                self.partner_accepted = false;
+                TradeEvent::ItemAdded((item, own))
+            }
+            TradeHappening::Removed(item, own) => {
+                self.self_items.remove(&item);
+                self.partner_items.remove(&item);
+                TradeEvent::ItemRemoved((item, own))
+            }
+            TradeHappening::Accepted(who) => {
+                if who == player || self.partner_accepted {
+                    return;
+                }
+                self.partner_accepted = true;
+                TradeEvent::PartnerAccepted(who)
+            }
+            TradeHappening::Declined(who) => {
+                if who != player {
+                    self.partner_accepted = false;
+                }
+                TradeEvent::AcceptanceWithdrawn(who)
+            }
+            TradeHappening::Reset(who) => {
+                self.reset_trade();
+                TradeEvent::Reset(who)
+            }
+            TradeHappening::AcceptancesCleared => {
+                self.partner_accepted = false;
+                TradeEvent::AcceptancesCleared
+            }
+            TradeHappening::Refused(item, reason) => {
+                self.self_items.remove(&item);
+                self.partner_items.remove(&item);
+                TradeEvent::ItemRefused((item, reason))
+            }
+            TradeHappening::Completed => TradeEvent::Completed,
+        };
+        out.push(Event::Trade(event));
+    }
 }
 
 /// The trade and vendor events of this pass (OpenAC
 /// `RuntimeTradeAutomation.Poll`, `RuntimeVendorAutomation.Poll` and its
-/// vendor observer): a partner swap is a close then an open; an accepted
-/// partner and newly offered items once each; a vendor opening clears the
+/// vendor observer): a trade opening while one shows open (a partner swap)
+/// is a close then an open; what happened in the open trade follows, in
+/// the order the server said it (an accepted partner and a newly offered
+/// item once each); what happened in a trade that closed comes before its
+/// close; a vendor opening clears the
 /// plugin's lists, closing clears them and drops a pending transaction;
 /// using the vendor already open opens it again, keeping the lists and
 /// the pending transaction (the listing the server sends after a purchase
@@ -60,48 +120,13 @@ impl TradeWatch {
 /// transaction.
 pub fn follow(state: &mut SessionState) -> Vec<Event> {
     let player = state.world.player_guid().unwrap_or(0);
-    let view = state.inventory.trade().clone();
     let vendor = state.inventory.vendor().vendor_id();
     let reopens = state.inventory.vendor_reopens();
     let completions = *state.inventory.completions();
+    let trade = state.inventory.trade_state();
     let watch = &mut state.plugin_services.trade;
     let mut out = Vec::new();
-    let opened = |partner| Event::Trade(TradeEvent::Opened((player, partner)));
-    if view.open && !watch.open {
-        watch.open = true;
-        watch.partner = view.partner_guid;
-        watch.reset_trade();
-        out.push(opened(view.partner_guid));
-    } else if !view.open && watch.open {
-        watch.open = false;
-        watch.partner = 0;
-        watch.reset_trade();
-        out.push(Event::Trade(TradeEvent::Closed));
-    } else if view.open && view.partner_guid != watch.partner {
-        watch.partner = view.partner_guid;
-        watch.reset_trade();
-        out.push(Event::Trade(TradeEvent::Closed));
-        out.push(opened(view.partner_guid));
-    }
-    if view.revision != watch.revision {
-        watch.revision = view.revision;
-        if view.partner_accepted && !watch.partner_accepted {
-            out.push(Event::Trade(TradeEvent::PartnerAccepted(view.partner_guid)));
-        }
-        watch.partner_accepted = view.partner_accepted;
-        for &item in &view.self_items {
-            if !watch.self_items.contains(&item) {
-                out.push(Event::Trade(TradeEvent::ItemAdded((item, true))));
-            }
-        }
-        for &item in &view.partner_items {
-            if !watch.partner_items.contains(&item) {
-                out.push(Event::Trade(TradeEvent::ItemAdded((item, false))));
-            }
-        }
-        watch.self_items = view.self_items.iter().copied().collect();
-        watch.partner_items = view.partner_items.iter().copied().collect();
-    }
+    follow_trade(trade, watch, player, &mut out);
     if vendor != watch.vendor {
         if watch.vendor != 0 {
             out.push(Event::Vendor(VendorEvent::Closed));
@@ -134,6 +159,55 @@ pub fn follow(state: &mut SessionState) -> Vec<Event> {
         }
     }
     out
+}
+
+/// The trade's events of this pass: its close, its opening and what
+/// happened in it, in order.
+fn follow_trade(
+    trade: &crate::inventory::TradeState,
+    watch: &mut TradeWatch,
+    player: u32,
+    out: &mut Vec<Event>,
+) {
+    let view = trade.view();
+    let opened_at = trade.opened_at();
+    let pending: Vec<(u64, TradeHappening)> = trade.happenings_from(watch.next_happening).collect();
+    watch.next_happening = trade.happening_count();
+    // Another trade was registered since the last pass while one showed
+    // open: that one ended.
+    let replaced = view.open
+        && watch.open
+        && (trade.opens() != watch.opens || view.partner_guid != watch.partner);
+    watch.opens = trade.opens();
+    if watch.open && (!view.open || replaced) {
+        for &(number, happening) in &pending {
+            if !view.open || number < opened_at {
+                watch.hear(happening, player, out);
+            }
+        }
+        watch.open = false;
+        watch.partner = 0;
+        watch.reset_trade();
+        out.push(Event::Trade(TradeEvent::Closed));
+    }
+    if view.open && !watch.open {
+        watch.open = true;
+        watch.partner = view.partner_guid;
+        watch.reset_trade();
+        out.push(Event::Trade(TradeEvent::Opened((
+            player,
+            view.partner_guid,
+        ))));
+        for &(number, happening) in &pending {
+            if number >= opened_at {
+                watch.hear(happening, player, out);
+            }
+        }
+    } else if view.open {
+        for (_, happening) in pending {
+            watch.hear(happening, player, out);
+        }
+    }
 }
 
 impl PluginBinding<'_> {
@@ -176,6 +250,7 @@ impl PluginBinding<'_> {
             partner_items: view.partner_items,
             my_accepted: view.self_accepted,
             partner_accepted: view.partner_accepted,
+            last_reset_by: self.state.inventory.trade_state().last_reset_by(),
         }
     }
 
@@ -224,6 +299,19 @@ impl PluginBinding<'_> {
     pub(super) fn trade_end(&mut self) -> TradeResult {
         self.trade_gate()
             .unwrap_or_else(|| self.trade_command(ItemCommand::CloseTrade))
+    }
+
+    /// Ask another player for a secure trade, as using them does (API
+    /// 1.16): sent, or already open with them; refused, saying why, for an
+    /// id the client does not know as another player.
+    pub(super) fn trade_open(&mut self, partner: u32) -> TradeResult {
+        if !self.in_world() {
+            return TradeResult {
+                status: TradeStatus::Unavailable,
+                notice: None,
+            };
+        }
+        self.trade_command(ItemCommand::OpenTrade(ObjectRef::Guid(partner)))
     }
 
     /// The open vendor, priced at its rate, and the plugin's lists (OpenAC

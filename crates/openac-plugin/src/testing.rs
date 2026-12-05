@@ -947,7 +947,7 @@ mod tests {
         host.enable(&mut plugin).unwrap();
         assert_eq!(
             host.logs,
-            vec![(LogLevel::Info, "test.recorder on API 1.15".to_owned())]
+            vec![(LogLevel::Info, "test.recorder on API 1.16".to_owned())]
         );
         host.tick(&mut plugin);
         assert!(host.type_line(&mut plugin, " @R waves "));
@@ -1004,6 +1004,38 @@ mod tests {
                 (0x8001_1124, " \t ".to_owned()),
                 (0, "level 3".to_owned()),
             ]
+        );
+    }
+
+    // API 1.16: opening a trade and reading the open question go through
+    // the encoding; unset, they answer as a client out of the world does.
+    #[test]
+    fn opening_a_trade_and_the_open_question_answer_inert_until_set() {
+        use ac_plugin_abi::trade::{TradeResult, TradeStatus};
+        use ac_plugin_abi::world::Confirmation;
+        let mut fake = FakeHost::new("test.trade");
+        let mut host = Host::with_transport(&mut fake);
+        assert_eq!(
+            host.open_trade(0x5000_0002).status,
+            TradeStatus::Unavailable
+        );
+        assert_eq!(host.open_dialog(), None);
+        let question = Confirmation {
+            context_id: 9,
+            kind: 5,
+            text: "You determine that you have a 33 percent chance to succeed.".to_owned(),
+        };
+        fake.set_reply::<calls::DialogOpen>(&Some(question.clone()));
+        fake.set_reply::<calls::TradeOpen>(&TradeResult {
+            status: TradeStatus::Sent,
+            notice: None,
+        });
+        let mut host = Host::with_transport(&mut fake);
+        assert_eq!(host.open_trade(0x5000_0002).status, TradeStatus::Sent);
+        assert_eq!(host.open_dialog(), Some(question));
+        assert_eq!(
+            fake.requests::<calls::TradeOpen>(),
+            [0x5000_0002, 0x5000_0002]
         );
     }
 
