@@ -227,6 +227,19 @@ of them), and the character stands ready, which sends the server a movement
 message even when it stood still; call it once, not every tick. A plugin
 built for an older version keeps what the call did then: only the moves
 under way end. `Host::stop_moving_channel` still ends one move only.
+API 1.16 also added two storage calls, with the rules of the others (the
+plugin's own files are read only; a key is relative, without `..` or `\`):
+`Host::storage_append(place, key, bytes)` and
+`Host::storage_append_text(place, key, text)` (UTF-8, no byte order mark)
+add to the end of the file under the key, creating it and its folders when
+missing. Unlike `storage_write`, which replaces the file atomically, an
+append leaves what is there and writes only the new bytes, so a log that
+grows all day is not written whole on every flush (a crash can leave a
+partly written last line). `Host::storage_modified(place, key)` is when
+the file under the key was last changed, in milliseconds since 1970-01-01
+UTC (`None` when there is no file), so a plugin can order what
+`storage_list` lists by time, newest first. A client older than 1.16
+refuses to load a plugin that calls them.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,

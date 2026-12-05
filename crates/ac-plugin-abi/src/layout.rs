@@ -215,11 +215,12 @@ mod tests {
     /// decodes, not a shape, and API 1.14 (the screen and the registered
     /// windows: two events and five imports; world drawings: one import)
     /// changed it again, API 1.15 (a tell to an object by its id, an
-    /// import) again, and API 1.16 (opening a trade and reading the open
-    /// question: two imports; the trade's other events, who last cleared
-    /// it, an enchantment's whole duration and caster: `since`-marked
-    /// variants and fields) again.
-    const PUBLISHED: u64 = 0xe58a_2d2e_727e_5267;
+    /// import) again, and API 1.16 (opening a trade, reading the open
+    /// question, appending to a stored file and a stored file's
+    /// modification time: four imports; the trade's other events, who last
+    /// cleared it, an enchantment's whole duration and caster:
+    /// `since`-marked variants and fields) again.
+    const PUBLISHED: u64 = 0x4ec4_5bc0_74b6_230d;
 
     /// The fingerprint API 1.15 was published with.
     const PUBLISHED_1_15: u64 = 0xe616_4573_d7d9_b946;
@@ -248,8 +249,14 @@ mod tests {
         (Import::TradeState, 0x5b71_4a95_b9b1_eb3f),
     ];
 
-    /// The imports API 1.16 added: opening a trade, and the open question.
-    const API_1_16_IMPORTS: [Import; 2] = [Import::TradeOpen, Import::DialogOpen];
+    /// The imports API 1.16 added: opening a trade, appending to a stored
+    /// file, a stored file's modification time, and the open question.
+    const API_1_16_IMPORTS: [Import; 4] = [
+        Import::TradeOpen,
+        Import::StorageAppend,
+        Import::StorageModified,
+        Import::DialogOpen,
+    ];
 
     /// An import's shape as API 1.15 had it: its shape before API 1.16
     /// changed it, else its shape now.
@@ -262,7 +269,7 @@ mod tests {
 
     /// API 1.16 added trade event kinds (in the core shape), fields at the
     /// end of the enchantment and trade window records (the calls in
-    /// [`API_1_15_CHANGED`]) and two imports, each marked `since`. A plugin
+    /// [`API_1_15_CHANGED`]) and four imports, each marked `since`. A plugin
     /// built for API 1.15 keeps its core shape and its own shapes for
     /// those calls, lacks the imports, and has every other import as it is
     /// now.

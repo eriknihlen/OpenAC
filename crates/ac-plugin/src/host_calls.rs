@@ -498,6 +498,14 @@ pub(crate) fn handle_import(
             files::write(&mut services.storage, cx.storage_roots, &caller, &write)
                 .to_bytes_at(version)
         }
+        Import::StorageAppend => {
+            let append = StorageWrite::from_bytes_at(request, version).map_err(bad)?;
+            files::append(cx.storage_roots, &caller, &append).to_bytes_at(version)
+        }
+        Import::StorageModified => {
+            let key = StorageKey::from_bytes_at(request, version).map_err(bad)?;
+            files::modified(cx.storage_roots, &caller, &key).to_bytes_at(version)
+        }
         Import::StorageList => {
             let key = StorageKey::from_bytes_at(request, version).map_err(bad)?;
             files::list(cx.storage_roots, &caller, &key).to_bytes_at(version)
@@ -636,9 +644,11 @@ fn slow_file_wait(
     waited: Duration,
 ) -> String {
     let what = match import {
-        Import::StorageWrite => StorageWrite::from_bytes_at(request, version)
-            .map(|write| format!(" '{}' ({} bytes)", write.key, write.bytes.len()))
-            .ok(),
+        Import::StorageWrite | Import::StorageAppend => {
+            StorageWrite::from_bytes_at(request, version)
+                .map(|write| format!(" '{}' ({} bytes)", write.key, write.bytes.len()))
+                .ok()
+        }
         Import::StorageUnlock => None,
         Import::ResourcesListDataFiles => String::from_bytes_at(request, version)
             .map(|folder| format!(" '{folder}'"))

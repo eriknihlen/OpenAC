@@ -965,6 +965,8 @@ mod tests {
                 "storage_ensure_folder",
                 "storage_lock",
                 "storage_unlock",
+                "storage_append",
+                "storage_modified",
                 "resources_list_data_files",
             ]
         );

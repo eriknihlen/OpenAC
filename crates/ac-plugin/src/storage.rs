@@ -227,6 +227,63 @@ pub(crate) fn write(
     result.map_err(|e| io(&e))
 }
 
+/// Adds bytes to the end of what is under a key, creating the file (and its
+/// folders, as a write does) when missing. Not a replacement: what is there
+/// stays, so a file that grows all day is never written whole again. Text is
+/// the caller's bytes as they are (the SDK's text form is UTF-8 without a
+/// byte order mark).
+pub(crate) fn append(
+    roots: &StorageRoots,
+    caller: &Caller<'_>,
+    request: &StorageWrite,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    if request.place.root == StorageRoot::PluginFiles {
+        return Err("the plugin's own files are read only".to_owned());
+    }
+    let key = StorageKey {
+        place: request.place.clone(),
+        key: request.key.clone(),
+    };
+    let path = path_of(roots, caller, &key)?;
+    let directory = path.parent().ok_or("a storage key names no file")?;
+    fs::create_dir_all(directory).map_err(|e| io(&e))?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| io(&e))?;
+    file.write_all(&request.bytes).map_err(|e| io(&e))
+}
+
+/// When the file under a key was last changed, in milliseconds since
+/// 1970-01-01 UTC (negative before it); none when no file is there (a
+/// folder is not a file).
+pub(crate) fn modified(
+    roots: &StorageRoots,
+    caller: &Caller<'_>,
+    key: &StorageKey,
+) -> Result<Option<i64>, String> {
+    let path = path_of(roots, caller, key)?;
+    let metadata = match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(None),
+        Err(error) if gone(&error) => return Ok(None),
+        Err(error) => return Err(io(&error)),
+    };
+    let time = metadata.modified().map_err(|e| io(&e))?;
+    Ok(Some(unix_milliseconds(time)))
+}
+
+/// A time as milliseconds since 1970-01-01 UTC, negative before it,
+/// saturating at the ends of `i64`.
+fn unix_milliseconds(time: std::time::SystemTime) -> i64 {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_millis()).map_or(i64::MIN, |ms| -ms),
+    }
+}
+
 /// The keys of the files beneath a prefix, sorted ignoring case (OpenAC
 /// `FilePluginStorage.List`: `Directory.EnumerateFiles(directory, "*",
 /// SearchOption.AllDirectories)`, ordered by `StringComparer.OrdinalIgnoreCase`).
@@ -559,6 +616,139 @@ mod tests {
             ["profiles/a.utl", "settings.json"]
         );
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    // An append creates the file and its folders when missing and adds to
+    // its end afterwards, the bytes as given (no byte order mark, nothing
+    // rewritten); the plugin's own files and bad keys are refused, and
+    // nothing is created for them.
+    #[test]
+    fn an_append_creates_the_file_then_adds_to_its_end() {
+        let folder =
+            std::env::temp_dir().join(format!("openac-storage-append-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let roots = StorageRoots {
+            plugin_data: Some(folder.join("data")),
+            profiles: None,
+        };
+        let manifest = PluginManifest::parse(
+            r#"{"id":"openac.logger","displayName":"L","version":"0.1.0","entry":"l.wasm","apiVersion":"1.16"}"#,
+        )
+        .expect("a manifest");
+        let package = folder.join("package");
+        fs::create_dir_all(&package).unwrap();
+        let caller = Caller {
+            manifest: &manifest,
+            directory: &package,
+        };
+        let place = StoragePlace::character(StorageRoot::PluginData, "+Horan");
+        let append_to = |place: &StoragePlace, key: &str, text: &str| {
+            let request = StorageWrite {
+                place: place.clone(),
+                key: key.into(),
+                bytes: text.as_bytes().to_vec(),
+            };
+            append(&roots, &caller, &request)
+        };
+        let file = folder
+            .join("data")
+            .join("openac.logger")
+            .join(ac_host::paths::PLUGIN_FILES_FOLDER_NAME)
+            .join("character")
+            .join("+Horan")
+            .join("logs")
+            .join("day.log");
+        assert!(!file.exists());
+        append_to(&place, "logs/day.log", "first\n").expect("created");
+        assert_eq!(fs::read(&file).unwrap(), b"first\n");
+        append_to(&place, "logs/day.log", "second \u{e5}\n").expect("appended");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "first\nsecond \u{e5}\n");
+        // Only the file: no temporary file beside it.
+        let beside: Vec<_> = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, ["day.log"]);
+        assert_eq!(
+            append_to(
+                &StoragePlace::global(StorageRoot::PluginFiles),
+                "notes.txt",
+                "x"
+            ),
+            Err("the plugin's own files are read only".to_owned())
+        );
+        assert!(!package.join("notes.txt").exists());
+        for bad in ["", "/abs.log", "../out.log", "a\\b.log", "C:/x.log"] {
+            assert!(append_to(&place, bad, "x").is_err(), "{bad:?}");
+        }
+        assert!(!folder.join("out.log").exists());
+        assert!(append_to(&StoragePlace::global(StorageRoot::Profiles), "p.log", "x").is_err());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    // A file's modification time is the file system's, in milliseconds
+    // since 1970 UTC; no file (or a folder) is none; a bad key is refused.
+    #[test]
+    fn a_files_modification_time_is_read_in_unix_milliseconds() {
+        let folder =
+            std::env::temp_dir().join(format!("openac-storage-modified-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let (roots, manifest) = listing_root(&folder);
+        let caller = Caller {
+            manifest: &manifest,
+            directory: &folder,
+        };
+        let key = |name: &str| StorageKey {
+            place: StoragePlace::global(StorageRoot::PluginFiles),
+            key: name.into(),
+        };
+        fs::create_dir_all(folder.join("jobs")).unwrap();
+        let older = folder.join("jobs").join("older.json");
+        let newer = folder.join("jobs").join("newer.json");
+        fs::write(&older, "{}").unwrap();
+        fs::write(&newer, "{}").unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let set = |path: &Path, time: std::time::SystemTime| {
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        let at = std::time::UNIX_EPOCH + day * 20_000;
+        set(&older, at);
+        set(&newer, at + day);
+        let ms = |path: &Path| unix_milliseconds(fs::metadata(path).unwrap().modified().unwrap());
+        assert_eq!(
+            modified(&roots, &caller, &key("jobs/older.json")).unwrap(),
+            Some(20_000 * 86_400_000)
+        );
+        assert_eq!(
+            modified(&roots, &caller, &key("jobs/newer.json")).unwrap(),
+            Some(20_001 * 86_400_000)
+        );
+        assert_eq!(
+            modified(&roots, &caller, &key("jobs/newer.json")).unwrap(),
+            Some(ms(&newer))
+        );
+        assert_eq!(modified(&roots, &caller, &key("jobs/none.json")), Ok(None));
+        assert_eq!(
+            modified(&roots, &caller, &key("nowhere/none.json")),
+            Ok(None)
+        );
+        assert_eq!(modified(&roots, &caller, &key("jobs")), Ok(None));
+        assert!(modified(&roots, &caller, &key("../jobs/older.json")).is_err());
+        assert!(modified(&roots, &caller, &key("")).is_err());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn times_before_1970_are_negative_milliseconds() {
+        let second = std::time::Duration::from_secs(1);
+        assert_eq!(unix_milliseconds(std::time::UNIX_EPOCH), 0);
+        assert_eq!(unix_milliseconds(std::time::UNIX_EPOCH + second), 1000);
+        assert_eq!(unix_milliseconds(std::time::UNIX_EPOCH - second), -1000);
     }
 
     // OpenAC `FilePluginStorage.List`: every file beneath the prefix's

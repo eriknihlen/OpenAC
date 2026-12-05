@@ -1068,6 +1068,17 @@ macro_rules! import_table {
             /// Release a lock; false for an unknown handle.
             StorageUnlock = storage_unlock(u32) -> bool,
                 permission: None, window: false, since: (1, 0);
+            /// Add bytes to the end of what is stored under a key, the file
+            /// (and its folders) created when missing: what is there stays,
+            /// so a file that grows is not written whole again.
+            StorageAppend = storage_append($crate::storage::StorageWrite)
+                -> Result<(), String> = Err("storage is unavailable".to_owned()),
+                permission: None, window: false, since: (1, 16);
+            /// When the file stored under a key was last changed, in
+            /// milliseconds since 1970-01-01 UTC; none when nothing is.
+            StorageModified = storage_modified($crate::storage::StorageKey)
+                -> Result<Option<i64>, String> = Ok(None),
+                permission: None, window: false, since: (1, 16);
             /// The data files under a folder in every layer, the player's
             /// own over the package's (the plugin's data folder, then its
             /// own folder): each relative path once, sorted ignoring case

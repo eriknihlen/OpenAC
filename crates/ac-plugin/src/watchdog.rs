@@ -107,6 +107,8 @@ pub(crate) fn waits_on_files(import: Import) -> bool {
             // Unlocking closes the lock file, which the system may hold up
             // on a stalled disk.
             | Import::StorageUnlock
+            | Import::StorageAppend
+            | Import::StorageModified
             | Import::ResourcesListDataFiles
     )
 }

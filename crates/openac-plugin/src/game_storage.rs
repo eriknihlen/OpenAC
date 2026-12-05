@@ -78,6 +78,56 @@ impl Host<'_> {
         self.storage_write(place, key_name, text.as_bytes().to_vec())
     }
 
+    /// Add `bytes` to the end of what is stored under `key`, creating the
+    /// file (and its folders) when missing. Unlike
+    /// [`Host::storage_write`] it is not atomic and does not rewrite the
+    /// file: for a log that grows. New in API 1.16: a client older than
+    /// 1.16 refuses to load a plugin that calls it.
+    ///
+    /// # Errors
+    /// As [`Host::storage_write`].
+    pub fn storage_append(
+        &mut self,
+        place: &StoragePlace,
+        key_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.call::<calls::StorageAppend>(&StorageWrite {
+            place: place.clone(),
+            key: key_name.to_owned(),
+            bytes,
+        })
+    }
+
+    /// Add `text` (UTF-8, no byte order mark) to the end of what is stored
+    /// under `key`, creating the file when missing. New in API 1.16.
+    ///
+    /// # Errors
+    /// As [`Host::storage_write`].
+    pub fn storage_append_text(
+        &mut self,
+        place: &StoragePlace,
+        key_name: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        self.storage_append(place, key_name, text.as_bytes().to_vec())
+    }
+
+    /// When the file stored under `key` was last changed, in milliseconds
+    /// since 1970-01-01 UTC; none when nothing is stored there. New in API
+    /// 1.16: a client older than 1.16 refuses to load a plugin that calls
+    /// it.
+    ///
+    /// # Errors
+    /// As [`Host::storage_read`].
+    pub fn storage_modified(
+        &mut self,
+        place: &StoragePlace,
+        key_name: &str,
+    ) -> Result<Option<i64>, String> {
+        self.call::<calls::StorageModified>(&key(place, key_name))
+    }
+
     /// The keys of the files beneath `prefix` (`""`: all), sorted ignoring
     /// case.
     ///

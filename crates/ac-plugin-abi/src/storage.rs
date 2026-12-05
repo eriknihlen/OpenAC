@@ -83,7 +83,8 @@ wire_record! {
 }
 
 wire_record! {
-    /// Replace what is stored under a key, atomically.
+    /// Bytes for a key: what replaces what is stored under it, atomically
+    /// (`storage_write`), or what is added to its end (`storage_append`).
     pub struct StorageWrite {
         /// Where.
         pub place: StoragePlace,
