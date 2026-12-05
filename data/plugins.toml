@@ -15,3 +15,8 @@ summary = "Inventory sorting: mudzereli's mudsort, ported to OpenAC."
 name = "GoArrow"
 repo = "johanlundberg/OpenAC-GoArrow"
 summary = "Routes over walks, portals and recalls, with a map of Dereth."
+
+[[plugin]]
+name = "DoThingsBot"
+repo = "eriknihlen/openac-dothingsbot"
+summary = "A tinker, buff, craft and portal service bot: trevis's DoThingsBot, ported to OpenAC."
