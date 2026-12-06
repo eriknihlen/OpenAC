@@ -1277,6 +1277,41 @@ fn the_pets_counted_are_the_living_creatures_the_server_says_the_character_owns(
     });
 }
 
+// API 1.17: a world object carries the pet owner the server sent when the
+// creature appeared, so a plugin can tell its own pet from another
+// player's pet of the same name; anything that is no one's pet says 0.
+#[test]
+fn a_world_object_names_the_character_whose_pet_it_is() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    let pet = |guid: u32, owner: u32| {
+        owned(guid, "Fire Golem", 0x10, |w| {
+            w.container_id = None;
+            w.pet_owner_id = Some(owner);
+        })
+    };
+    state.world.apply(&pet(PET, PLAYER));
+    state.world.apply(&pet(OTHER_PET, SOMEONE_ELSE));
+    state
+        .world
+        .apply(&owned(ESSENCE, "Fire Golem Essence", 0x800, |_| {}));
+
+    with_binding(&mut state, &mut outbox, |b| {
+        for (id, owner) in [(PET, PLAYER), (OTHER_PET, SOMEONE_ELSE), (ESSENCE, 0)] {
+            let object = call::<calls::WorldObject>(b, &id).expect("known");
+            assert_eq!(object.pet_owner_id, owner, "{id:08x}");
+        }
+        let all = call::<calls::WorldObjects>(b, &());
+        let owner_of = |id| {
+            all.iter()
+                .find(|o| o.object_id == id)
+                .map(|o| o.pet_owner_id)
+        };
+        assert_eq!(owner_of(PET), Some(PLAYER));
+        assert_eq!(owner_of(OTHER_PET), Some(SOMEONE_ELSE));
+    });
+}
+
 // ── A world object's coverage, header and portal details (OpenAC
 // `RuntimeWorldObjectProjection.Project`: `CoverageMask`, `Header`,
 // `PortalDestination`, `PortalMinimumLevel`, `PortalMaximumLevel`) ────────

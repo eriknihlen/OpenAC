@@ -1358,6 +1358,23 @@ mod tests {
         assert_ne!(object.position, object.server_position);
     }
 
+    // API 1.17: a world object carries its pet owner through the encoding.
+    #[test]
+    fn a_world_object_carries_its_pet_owner() {
+        use ac_plugin_abi::world::WorldObject;
+
+        let mut fake = FakeHost::new("test.pets");
+        fake.set_reply::<calls::WorldObject>(&Some(WorldObject {
+            object_id: 0x8012_D57E,
+            name: "Fire Golem".into(),
+            pet_owner_id: 0x5000_000A,
+            ..WorldObject::default()
+        }));
+        let mut host = Host::with_transport(&mut fake);
+        let object = host.object(0x8012_D57E).unwrap();
+        assert_eq!(object.pet_owner_id, 0x5000_000A);
+    }
+
     // OpenAC `NavigationAutomation.cs`: `INavigationAutomation.CheckRoomAhead`
     // answers Unknown by default; then a clear answer a test sets coming
     // back through the encoding.

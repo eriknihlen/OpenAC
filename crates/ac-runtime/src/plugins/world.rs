@@ -354,6 +354,7 @@ pub(super) fn project_object_owned(
         server_position: record
             .and_then(crate::world::WorldObject::accepted_position)
             .map(position_of),
+        pet_owner_id: item.map_or(0, |i| i.pet_owner_id),
     })
 }
 

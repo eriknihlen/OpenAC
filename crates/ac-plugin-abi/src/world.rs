@@ -355,6 +355,10 @@ wire_record! {
         /// changes), so a plugin that follows it asks again. Added in API
         /// 1.7.
         since (1, 7) pub server_position: Option<Position>,
+        /// The character whose pet it is, as the server sends it when the
+        /// object first appears (a summoned combat pet's owner); 0 for
+        /// anything that is no one's pet. Added in API 1.17.
+        since (1, 17) pub pet_owner_id: u32,
     }
 }
 
