@@ -12,6 +12,16 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.24 (2026-12-07)
+
+- Plugin API 1.17: a plugin can read an object's icon underlay (the
+  backdrop behind its icon, such as a rare's) for objects the character
+  does not carry too, such as an item another player offers in a trade.
+  [DoThingsBot](https://github.com/eriknihlen/openac-dothingsbot) 0.1.5
+  uses it to turn down a customer's rare while its rare timer runs, as
+  the original did.
+- Plugins built for older API versions load and behave as before.
+
 ## OpenAC (Rust) 0.2.23 (2026-12-05)
 
 - Plugin API 1.16, made for the new
