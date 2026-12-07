@@ -355,6 +355,13 @@ wire_record! {
         /// changes), so a plugin that follows it asks again. Added in API
         /// 1.7.
         since (1, 7) pub server_position: Option<Position>,
+        /// Its icon underlay (a dat id), from its description, for every
+        /// object the client has a description for, carried by the player
+        /// or not (an item in another player's trade window, on the
+        /// ground, in a chest); 0 for none, or before a description
+        /// arrived. The same value as the inventory record's. Added in API
+        /// 1.17.
+        since (1, 17) pub icon_underlay_id: u32,
     }
 }
 

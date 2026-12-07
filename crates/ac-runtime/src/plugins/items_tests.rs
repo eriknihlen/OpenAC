@@ -178,6 +178,68 @@ fn a_hooks_item_types_reach_both_records_and_older_plugins_get_the_records_they_
     });
 }
 
+// The world-object record carries the icon underlay from the object's
+// description for an object the player does not own (an item another
+// player offers in a trade, on the ground), as the item record does for an
+// owned one; 0 when the description has none. The field came with API
+// 1.17, so a plugin built for API 1.16 is sent the record as it was then.
+#[test]
+fn an_unowned_objects_icon_underlay_reaches_the_world_object_record() {
+    use ac_plugin::abi::world::WorldObject;
+    use ac_plugin::abi::{API_CURRENT, ApiVersion, Import, Wire};
+    use ac_plugin::api::{Caller, SessionApi};
+    const OFFERED: u32 = 0x8000_0101;
+    const PLAIN: u32 = 0x8000_0102;
+    let unowned = |guid, name: &str, underlay| {
+        use crate::world::tests::{create, stamps};
+        let mut message = create(guid, stamps(1, 1), None);
+        if let ac_proto::Inbound::CreateObject(create) = &mut message {
+            create.weenie = Some(ac_proto::PublicWeenieDesc {
+                name: name.into(),
+                weenie_class_id: 100,
+                item_type: 0x800,
+                icon_underlay_id: underlay,
+                ..ac_proto::PublicWeenieDesc::default()
+            });
+        }
+        message
+    };
+    let mut state = in_world();
+    state
+        .world
+        .apply(&unowned(OFFERED, "Rare Gem", Some(0x0600_5B0C)));
+    state.world.apply(&unowned(PLAIN, "Gem", None));
+    state.world.drain_changes().for_each(drop);
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let offered = call::<calls::WorldObject>(b, &OFFERED).unwrap();
+        assert!(!offered.is_owned);
+        assert_eq!(offered.icon_underlay_id, 0x0600_5B0C);
+        let plain = call::<calls::WorldObject>(b, &PLAIN).unwrap();
+        assert!(!plain.is_owned);
+        assert_eq!(plain.icon_underlay_id, 0);
+
+        let v1_16 = ApiVersion::new(1, 16);
+        let mut ask = |version| {
+            let caller = Caller {
+                plugin_id: "test.plugin",
+                api_version: version,
+            };
+            b.call(caller, Import::WorldObject, &OFFERED.to_bytes())
+                .unwrap()
+        };
+        let older = ask(v1_16);
+        assert_eq!(older, Some(offered.clone()).to_bytes_at(v1_16));
+        // The record is one `u32` shorter, and reads as API 1.16's.
+        assert_eq!(older.len() + 4, ask(API_CURRENT).len());
+        let read = Option::<WorldObject>::from_bytes_at(&older, v1_16).unwrap();
+        assert_eq!(
+            read.map(|o| (o.object_id, o.icon_underlay_id)),
+            Some((OFFERED, 0))
+        );
+    });
+}
+
 // OpenAC `RuntimeAutomationSurface.MoveToContainer(..., joinStack)`: the
 // plain move's checks, then the runtime's choice; with the flag a stack of
 // the same thing in the container that takes it all is joined by a merge,

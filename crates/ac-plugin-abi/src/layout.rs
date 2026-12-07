@@ -220,8 +220,77 @@ mod tests {
     /// modification time: four imports; the trade's other events, the
     /// character's own acceptance and the server's reason for a close, who
     /// last cleared it, an enchantment's whole duration and caster:
-    /// `since`-marked variants and fields) again.
-    const PUBLISHED: u64 = 0xe2d0_8037_f975_8273;
+    /// `since`-marked variants and fields) again, and API 1.17 (an
+    /// object's icon underlay on the world-object record: a
+    /// `since`-marked field) again.
+    const PUBLISHED: u64 = 0xfb8f_c7b3_46fd_1185;
+
+    /// The fingerprint API 1.16 was published with.
+    const PUBLISHED_1_16: u64 = 0xe2d0_8037_f975_8273;
+
+    /// API 1.16 is published: it keeps the fingerprint it was published
+    /// with, whatever later versions add.
+    #[test]
+    fn api_1_16_keeps_its_published_fingerprint() {
+        let v1_16 = fingerprint_at(ApiVersion::new(1, 16));
+        assert_eq!(
+            v1_16, PUBLISHED_1_16,
+            "API 1.16's layout changed (fingerprint {v1_16:016x}, published {PUBLISHED_1_16:016x}): \
+             mark what was added `since` the version that adds it"
+        );
+    }
+
+    /// The core shape every plugin built for API 1.16 carries.
+    const API_1_16_CORE: u64 = 0x6b89_2f1d_2463_d944;
+
+    /// The calls API 1.17 changed, with the shape each had in API 1.16: the
+    /// world-object record gained the object's icon underlay.
+    const API_1_16_CHANGED: [(Import, u64); 2] = [
+        (Import::WorldObjects, 0x197f_967e_bb05_0d5a),
+        (Import::WorldObject, 0xdaa6_1ec5_9ed0_a3c5),
+    ];
+
+    /// An import's shape as API 1.16 had it: its shape before API 1.17
+    /// changed it, else its shape now.
+    fn shape_before_1_17(import: Import) -> u64 {
+        API_1_16_CHANGED
+            .iter()
+            .find(|(i, _)| *i == import)
+            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+    }
+
+    /// API 1.17 added a field at the end of the world-object record (in the
+    /// core shape, through the object events, and in the calls in
+    /// [`API_1_16_CHANGED`]), marked `since`, and no import. A plugin built
+    /// for API 1.16 keeps its core shape and its own shapes for those
+    /// calls, and has every other import as it is now.
+    #[test]
+    fn api_1_16_plugins_keep_their_core_and_import_shapes() {
+        let v1_16 = ApiVersion::new(1, 16);
+        assert_eq!(core_shape(v1_16), API_1_16_CORE);
+        assert_ne!(CORE_SHAPE, API_1_16_CORE);
+        for (import, shape) in API_1_16_CHANGED {
+            assert_eq!(import.shape_at(v1_16), shape, "{import:?}");
+            assert_ne!(import.shape(), shape, "{import:?}");
+        }
+        let section = PluginLayout::parse(&section_at(v1_16)).unwrap();
+        for import in Import::ALL {
+            assert!(import.since().is_at_most(v1_16), "{import:?}");
+            assert_eq!(
+                section.import_shape(import.name()),
+                Some(shape_before_1_17(*import)),
+                "{import:?}"
+            );
+            assert_eq!(
+                import.shape_at(v1_16),
+                shape_before_1_17(*import),
+                "{import:?}"
+            );
+        }
+        assert_ne!(section_at(v1_16), LAYOUT_SECTION_BYTES);
+        assert_eq!(core_shape(API_CURRENT), CORE_SHAPE);
+        assert_eq!(section_at(API_CURRENT), LAYOUT_SECTION_BYTES.to_vec());
+    }
 
     /// The fingerprint API 1.15 was published with.
     const PUBLISHED_1_15: u64 = 0xe616_4573_d7d9_b946;
@@ -260,12 +329,12 @@ mod tests {
     ];
 
     /// An import's shape as API 1.15 had it: its shape before API 1.16
-    /// changed it, else its shape now.
+    /// changed it, else its shape before API 1.17 did.
     fn shape_before_1_16(import: Import) -> u64 {
         API_1_15_CHANGED
             .iter()
             .find(|(i, _)| *i == import)
-            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+            .map_or_else(|| shape_before_1_17(import), |(_, shape)| *shape)
     }
 
     /// API 1.16 added trade event kinds (in the core shape), fields at the

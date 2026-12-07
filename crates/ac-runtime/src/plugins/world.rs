@@ -354,6 +354,7 @@ pub(super) fn project_object_owned(
         server_position: record
             .and_then(crate::world::WorldObject::accepted_position)
             .map(position_of),
+        icon_underlay_id: item.map_or(0, |i| i.icon_underlay_id),
     })
 }
 

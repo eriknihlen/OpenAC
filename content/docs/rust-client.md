@@ -57,9 +57,10 @@ keeps loading and receives exactly what it did before:
 | 1.14 | 0.2.15 | the screen the interface lays out in and every registered window (owner, title, layout, limits, whether the game shows and hides it), placing them as a saved layout is restored, and events for a new screen size and a window registered or unregistered; which windows share one place (the main panels), and holding windows out of sight without changing what is saved; drawings in the marker layers, pictures a plugin paints with canvas commands in its own fonts and images and hangs over objects or at positions, at a fixed size or shrinking with distance |
 | 1.15 | 0.2.22 | a line spoken to one object by its id, as the chat window speaks to a listener picked in the world, which reaches non-player characters a tell by name cannot |
 | 1.16 | 0.2.23 | asking another player for a trade; the trade's other steps as events (cleared, and by whom; an item taken back or refused; the character's own acceptance; an acceptance withdrawn; acceptances cleared; the trade completed; why the server closed it) and who last cleared it; an enchantment's whole duration and its caster; reading the server's open question; stopping as the stop key does; appending to a stored file, and when a stored file was last changed |
+| 1.17 | 0.2.24 | an object's icon underlay on the world-object record, for every object the client has a description for, also one the player does not carry (an item another player offers in a trade) |
 
 From 1.6 on, a released version never changes: a new function, event or
-field comes with the next minor version. 0.2.0 adds none; 1.16 is the latest release's.
+field comes with the next minor version. 0.2.0 adds none; 1.17 is the latest release's.
 
 To use a newer version, move the plugin's SDK to that release and set
 `"apiVersion"` in its `plugin.json`.
