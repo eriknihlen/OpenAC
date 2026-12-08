@@ -122,7 +122,7 @@ arboard = { version = "3.6.1", default-features = false }
 # the `image` crate); the launcher wires text copy and paste to the workspace's arboard itself.
 # Since 0.37 the symbol fonts are a feature of their own; without them the Settings gear (⚙)
 # draws as an empty box.
-egui = { version = "0.37.0", default-features = false, features = [
+egui = { version = "0.38.0", default-features = false, features = [
     "default_fonts",
     "monochrome_emoji_fonts",
 ] }
