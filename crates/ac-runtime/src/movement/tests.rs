@@ -999,6 +999,82 @@ fn a_server_move_to_a_thing_nothing_simulates_follows_the_thing() {
     assert!((end - chest).truncate().length() < 2.5);
 }
 
+fn own_move_to(target: u32, origin_cell_id: u32, at: Vec3, control: u16) -> Inbound<'static> {
+    Inbound::UpdateMotion(Box::new(ac_proto::UpdateMotion {
+        guid: PLAYER,
+        instance_sequence: 1,
+        movement_sequence: control,
+        server_control_sequence: control,
+        is_autonomous: false,
+        movement: ac_proto::MovementData {
+            movement_type: 6,
+            motion_flags: 0,
+            current_style: 0x003D,
+            movement: ac_proto::Movement::MoveToObject {
+                target,
+                path: ac_proto::MoveToPath {
+                    origin_cell_id,
+                    origin: Vector3 {
+                        x: at.x,
+                        y: at.y,
+                        z: at.z,
+                    },
+                    bitfield: 0x403,
+                    distance_to_object: 1.0,
+                    min_distance: 0.0,
+                    fail_distance: f32::MAX,
+                    speed: 1.0,
+                    walk_run_threshold: 15.0,
+                    desired_heading: 0.0,
+                    run_rate: 1.0,
+                },
+            },
+        },
+    }))
+}
+
+/// A move-to order for the character is noted for the client log with
+/// what the body did with it: followed when the thing has a body (here a
+/// stand-in), and when the thing is unknown here, that the body walks to
+/// the order's place instead.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_server_move_to_order_is_noted_with_what_the_body_did() {
+    const CHEST: u32 = 0x7000_0456;
+    let mut rig = Rig::entered();
+    let chest = place_still_object(&mut rig, CHEST, 6.0);
+    let _ = rig.movement.take_own_notes();
+    apply(
+        &mut rig,
+        &own_move_to(CHEST, outdoor_cell(chest.x, chest.y), chest, 1),
+    );
+    let notes = rig.movement.take_own_notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("MoveToObject target 0x70000456"),
+        "{}",
+        notes[0]
+    );
+    assert!(
+        notes[0].ends_with("ctl 1: followed (a stand-in where it stands)"),
+        "{}",
+        notes[0]
+    );
+    // Nothing here by that id: the order's own place is walked to.
+    apply(
+        &mut rig,
+        &own_move_to(0x7000_9999, 0x0101_0001, Vec3::new(10.0, 10.0, 0.0), 2),
+    );
+    let notes = rig.movement.take_own_notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].ends_with("ctl 2: followed (the order's place, no body here for the target)"),
+        "{}",
+        notes[0]
+    );
+    assert_eq!(rig.movement.recent_own_orders().len(), 2);
+}
+
 /// The tester's spot in Yanshi (#303): a landblock away from Holtburg's,
 /// so a teleport there waits for its collision to load.
 const YANSHI: Position = Position {

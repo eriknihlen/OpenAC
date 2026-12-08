@@ -24,8 +24,8 @@ use super::Recall;
 use super::SessionCommand;
 use super::portal_failure::{PortalWait, PortalWorldState};
 use super::position_trail::{
-    Acceptance, AnswerWatch, NotFoundCause, PlayerNotFound, PositionTrail, SelfCastWatch,
-    TrailEvent, TrailMessage, TrailPosition, TrailStamps,
+    Acceptance, AnswerWatch, NotFoundCause, NotFoundContext, PlayerNotFound, PositionTrail,
+    SelfCastWatch, TrailEvent, TrailMessage, TrailPosition, TrailStamps,
 };
 use super::runner::{HostEvent, ObjectSummary};
 use crate::character::{CharacterOptions, OPTIONS, option_id};
@@ -188,6 +188,9 @@ pub struct SessionState {
     session_now: Duration,
     /// The positions sent and received for the player lately.
     position_trail: PositionTrail,
+    /// The last position the server sent for the player, and when (it
+    /// outlives the trail's window, for the not-found report).
+    last_server_position: Option<(Duration, TrailPosition)>,
     /// When a refused self cast reports the trail.
     self_cast_watch: SelfCastWatch,
     /// When positions the server does not answer report the trail.
@@ -246,6 +249,7 @@ impl SessionState {
             plugin_ui: ac_plugin_ui::PluginUi::new(),
             session_now: Duration::ZERO,
             position_trail: PositionTrail::default(),
+            last_server_position: None,
             self_cast_watch: SelfCastWatch::default(),
             answer_watch: AnswerWatch::default(),
             vital_watch: super::vital_watch::VitalWatch::default(),
@@ -448,7 +452,24 @@ impl SessionState {
                         weenie_error: completion.weenie_error,
                     },
                     trail: self.position_trail.snapshot(self.session_now),
+                    context: self.not_found_context(),
                 })));
+        }
+    }
+
+    /// What the not-found report adds to the trail: the clocks, the last
+    /// position the server sent for the player next to where the body
+    /// stands, and the server's last orders for the character.
+    fn not_found_context(&self) -> NotFoundContext {
+        NotFoundContext {
+            wall_unix_ms: self.wall_unix_ms,
+            last_server_position: self.last_server_position,
+            client_position: self
+                .movement
+                .own_position()
+                .as_ref()
+                .map(TrailPosition::from),
+            recent_orders: self.movement.recent_own_orders(),
         }
     }
 
@@ -567,6 +588,7 @@ impl SessionState {
                 }
             }
         };
+        self.last_server_position = Some((self.session_now, TrailPosition::from(position)));
         self.position_trail.push(
             self.session_now,
             TrailEvent::Received {
@@ -618,6 +640,7 @@ impl SessionState {
                     at,
                     cause: NotFoundCause::PositionsUnanswered { since },
                     trail: self.position_trail.snapshot(at),
+                    context: self.not_found_context(),
                 })));
         }
     }
@@ -2668,6 +2691,9 @@ impl SessionState {
         let now = self.wall_unix_ms;
         for text in self.movement.drain_interface_text() {
             self.communication.show_interface_text(now, &text);
+        }
+        for line in self.movement.take_own_notes() {
+            self.host_events.push(HostEvent::Diagnostic(line));
         }
         for notice in self.inventory.drain_notices() {
             match notice {

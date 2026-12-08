@@ -205,6 +205,24 @@ pub struct PlayerNotFound {
     pub cause: NotFoundCause,
     /// The positions sent and received, oldest first.
     pub trail: Vec<TrailEntry>,
+    /// What else the report shows.
+    pub context: NotFoundContext,
+}
+
+/// What a not-found report shows beside the trail.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NotFoundContext {
+    /// The wall clock at the report, milliseconds since the Unix epoch
+    /// (it ties the session clock to the time of day).
+    pub wall_unix_ms: i64,
+    /// The last position the server sent for the player (whatever the
+    /// world made of it), and when; `None` when it sent none.
+    pub last_server_position: Option<(Duration, TrailPosition)>,
+    /// Where the character's body stands now; `None` without a body.
+    pub client_position: Option<TrailPosition>,
+    /// The server's last orders for the character and what the body did
+    /// with them, oldest first, as logged.
+    pub recent_orders: Vec<String>,
 }
 
 /// What showed that the server lost track of the player.

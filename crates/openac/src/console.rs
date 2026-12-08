@@ -1660,7 +1660,75 @@ pub fn player_not_found_lines(lost: &PlayerNotFound, session: Option<&str>) -> V
             .iter()
             .map(|entry| notice(&format!("  {}", trail_line(entry)), session)),
     );
+    lines.extend(
+        not_found_context_lines(&lost.context, lost.at)
+            .iter()
+            .map(|line| notice(&format!("  {line}"), session)),
+    );
     lines
+}
+
+/// What the report shows beside the trail: the clocks, the last position
+/// the server sent next to where the body stands, and the server's last
+/// orders for the character. Only what is known is shown.
+fn not_found_context_lines(
+    context: &ac_runtime::session::NotFoundContext,
+    at: std::time::Duration,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Ok(millis) = u64::try_from(context.wall_unix_ms)
+        && millis > 0
+    {
+        let wall = std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis);
+        lines.push(format!(
+            "clock: s={:.3} is {}",
+            at.as_secs_f64(),
+            ac_host::status::Timestamp(wall)
+        ));
+    }
+    if let Some((sent_at, position)) = context.last_server_position {
+        lines.push(format!(
+            "last position the server sent: s={:.3} {}",
+            sent_at.as_secs_f64(),
+            trail_position(position)
+        ));
+    }
+    if let Some(position) = context.client_position {
+        let apart = context
+            .last_server_position
+            .and_then(|(_, server)| outdoor_distance(server, position))
+            .map_or_else(String::new, |metres| {
+                format!(", {metres:.2} m from the server's")
+            });
+        lines.push(format!(
+            "the body is at {}{apart}",
+            trail_position(position)
+        ));
+    }
+    if !context.recent_orders.is_empty() {
+        lines.push("last server orders, oldest first:".to_owned());
+        lines.extend(
+            context
+                .recent_orders
+                .iter()
+                .map(|order| format!("  {order}")),
+        );
+    }
+    lines
+}
+
+/// Metres between two outdoor positions (their landblocks side by side on
+/// one grid); `None` when either is indoors.
+fn outdoor_distance(a: TrailPosition, b: TrailPosition) -> Option<f32> {
+    let global = |p: TrailPosition| {
+        (p.cell_id & 0xFFFF < 0x100).then(|| {
+            let x = f32::from(u8::try_from(p.cell_id >> 24).unwrap_or(0)) * 192.0;
+            let y = f32::from(u8::try_from((p.cell_id >> 16) & 0xFF).unwrap_or(0)) * 192.0;
+            [x + p.origin[0], y + p.origin[1], p.origin[2]]
+        })
+    };
+    let (a, b) = (global(a)?, global(b)?);
+    Some(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
 }
 
 /// One entry of the position trail.
@@ -2934,6 +3002,7 @@ mod tests {
                     event: TrailEvent::GenerationEnded,
                 },
             ],
+            context: Default::default(),
         };
         assert_eq!(
             event_lines(&HostEvent::PlayerNotFound(Box::new(lost)), Some("bot")),
@@ -2961,6 +3030,7 @@ mod tests {
                 weenie_error: 0x042C,
             },
             trail: Vec::new(),
+            context: Default::default(),
         };
         let lines = event_lines(&HostEvent::PlayerNotFound(Box::new(lost)), None);
         assert_eq!(lines.len(), 2);
@@ -2976,6 +3046,7 @@ mod tests {
                 since: std::time::Duration::from_millis(995_921_500),
             },
             trail: Vec::new(),
+            context: Default::default(),
         };
         let lines = event_lines(&HostEvent::PlayerNotFound(Box::new(lost)), Some("bot"));
         assert_eq!(
@@ -2984,5 +3055,67 @@ mod tests {
              s=995921.500 was answered; positions of the last 120 s, oldest first:"
         );
         assert!(cast_line(&lines[0]).is_none(), "the report is never folded");
+    }
+
+    #[test]
+    fn the_report_shows_the_clock_the_server_s_last_position_and_its_last_orders() {
+        use ac_runtime::session::{NotFoundContext, TrailPosition};
+        use std::time::Duration;
+        let lost = PlayerNotFound {
+            at: Duration::from_millis(157_131_720),
+            cause: NotFoundCause::PositionsUnanswered {
+                since: Duration::from_millis(157_070_715),
+            },
+            trail: Vec::new(),
+            context: NotFoundContext {
+                // 2026-12-07 14:45:42.000 UTC
+                wall_unix_ms: 1_796_654_742_000,
+                last_server_position: Some((
+                    Duration::from_millis(157_070_408),
+                    TrailPosition {
+                        cell_id: 0x2628_0011,
+                        origin: [51.41, 4.77, 143.44],
+                    },
+                )),
+                client_position: Some(TrailPosition {
+                    cell_id: 0x2627_0018,
+                    origin: [51.41, 188.77, 143.44],
+                }),
+                recent_orders: vec![
+                    "server order s=157071.100: MoveToObject ctl 9: followed \
+                                     (its body)"
+                        .to_owned(),
+                ],
+            },
+        };
+        let lines = event_lines(&HostEvent::PlayerNotFound(Box::new(lost)), None);
+        assert_eq!(
+            lines[1..],
+            [
+                "--   none",
+                "--   clock: s=157131.720 is 2026-12-07T14:45:42.0000000+00:00",
+                "--   last position the server sent: s=157070.408 cell 0x26280011 (51.41, 4.77, \
+                 143.44)",
+                "--   the body is at cell 0x26270018 (51.41, 188.77, 143.44), 8.00 m from the \
+                 server's",
+                "--   last server orders, oldest first:",
+                "--     server order s=157071.100: MoveToObject ctl 9: followed (its body)",
+            ]
+        );
+    }
+
+    #[test]
+    fn positions_indoors_have_no_distance() {
+        use ac_runtime::session::TrailPosition;
+        let outdoor = TrailPosition {
+            cell_id: 0x2628_0011,
+            origin: [1.0, 2.0, 3.0],
+        };
+        let indoor = TrailPosition {
+            cell_id: 0x2628_0105,
+            origin: [1.0, 2.0, 3.0],
+        };
+        assert_eq!(super::outdoor_distance(outdoor, outdoor), Some(0.0));
+        assert_eq!(super::outdoor_distance(outdoor, indoor), None);
     }
 }

@@ -20,6 +20,7 @@ mod entry;
 pub mod input;
 mod ordinary;
 pub mod outbound;
+pub mod own_log;
 pub mod position_log;
 mod projectile;
 mod readiness;
@@ -333,6 +334,8 @@ pub struct Movement {
     end_modern_mouse_look: bool,
     /// The position log (off unless `OPENAC_POSITION_LOG=1`).
     position_log: position_log::PositionLog,
+    /// The notes about the character's own movement for the client log.
+    own_log: own_log::OwnLog,
 }
 
 impl Default for Movement {
@@ -471,6 +474,39 @@ fn local_origin(p: &Position) -> Vec3 {
     Vec3::new(p.origin.x, p.origin.y, p.origin.z)
 }
 
+/// A server order for the character as the own log notes it (its outcome
+/// filled in once the body has tried it); `None` for an ordinary motion.
+fn own_order(
+    world: &World,
+    data: &ac_proto::MovementData,
+    server_control: u16,
+) -> Option<own_log::OrderNote> {
+    use ac_proto::Movement as Order;
+    let path_place = |path: &ac_proto::MoveToPath| position_log::Place {
+        cell: path.origin_cell_id,
+        local: [path.origin.x, path.origin.y, path.origin.z],
+    };
+    let (kind, target, place) = match &data.movement {
+        Order::MoveToObject { target, path } => ("MoveToObject", *target, Some(path_place(path))),
+        Order::MoveToPosition { path } => ("MoveToPosition", 0, Some(path_place(path))),
+        Order::TurnToObject { target, .. } => ("TurnToObject", *target, None),
+        Order::TurnToHeading { .. } => ("TurnToHeading", 0, None),
+        Order::Interpreted { .. } | Order::Other => return None,
+    };
+    Some(own_log::OrderNote {
+        kind,
+        target,
+        name: if target == 0 {
+            String::new()
+        } else {
+            log_name(world, target)
+        },
+        place,
+        server_control,
+        outcome: own_log::OrderOutcome::Followed(""),
+    })
+}
+
 /// An object's name for the position log (empty when none is known).
 fn log_name(world: &World, guid: u32) -> String {
     world
@@ -528,6 +564,7 @@ impl Movement {
             intent: None,
             end_modern_mouse_look: false,
             position_log: position_log::PositionLog::default(),
+            own_log: own_log::OwnLog::default(),
         }
     }
 
@@ -540,6 +577,29 @@ impl Movement {
     /// while it is off).
     pub fn take_position_log_lines(&mut self) -> Vec<String> {
         self.position_log.take_lines()
+    }
+
+    /// The notes about the character's own movement since the last call
+    /// (server move-to orders and what the body did with them, long
+    /// flights), oldest first.
+    pub fn take_own_notes(&mut self) -> Vec<String> {
+        self.own_log.take_lines()
+    }
+
+    /// The last server orders for the character and what the body did with
+    /// them, oldest first.
+    #[must_use]
+    pub fn recent_own_orders(&self) -> Vec<String> {
+        self.own_log.recent_orders()
+    }
+
+    /// Where the character's body stands, as a position it would send.
+    #[must_use]
+    pub fn own_position(&self) -> Option<ac_proto::Position> {
+        self.player
+            .as_ref()
+            .and_then(|p| p.controller.try_get_outbound_position())
+            .map(|p| outbound::wire_position(&p))
     }
 
     /// A portal arrival waits for the attached window: a body placed at the
@@ -1736,23 +1796,52 @@ impl Movement {
             let residency = &self.residency;
             // The thing named is followed through its simulated body, else
             // through the minimal stand-in body a walk to it gets; only a
-            // thing with neither is walked to by the order's place.
+            // thing with neither is walked to by the order's place. What the
+            // target turned out to be is kept for the own log.
+            let found = std::cell::Cell::new(own_log::Target::Absent);
             let resolved = server_move::resolve(
                 &data,
                 |target| {
                     if self.remotes.values().any(|r| r.guid == target) {
-                        return body_shape_of(world, &content, target);
+                        let shape = body_shape_of(world, &content, target);
+                        found.set(if shape.is_some() {
+                            own_log::Target::Body
+                        } else {
+                            own_log::Target::Shapeless
+                        });
+                        return shape;
                     }
-                    self.stand_in_place(world, target)
-                        .map(|_| body_shape_of(world, &content, target).unwrap_or((0.0, 0.0)))
+                    let stand_in = self
+                        .stand_in_place(world, target)
+                        .map(|_| body_shape_of(world, &content, target).unwrap_or((0.0, 0.0)));
+                    if stand_in.is_some() {
+                        found.set(own_log::Target::StandIn);
+                    }
+                    stand_in
                 },
                 |c| residency.origin_of(c),
                 cell,
             );
+            let order = own_order(world, &data, update.server_control_sequence);
             let Some((request, run_rate)) = resolved else {
+                if let Some(mut note) = order {
+                    note.outcome = own_log::OrderOutcome::NotFollowed(
+                        "no body here for the target and no landblock frame for its place",
+                    );
+                    self.own_log.order(now, &note);
+                }
                 self.apply_own_interpreted_motion(world, &data);
                 return;
             };
+            let steering = own_log::steering(
+                request.kind,
+                matches!(
+                    data.movement,
+                    ac_proto::Movement::MoveToObject { .. }
+                        | ac_proto::Movement::TurnToObject { .. }
+                ),
+                found.get(),
+            );
             if matches!(
                 request.kind,
                 ac_motion::MovementType::MoveToObject | ac_motion::MovementType::TurnToObject
@@ -1790,7 +1879,11 @@ impl Movement {
                     );
                 }
             }
-            c.perform_movement(&mut env, &request);
+            let error = c.perform_movement(&mut env, &request);
+            if let Some(mut note) = order {
+                note.outcome = own_log::outcome(error, steering);
+                self.own_log.order(now, &note);
+            }
             return;
         }
         let Some(data) = world.object(guid).and_then(|o| o.movement().cloned()) else {
@@ -2774,6 +2867,8 @@ impl Movement {
         }
         let hidden = physics.state & PhysicsState::HIDDEN.bits() != 0;
         self.approaches.begin_lifetime();
+        // A flight of an earlier body ended with it.
+        self.own_log.out_of_world();
         self.player = Some(LocalPlayer {
             guid,
             key,
@@ -3247,6 +3342,14 @@ impl Movement {
                 } else {
                     c.update(&mut env, dt, input)
                 };
+                if player.hidden {
+                    self.own_log.out_of_world();
+                } else {
+                    let place = c
+                        .try_get_outbound_position()
+                        .map(|p| position_log::Place::of(&outbound::wire_position(&p)));
+                    self.own_log.ground(now, movement.is_on_ground, place);
+                }
                 self.outbound.send_pre_network_actions(
                     outbox,
                     c,
