@@ -223,7 +223,7 @@ fn texture_mean_rgb<D: DatSource>(
     let Some(texture) = dats.object::<SurfaceTexture>(surface_texture_id)? else {
         return Ok(None);
     };
-    let Some(render_surface_id) = texture.source_level(dats.has_high_res()) else {
+    let Some(render_surface_id) = dats.texture_source(&texture) else {
         return Ok(None);
     };
     let Some(surface) = dats.object::<RenderSurface>(render_surface_id)? else {
