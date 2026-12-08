@@ -12,6 +12,18 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.25 (2026-12-08)
+
+- More in the client log, to find out why the server sometimes stops
+  answering a character's movement
+  ([#339](https://github.com/eriknihlen/OpenAC/issues/339)): each time the
+  server tells the character to walk somewhere (such as to a monster it
+  attacks) and whether the character did, with repeats folded into one
+  line; long falls; and in the "server could not find the player" report,
+  the time of day, where the server last had the character and how far
+  that is from where the client has it, and the server's last orders.
+- Nothing else changes: no new plugin API, and plugins behave as before.
+
 ## OpenAC (Rust) 0.2.24 (2026-12-07)
 
 - Plugin API 1.17: a plugin can read an object's icon underlay (the
