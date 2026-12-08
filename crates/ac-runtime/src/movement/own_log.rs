@@ -4,7 +4,10 @@
 //!
 //! - one line per move-to order the server gives the character (a walk or
 //!   charge to an object or a place), saying whether the body followed it
-//!   and, when not, why; turn orders are only remembered;
+//!   and, when not, why; followed orders that repeat (the same kind, target
+//!   and steering, as every melee swing sends) are counted for up to
+//!   [`FOLD_WINDOW`] and noted as one line; turn orders are only
+//!   remembered;
 //! - one line when the body lands after at least [`AIRBORNE_NOTE_MIN`] in
 //!   the air (where it left the ground, where it landed, how long), and one
 //!   when it has been in the air for [`AIRBORNE_LONG`] without landing;
@@ -29,6 +32,10 @@ pub const AIRBORNE_LONG: Duration = Duration::from_secs(5);
 /// How many orders the report shows.
 pub const RECENT_ORDERS: usize = 10;
 
+/// How long followed orders like the last logged one are counted instead
+/// of logged, from that line.
+pub const FOLD_WINDOW: Duration = Duration::from_secs(60);
+
 /// What the body did with a server order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderOutcome {
@@ -47,6 +54,50 @@ impl std::fmt::Display for OrderOutcome {
             Self::NotFollowed(why) => write!(f, "not followed ({why})"),
             Self::Refused(code) => write!(f, "refused 0x{code:04X}"),
         }
+    }
+}
+
+/// What the client has for the thing an order names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// Nothing: no simulated body and no stand-in.
+    Absent,
+    /// A simulated body, with its shape.
+    Body,
+    /// A simulated body whose shape is not known.
+    Shapeless,
+    /// The stand-in body a walk to it gets.
+    StandIn,
+}
+
+/// How the body steers for an order it carries out as `kind`:
+/// `names_thing` says the order named a thing, `target` what the client
+/// had for it.
+#[must_use]
+pub fn steering(kind: ac_motion::MovementType, names_thing: bool, target: Target) -> &'static str {
+    use ac_motion::MovementType as Kind;
+    match (kind, target) {
+        (Kind::MoveToObject | Kind::TurnToObject, Target::StandIn) => "a stand-in where it stands",
+        (Kind::MoveToObject | Kind::TurnToObject, _) => "its body",
+        (Kind::MoveToPosition, _) if !names_thing => "the order's place",
+        (Kind::MoveToPosition, Target::Shapeless) => {
+            "the order's place, its body has no shape here"
+        }
+        (Kind::MoveToPosition, _) => "the order's place, no body here for the target",
+        (_, _) if !names_thing => "a heading",
+        (_, Target::Shapeless) => "the order's heading, its body has no shape here",
+        (_, _) => "the order's heading, no body here for the target",
+    }
+}
+
+/// The outcome of an order the body's movement tried, steering as said:
+/// followed unless the movement answered with an error.
+#[must_use]
+pub fn outcome(error: ac_physics::movement::WeenieError, steering: &'static str) -> OrderOutcome {
+    if error == ac_physics::movement::WeenieError::NONE {
+        OrderOutcome::Followed(steering)
+    } else {
+        OrderOutcome::Refused(error.0)
     }
 }
 
@@ -76,6 +127,21 @@ pub struct OwnLog {
     airborne: Option<(Duration, Option<Place>)>,
     /// The current flight has been noted as long.
     long_noted: bool,
+    /// The followed order last logged, and the repeats counted since.
+    repeat: Option<Repeat>,
+}
+
+/// Followed orders like a logged one, counted instead of logged.
+#[derive(Debug)]
+struct Repeat {
+    /// Kind, target and outcome: what makes an order the same.
+    key: (&'static str, u32, OrderOutcome),
+    /// When the logged one came.
+    first: Duration,
+    /// How many more came.
+    count: u32,
+    /// When the last of them came.
+    last: Duration,
 }
 
 impl OwnLog {
@@ -97,8 +163,43 @@ impl OwnLog {
             self.orders.pop_front();
         }
         self.orders.push_back(line.clone());
-        if note.place.is_some() {
-            self.lines.push(line);
+        if note.place.is_none() {
+            return;
+        }
+        let key = (note.kind, note.target, note.outcome);
+        let followed = matches!(note.outcome, OrderOutcome::Followed(_));
+        if followed
+            && let Some(repeat) = &mut self.repeat
+            && repeat.key == key
+            && now.saturating_sub(repeat.first) < FOLD_WINDOW
+        {
+            repeat.count += 1;
+            repeat.last = now;
+            return;
+        }
+        self.end_repeat();
+        self.lines.push(line);
+        self.repeat = followed.then_some(Repeat {
+            key,
+            first: now,
+            count: 0,
+            last: now,
+        });
+    }
+
+    /// Notes the orders counted like the last logged one, if any.
+    fn end_repeat(&mut self) {
+        if let Some(repeat) = self.repeat.take()
+            && repeat.count > 0
+        {
+            self.lines.push(format!(
+                "server order s={:.3}: {} more {} like the one at s={:.3}, all {}",
+                repeat.last.as_secs_f64(),
+                repeat.count,
+                repeat.key.0,
+                repeat.first.as_secs_f64(),
+                repeat.key.2,
+            ));
         }
     }
 
@@ -167,11 +268,12 @@ fn place_or_unknown(place: Option<Place>) -> String {
     place.map_or_else(|| "an unknown place".to_owned(), |p| p.to_string())
 }
 
-/// ", 12.34 m lower" for a flight that started and ended in the same
-/// landblock (heights are comparable only there).
+/// ", 12.34 m lower" for a flight with both ends known. Heights compare
+/// across landblocks: a landblock's corner sits at height 0, so only x and
+/// y are local to it.
 fn drop_text(from: Option<Place>, to: Option<Place>) -> String {
     match (from, to) {
-        (Some(a), Some(b)) if a.cell >> 16 == b.cell >> 16 => {
+        (Some(a), Some(b)) => {
             let drop = a.local[2] - b.local[2];
             if drop >= 0.0 {
                 format!(", {drop:.2} m lower")
@@ -267,6 +369,114 @@ mod tests {
             "{}",
             orders[0]
         );
+    }
+
+    #[test]
+    fn an_order_the_movement_answers_with_an_error_is_refused() {
+        use ac_physics::movement::WeenieError;
+        assert_eq!(
+            outcome(WeenieError::NONE, "its body"),
+            OrderOutcome::Followed("its body")
+        );
+        assert_eq!(
+            outcome(WeenieError(0x24), "its body"),
+            OrderOutcome::Refused(0x24)
+        );
+    }
+
+    #[test]
+    fn steering_says_what_the_body_follows() {
+        use ac_motion::MovementType as Kind;
+        assert_eq!(steering(Kind::MoveToObject, true, Target::Body), "its body");
+        assert_eq!(
+            steering(Kind::MoveToObject, true, Target::StandIn),
+            "a stand-in where it stands"
+        );
+        // A known body without a shape is not "no body here".
+        assert_eq!(
+            steering(Kind::MoveToPosition, true, Target::Shapeless),
+            "the order's place, its body has no shape here"
+        );
+        assert_eq!(
+            steering(Kind::MoveToPosition, true, Target::Absent),
+            "the order's place, no body here for the target"
+        );
+        assert_eq!(
+            steering(Kind::MoveToPosition, false, Target::Absent),
+            "the order's place"
+        );
+        assert_eq!(
+            steering(Kind::TurnToHeading, true, Target::Shapeless),
+            "the order's heading, its body has no shape here"
+        );
+        assert_eq!(
+            steering(Kind::TurnToHeading, false, Target::Absent),
+            "a heading"
+        );
+    }
+
+    #[test]
+    fn repeated_followed_orders_are_folded_into_one_line() {
+        let mut log = OwnLog::default();
+        for i in 0..4 {
+            log.order(
+                at(1_000 + i * 2_000),
+                &charge(OrderOutcome::Followed("its body")),
+            );
+        }
+        // A refusal ends the run and is always logged.
+        log.order(at(9_000), &charge(OrderOutcome::Refused(0x24)));
+        log.order(at(9_500), &charge(OrderOutcome::Refused(0x24)));
+        let lines = log.take_lines();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(
+            lines[0].starts_with("server order s=1.000: MoveToObject"),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(
+            lines[1],
+            "server order s=7.000: 3 more MoveToObject like the one at s=1.000, all followed \
+             (its body)"
+        );
+        assert!(lines[2].ends_with("refused 0x0024"), "{}", lines[2]);
+        assert!(lines[3].ends_with("refused 0x0024"), "{}", lines[3]);
+        // The report still has every order.
+        assert_eq!(log.recent_orders().len(), 6);
+    }
+
+    #[test]
+    fn a_folded_run_is_logged_afresh_after_the_window() {
+        let mut log = OwnLog::default();
+        let window = u64::try_from(FOLD_WINDOW.as_millis()).unwrap();
+        log.order(at(0), &charge(OrderOutcome::Followed("its body")));
+        log.order(at(1_000), &charge(OrderOutcome::Followed("its body")));
+        log.order(at(window), &charge(OrderOutcome::Followed("its body")));
+        let lines = log.take_lines();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[1].contains(": 1 more MoveToObject"), "{}", lines[1]);
+        assert!(
+            lines[2].starts_with(&format!(
+                "server order s={}.000: MoveToObject",
+                window / 1_000
+            )),
+            "{}",
+            lines[2]
+        );
+    }
+
+    #[test]
+    fn a_flight_across_landblocks_says_how_far_it_fell() {
+        let mut log = OwnLog::default();
+        log.ground(at(0), false, place(143.4));
+        let next_landblock = Some(Place {
+            cell: 0x2627_0018,
+            local: [51.4, 190.0, 120.4],
+        });
+        log.ground(at(2_000), true, next_landblock);
+        let lines = log.take_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].ends_with(", 23.00 m lower)"), "{}", lines[0]);
     }
 
     #[test]

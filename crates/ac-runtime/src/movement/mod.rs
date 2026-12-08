@@ -474,7 +474,6 @@ fn local_origin(p: &Position) -> Vec3 {
     Vec3::new(p.origin.x, p.origin.y, p.origin.z)
 }
 
-/// An object's name for the position log (empty when none is known).
 /// A server order for the character as the own log notes it (its outcome
 /// filled in once the body has tried it); `None` for an ordinary motion.
 fn own_order(
@@ -508,6 +507,7 @@ fn own_order(
     })
 }
 
+/// An object's name for the position log (empty when none is known).
 fn log_name(world: &World, guid: u32) -> String {
     world
         .item(guid)
@@ -1796,15 +1796,28 @@ impl Movement {
             let residency = &self.residency;
             // The thing named is followed through its simulated body, else
             // through the minimal stand-in body a walk to it gets; only a
-            // thing with neither is walked to by the order's place.
+            // thing with neither is walked to by the order's place. What the
+            // target turned out to be is kept for the own log.
+            let found = std::cell::Cell::new(own_log::Target::Absent);
             let resolved = server_move::resolve(
                 &data,
                 |target| {
                     if self.remotes.values().any(|r| r.guid == target) {
-                        return body_shape_of(world, &content, target);
+                        let shape = body_shape_of(world, &content, target);
+                        found.set(if shape.is_some() {
+                            own_log::Target::Body
+                        } else {
+                            own_log::Target::Shapeless
+                        });
+                        return shape;
                     }
-                    self.stand_in_place(world, target)
-                        .map(|_| body_shape_of(world, &content, target).unwrap_or((0.0, 0.0)))
+                    let stand_in = self
+                        .stand_in_place(world, target)
+                        .map(|_| body_shape_of(world, &content, target).unwrap_or((0.0, 0.0)));
+                    if stand_in.is_some() {
+                        found.set(own_log::Target::StandIn);
+                    }
+                    stand_in
                 },
                 |c| residency.origin_of(c),
                 cell,
@@ -1820,23 +1833,15 @@ impl Movement {
                 self.apply_own_interpreted_motion(world, &data);
                 return;
             };
-            let steering = match request.kind {
-                ac_motion::MovementType::MoveToObject | ac_motion::MovementType::TurnToObject
-                    if self.remotes.values().any(|r| r.guid == request.object_id) =>
-                {
-                    "its body"
-                }
-                ac_motion::MovementType::MoveToObject | ac_motion::MovementType::TurnToObject => {
-                    "a stand-in where it stands"
-                }
-                ac_motion::MovementType::MoveToPosition
-                    if matches!(data.movement, ac_proto::Movement::MoveToObject { .. }) =>
-                {
-                    "the order's place, no body here for the target"
-                }
-                ac_motion::MovementType::MoveToPosition => "the order's place",
-                _ => "a heading",
-            };
+            let steering = own_log::steering(
+                request.kind,
+                matches!(
+                    data.movement,
+                    ac_proto::Movement::MoveToObject { .. }
+                        | ac_proto::Movement::TurnToObject { .. }
+                ),
+                found.get(),
+            );
             if matches!(
                 request.kind,
                 ac_motion::MovementType::MoveToObject | ac_motion::MovementType::TurnToObject
@@ -1876,11 +1881,7 @@ impl Movement {
             }
             let error = c.perform_movement(&mut env, &request);
             if let Some(mut note) = order {
-                note.outcome = if error == ac_physics::movement::WeenieError::NONE {
-                    own_log::OrderOutcome::Followed(steering)
-                } else {
-                    own_log::OrderOutcome::Refused(error.0)
-                };
+                note.outcome = own_log::outcome(error, steering);
                 self.own_log.order(now, &note);
             }
             return;
@@ -2866,6 +2867,8 @@ impl Movement {
         }
         let hidden = physics.state & PhysicsState::HIDDEN.bits() != 0;
         self.approaches.begin_lifetime();
+        // A flight of an earlier body ended with it.
+        self.own_log.out_of_world();
         self.player = Some(LocalPlayer {
             guid,
             key,
