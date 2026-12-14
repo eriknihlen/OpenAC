@@ -47,8 +47,10 @@ pub struct RegexLimits {
     /// as much as compiling one at the cap. It applies to each automaton
     /// separately: a pattern with back-references or look-arounds is split
     /// into pieces, each held to the cap. The parts the backtracking engine
-    /// runs itself (back-references, look-arounds, repeats around them) grow
-    /// with the pattern's length, not its repeat counts, and need no cap.
+    /// runs itself (back-references, look-arounds, repeats around them, and
+    /// a class under a counted repeat beside them, kept as one class and a
+    /// count) grow with the pattern's length, not its repeat counts, and need
+    /// no cap.
     /// The plain parts of every look-behind (`(?<=\w{0,50})`, anywhere in
     /// the pattern) are compiled once more against the cap, backwards as the
     /// engine compiles them, before the pattern itself, because the engine
@@ -758,9 +760,8 @@ mod tests {
             r"\w{0,50}Ring",
             r"(?:\p{L}|\p{N}){999}",
             r"[\w\W]{2000}",
-            // Parts of a pattern the backtracking engine runs itself.
-            r"(?<!x)\w{1000}",
-            r"(\w)\1\w{1000}",
+            // A part the backtracking engine hands to an automaton.
+            r"(?<!x)\w{0,50}Ring",
             // Three Unicode word classes do not fit.
             r"(\w+) (\w+) (\w+)",
         ] {
@@ -769,6 +770,21 @@ mod tests {
                 Err(RegexError::TooLarge(UNTRUSTED_PATTERN_SIZE_LIMIT)),
                 "{pattern}"
             );
+        }
+    }
+
+    #[test]
+    fn a_class_repeated_inside_a_backtracking_pattern_needs_no_cap() {
+        // Next to a look-around or back-reference, a class under a fixed
+        // repeat is matched by a counted loop over one copy of the class:
+        // nothing grows with the count, so the cap has nothing to refuse.
+        for (pattern, input) in [
+            (r"(?<!x)\w{1000}", "a".repeat(1000)),
+            (r"(\w)\1\w{1000}", "a".repeat(1002)),
+        ] {
+            let re = capped(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+            assert_eq!(re.is_match(&input), Ok(true), "{pattern}");
+            assert_eq!(re.is_match(&input[1..]), Ok(false), "{pattern}");
         }
     }
 
