@@ -145,8 +145,8 @@ impl TextureMirror {
                     return;
                 };
                 *options = delta.options;
-                let [width, height] = image.size;
-                let [target_width, target_height] = target.size;
+                let [width, height] = image.resolution();
+                let [target_width, target_height] = target.resolution();
                 // A patch reaching past the image it belongs to is not one
                 // egui makes; it is left out rather than written wrongly.
                 if x + width > target_width || y + height > target_height {
@@ -155,8 +155,8 @@ impl TextureMirror {
                 for row in 0..height {
                     let from = row * width;
                     let to = (y + row) * target_width + x;
-                    target.pixels[to..to + width]
-                        .copy_from_slice(&image.pixels[from..from + width]);
+                    target.pixels_mut()[to..to + width]
+                        .copy_from_slice(&image.pixels()[from..from + width]);
                 }
             }
         }
@@ -299,8 +299,8 @@ mod tests {
         assert_eq!(*got_id, id);
         assert_eq!(delta.pos, None);
         let egui::ImageData::Color(full) = &delta.image;
-        assert_eq!(full.size, [4, 3]);
-        let gray: Vec<u8> = full.pixels.iter().map(|p| p.r()).collect();
+        assert_eq!(full.resolution(), [4, 3]);
+        let gray: Vec<u8> = full.pixels().iter().map(|p| p.r()).collect();
         assert_eq!(gray, [10, 10, 10, 10, 10, 200, 200, 10, 10, 200, 200, 10]);
     }
 
@@ -321,7 +321,7 @@ mod tests {
         );
         let images = mirror.full_images();
         let egui::ImageData::Color(full) = &images[0].1.image;
-        assert!(full.pixels.iter().all(|p| p.r() == 1));
+        assert!(full.pixels().iter().all(|p| p.r() == 1));
     }
 
     #[test]
