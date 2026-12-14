@@ -272,6 +272,7 @@ pub fn run(
     let notes = notes.remove(&descriptor.id);
 
     // The window opens at once on the session.
+    crate::graphics::register_desktop_entry();
     let (to_window, from_session) = mpsc::channel();
     tracker.attaching(&descriptor.id);
     if window

@@ -440,6 +440,15 @@ fn ui_script(line: &str) -> Option<Result<UiScript, &'static str>> {
     })
 }
 
+/// Register the client with the Linux desktop, which takes the window's icon
+/// from there. Called before a window opens; the window opens without its
+/// icon when this fails.
+pub fn register_desktop_entry() {
+    if let Err(error) = ac_host::desktop_entry::CLIENT.register() {
+        errln!("openac: desktop entry: {error}");
+    }
+}
+
 /// Print one report of the window host.
 pub fn print_event(event: &HostEvent) {
     match event {

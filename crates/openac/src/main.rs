@@ -526,6 +526,7 @@ fn spawn_console(
                     (ConsoleInput::Window { .. }, Some(host)) => {
                         let (to_window, from_session) = std::sync::mpsc::channel();
                         let spec = prefs.window_spec();
+                        graphics::register_desktop_entry();
                         if host
                             .attach_to_session(spec, from_session, commands.clone())
                             .is_err()
