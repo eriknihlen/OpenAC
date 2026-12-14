@@ -24,6 +24,7 @@ pub mod content;
 pub mod degrade;
 pub mod degrade_controller;
 pub mod device_health;
+mod device_release;
 pub mod display_mode;
 pub mod draws;
 pub mod effects;
@@ -113,6 +114,13 @@ pub enum RenderError {
     /// The adapter refused to create a device.
     #[error("request device: {0}")]
     RequestDevice(#[from] wgpu::RequestDeviceError),
+    /// The driver is stuck destroying a closed window's device, so it is not
+    /// asked for another: that call could stop the window host for good.
+    #[error(
+        "the graphics driver has not let go of the last window's GPU device; \
+         restart the client to open a window again"
+    )]
+    DeviceStuck,
     /// The surface reports no format or present mode for the chosen adapter.
     #[error("the window surface is not supported by the GPU adapter")]
     SurfaceUnsupported,
