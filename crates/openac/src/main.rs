@@ -2,6 +2,7 @@
 
 mod agent_bridge;
 mod agent_mcp;
+mod agent_snapshot;
 mod console;
 mod crash;
 mod graphics;

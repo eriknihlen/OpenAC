@@ -359,3 +359,67 @@ fn subscribers_hear_the_sessions_events() {
     assert!(line.contains("encumbered"), "{line}");
     let _ = std::fs::remove_file(&audit);
 }
+
+/// Frames of one grey, as a computer with a GPU would draw them.
+struct Grey;
+
+impl FrameSource for Grey {
+    fn frame(
+        &self,
+        _session: &Sender<SessionCommand>,
+        width: u32,
+        height: u32,
+    ) -> Result<agent_snapshot::Frame, AgentError> {
+        Ok(agent_snapshot::Frame {
+            width,
+            height,
+            rgba: [128, 128, 128, 255].repeat((width * height) as usize),
+        })
+    }
+}
+
+#[test]
+fn a_snapshot_is_a_read_the_bridge_answers_itself_and_audits() {
+    let audit = audit_path("snapshot");
+    let (session, _listener) = stand_in_session();
+    let options = BridgeOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        token: TOKEN.to_owned(),
+        access: Access::Read,
+        audit: Some(audit.clone()),
+        actions_per_minute: 1,
+    };
+    let bridge = start_with(options, vec![("alpha".to_owned(), session)], Box::new(Grey)).unwrap();
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let info = to_line(member(&client.call("bridge.info", "{}"), "result").unwrap());
+    assert!(
+        info.contains(r#""name":"snapshot.render","access":"read","allowed":true"#),
+        "{info}"
+    );
+    let answer = client.call(
+        "snapshot.render",
+        r#"{"session":"alpha","width":16,"height":16}"#,
+    );
+    let result =
+        to_line(member(&answer, "result").unwrap_or_else(|| panic!("{}", to_line(&answer))));
+    assert!(
+        result.contains(r#""ok":true,"width":16,"height":16"#),
+        "{result}"
+    );
+    assert!(result.contains(r#""png_base64":"iVBORw0KGgo"#), "{result}");
+    // The next one is too soon, and the action budget is not what spaces it.
+    let answer = client.call("snapshot.render", "{}");
+    assert_eq!(error_code(&answer), Some(codes::BUDGET_SPENT));
+    let answer = client.call("snapshot.render", r#"{"session":"beta"}"#);
+    assert_eq!(error_code(&answer), Some(codes::NO_SESSION));
+    let written = std::fs::read_to_string(&audit).unwrap();
+    let lines: Vec<&str> = written
+        .lines()
+        .filter(|l| l.contains("\"snapshot.render\""))
+        .collect();
+    assert_eq!(lines.len(), 2, "{written}");
+    // The image itself is never audited.
+    assert!(!written.contains("iVBORw0KGgo"), "{written}");
+    let _ = std::fs::remove_file(&audit);
+}

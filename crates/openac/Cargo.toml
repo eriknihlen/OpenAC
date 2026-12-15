@@ -20,12 +20,12 @@ ac-core.workspace = true
 ac-ui.workspace = true
 ac-plugin.workspace = true
 ac-remote.workspace = true
+# The PNG writer for the agent bridge's snapshot.render.
+ac-bits.workspace = true
 
 [dev-dependencies]
 # The launcher end-to-end test drives this binary through the launcher core.
 ac-launcher-core.workspace = true
-# The console-stop test speaks the wire to its loopback stand-in servers.
-ac-bits.workspace = true
 # The console tests build an appraisal answer.
 ac-proto.workspace = true
 

@@ -14,8 +14,9 @@
 //! The wire is one JSON object per line, both ways: requests and answers
 //! as JSON-RPC 2.0, and, after `events.subscribe`, `event` notifications.
 //! The requests a session answers are [`ac_runtime::agent::METHODS`]; the
-//! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`
-//! and `events.unsubscribe`. A request names its session with a `session`
+//! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`,
+//! `events.unsubscribe` and `snapshot.render` ([`crate::agent_snapshot`]).
+//! A request names its session with a `session`
 //! parameter, which may be left out when the client runs one.
 
 use std::collections::VecDeque;
@@ -31,10 +32,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ac_host::json::{Member, Node, Value};
 use ac_runtime::agent::{
     AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentError, AgentFeed, AgentRequest, EventFilter,
-    METHODS, ParamKind, array, boolean, codes, feed_event, integer, null, object, text, to_line,
+    METHODS, Method, ParamKind, array, boolean, codes, feed_event, integer, null, object, text,
+    to_line,
 };
 use ac_runtime::session::SessionCommand;
 
+use crate::agent_snapshot::{self, FrameSource, OffscreenFrames, Snapshots};
 use crate::stdio::errln;
 
 /// Turns the bridge on: the loopback address (or just the port, on
@@ -280,6 +283,13 @@ struct Hub {
     budget: Mutex<Budget>,
     connections: AtomicUsize,
     next_connection: AtomicU64,
+    snapshots: Snapshots,
+}
+
+/// Every method a bridge offers: the sessions' and the bridge's own that
+/// take parameters like them.
+pub(crate) fn all_methods() -> impl Iterator<Item = &'static Method> {
+    METHODS.iter().chain([&agent_snapshot::METHOD])
 }
 
 /// The bridge, listening. It runs until the process ends.
@@ -320,6 +330,15 @@ pub(crate) fn start(
     options: BridgeOptions,
     sessions: Vec<(String, Sender<SessionCommand>)>,
 ) -> Result<Bridge, String> {
+    start_with(options, sessions, Box::new(OffscreenFrames::from_env()))
+}
+
+/// [`start`], with `frames` drawing `snapshot.render`'s images.
+pub(crate) fn start_with(
+    options: BridgeOptions,
+    sessions: Vec<(String, Sender<SessionCommand>)>,
+    frames: Box<dyn FrameSource>,
+) -> Result<Bridge, String> {
     let listener = TcpListener::bind(options.address)
         .map_err(|error| format!("cannot listen on {}: {error}", options.address))?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
@@ -352,6 +371,7 @@ pub(crate) fn start(
         sessions: entries,
         connections: AtomicUsize::new(0),
         next_connection: AtomicU64::new(1),
+        snapshots: Snapshots::new(frames),
     });
     let accepting = Arc::clone(&hub);
     std::thread::Builder::new()
@@ -652,7 +672,7 @@ impl Hub {
             ("sessions", array(self.sessions.iter().map(|s| text(&s.id)))),
             (
                 "methods",
-                array(METHODS.iter().map(|m| {
+                array(all_methods().map(|m| {
                     object([
                         ("name", text(m.name)),
                         ("access", text(m.access.name())),
@@ -753,6 +773,16 @@ fn handle(
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|s| s.connection != connection);
             return Ok(object([("session", text(&session.id))]));
+        }
+        agent_snapshot::NAME => {
+            // A read, but it may write a file and costs a frame: audited.
+            let session = hub.session(params)?;
+            let rest = without_session(params);
+            let outcome = hub
+                .snapshots
+                .serve(&session.commands, rest.as_ref(), Instant::now());
+            hub.audit_action(connection, &session.id, method, rest.as_ref(), &outcome);
+            return outcome;
         }
         _ => {}
     }

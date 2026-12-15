@@ -18,10 +18,10 @@ use std::time::Duration;
 
 use ac_host::json::{Node, Value};
 use ac_runtime::agent::{
-    Access, METHODS, Method, ParamKind, array, boolean, integer, null, object, text, to_line,
+    Access, Method, ParamKind, array, boolean, integer, null, object, text, to_line,
 };
 
-use crate::agent_bridge::{BRIDGE_VARIABLE, TOKEN_VARIABLE};
+use crate::agent_bridge::{BRIDGE_VARIABLE, TOKEN_VARIABLE, all_methods};
 use crate::stdio::errln;
 
 /// The verb that runs it.
@@ -41,7 +41,7 @@ fn tool_name(method: &str) -> String {
 
 /// The method a tool name stands for.
 fn method_of(tool: &str) -> Option<&'static Method> {
-    METHODS.iter().find(|m| tool_name(m.name) == tool)
+    all_methods().find(|m| tool_name(m.name) == tool)
 }
 
 /// A parameter's JSON schema.
@@ -92,8 +92,7 @@ fn tools(access: Access) -> Node {
             text("The session id; leave it out when the client runs one session."),
         ),
     ]);
-    let mut tools: Vec<Node> = METHODS
-        .iter()
+    let mut tools: Vec<Node> = all_methods()
         .filter(|m| m.access <= access)
         .map(|m| {
             let mut properties: Vec<(&str, Node)> = m
@@ -438,7 +437,7 @@ mod tests {
 
     #[test]
     fn tool_names_have_no_dots_and_map_back() {
-        for m in METHODS {
+        for m in all_methods() {
             let name = tool_name(m.name);
             assert!(
                 name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
@@ -452,6 +451,7 @@ mod tests {
     fn read_access_offers_no_actions() {
         let listed = to_line(&tools(Access::Read));
         assert!(listed.contains("\"state\""));
+        assert!(listed.contains("\"snapshot_render\""));
         assert!(!listed.contains("\"give\""));
         assert!(!listed.contains("\"command\""));
         let all = to_line(&tools(Access::Command));

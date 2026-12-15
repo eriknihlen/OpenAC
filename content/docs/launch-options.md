@@ -257,7 +257,7 @@ comments and trailing commas are refused:
 | `OPENAC_RESIDENCY_MESH_GPU_MIB`, `OPENAC_RESIDENCY_MESH_UNOWNED_ENTRIES` | `openac` | 1024 MiB, 50 | Object meshes nothing draws stay on the GPU within these limits; the oldest beyond them are released at the 5 s sweep. A value that is not a positive whole number keeps the default. |
 | `OPENAC_RESIDENCY_STANDALONE_UNOWNED_MIB`, `OPENAC_RESIDENCY_STANDALONE_UNOWNED_ENTRIES` | `openac` | 32 MiB, 256 | The same for textures nothing draws. |
 | login reveal | `openac`, `ac-render` examples | on | When a window first learns the player's position it shows only its clear colour until the terrain within the far radius, everything within the near radius (static objects, scenery, interiors and their models) and every server object's model have loaded (inside a building or dungeon: its own landblock and the player's cell), then shows the world at once; the window event line `WorldRevealed { after }` says how long that took. |
-| `OPENAC_GPU_ADAPTER` | `openac`, `ac-render` examples | automatic | Which GPU adapter a window uses: an enumeration index (all digits) or a case-insensitive name substring. Automatic picks discrete, then integrated, virtual, software, then the first enumerated, among adapters that can present to the window. An override that matches nothing falls back to automatic and the attach line says so. Every adapter that can present is listed when a window opens. |
+| `OPENAC_GPU_ADAPTER` | `openac`, `ac-render` examples | automatic | Which GPU adapter a window uses: an enumeration index (all digits) or a case-insensitive name substring. Automatic picks discrete, then integrated, virtual, software, then the first enumerated, among adapters that can present to the window. An override that matches nothing falls back to automatic and the attach line says so. Every adapter that can present is listed when a window opens. The agent bridge's `snapshot.render` picks its adapter the same way, among every adapter (nothing is presented). |
 | `OPENAC_DISPLAY_PROTOCOL` | `openac` (Linux) | automatic | `x11`, `wayland` or `auto` (any case). Without it, a Wayland session with `WAYLAND_DISPLAY` uses Wayland, else `DISPLAY` uses X11, else `WAYLAND_DISPLAY` alone uses Wayland. Any other value is an error at startup. Ignored on Windows. |
 | `OPENAC_ORBIT_DISTANCE_METERS`, `OPENAC_ORBIT_YAW_DEGREES`, `OPENAC_ORBIT_PITCH_DEGREES` | `openac` | 300 m, 45°, 30° | Where the orbit camera (used before the player is known, and after Tab) starts: a positive distance in metres, a yaw in degrees, a pitch from -89 to 89 degrees. Values out of range are ignored. |
 | `OPENAC_WORLD_TIME` | `openac`, `ac-render` examples | the server's clock | Pin the time of day for the sky and its light: a day fraction `0 <= f < 1` (0 midnight, 0.25 dawn, 0.5 noon, 0.75 dusk). Anything else is ignored. |
@@ -310,6 +310,20 @@ object update and move) starts `event` notifications
 {"jsonrpc":"2.0","id":2,"method":"objects","params":{"class":"monster","max_distance":30}}
 {"jsonrpc":"2.0","id":3,"method":"attack","params":{"target":2148321234}}
 ```
+
+`snapshot.render` (`read`; `{"width", "height", "path"}`, all optional) asks
+for one image of what the character sees, drawn off-screen without opening a
+window. The size defaults to 1280 x 720 and may be 16 to 1920 pixels wide and
+16 to 1080 high. The answer is `{"ok", "width", "height", "png_base64"}`; with
+`path` (an absolute path ending in `.png`, in a folder that exists, that does
+not exist yet: an image never replaces a file) the PNG is written there and
+the answer carries `"path"` instead. One image is drawn at a time and at most
+one every 2 seconds (else error -32003); each request is written to the audit
+file, without the image. It needs a GPU (the adapter is picked as the
+window's is, `OPENAC_GPU_ADAPTER` included): without one it is refused with
+error -32020 and the reason. Drawing the frame itself is not in this client
+yet: with a GPU the request is answered with error -32006 ("not built yet")
+and the adapter found.
 
 `openac agent-mcp` serves the same methods as a Model Context Protocol
 server on standard input and output (method dots become underscores, plus an

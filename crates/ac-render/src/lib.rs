@@ -46,6 +46,7 @@ pub mod membership;
 pub mod meshing;
 mod model_requests;
 pub mod nearby_dump;
+pub mod offscreen;
 pub mod pacing;
 mod placement;
 pub mod platform;
