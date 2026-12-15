@@ -88,6 +88,25 @@ pub fn serve(
             }
         }
         AgentRequest::RouteStatus => optional(agent.route.as_ref(), RouteRun::status),
+        AgentRequest::GoalStart(goal) => return goal_start(binding, agent, goal),
+        AgentRequest::GoalStatus => {
+            let now = std::time::Duration::from_secs_f64(binding.session_seconds().max(0.0));
+            optional(agent.goal.as_ref(), |g| g.status(now))
+        }
+        AgentRequest::GoalStop => {
+            let stopped = agent.stop_goal(binding);
+            verdict(
+                if stopped { "stopped" } else { "unavailable" },
+                (!stopped).then_some("no goal is running"),
+            )
+        }
+        AgentRequest::GoalAnswer(choice) => match agent.goal.as_mut() {
+            None => verdict("unavailable", Some("no goal is running")),
+            Some(goal) => match goal.answer(&choice) {
+                Ok(()) => verdict("accepted", None),
+                Err(why) => verdict("refused", Some(&why)),
+            },
+        },
         AgentRequest::Travel { to, arrival } => return travel(binding, agent, &to, arrival),
         AgentRequest::State => state(binding),
         AgentRequest::Character => character(binding),
@@ -216,6 +235,7 @@ pub fn serve(
             None,
         ),
         AgentRequest::Stop => {
+            agent.stop_goal(binding);
             if let Some(route) = agent.route.take() {
                 let (kind, data) = route.stopped();
                 agent.hear(AgentFeed::Derived { kind, data });
@@ -425,6 +445,70 @@ fn travel(
             ]))
         }
     }
+}
+
+/// A route to `to` (through the world file, or a walk to an object of
+/// that name in view), not yet started: for goals.
+pub(super) fn route_to(
+    binding: &mut PluginBinding<'_>,
+    agent: &AgentListener,
+    to: &TravelTarget,
+    arrival: f32,
+) -> Result<RouteRun, AgentError> {
+    let (planned, label) = plan(binding, agent, to)?;
+    let route = match planned {
+        Planned::Route(route) => route,
+        Planned::Object(id) => {
+            let to = binding
+                .world_object(id)
+                .and_then(|o| o.position)
+                .ok_or_else(|| AgentError::bad_params(format!("{label} has no place")))?;
+            crate::agent_route::Route {
+                legs: vec![crate::agent_route::Leg::Walk {
+                    to,
+                    place: Some(label.clone()),
+                }],
+                seconds: 0.0,
+            }
+        }
+    };
+    let step = agent.world.as_ref().map_or_else(
+        || crate::agent_route::Weights::default().walk_step_meters,
+        |w| w.weights.walk_step_meters,
+    );
+    Ok(RouteRun::new(route, label, arrival, step))
+}
+
+/// Starts a goal (a running one is stopped first). A goal that fights
+/// takes the combat hold; when a plugin (a bot) holds it, the goal is
+/// refused, so the two never fight over one character.
+fn goal_start(
+    binding: &mut PluginBinding<'_>,
+    agent: &mut AgentListener,
+    goal: crate::agent_goal::Goal,
+) -> AgentReply {
+    if !binding.in_world() {
+        return Ok(verdict(
+            "unavailable",
+            Some("the character is not in the world"),
+        ));
+    }
+    agent.stop_goal(binding);
+    if goal.fights() && !binding.combat_control(AGENT_OWNER, true) {
+        return Ok(verdict(
+            "refused",
+            Some("a plugin holds combat control (stop the bot first)"),
+        ));
+    }
+    let run = super::agent_goal_run::GoalRun::new(
+        goal,
+        std::time::Duration::from_secs_f64(binding.session_seconds().max(0.0)),
+        agent.died_at.clone(),
+    );
+    let (kind, data) = run.event("started", None);
+    agent.hear(AgentFeed::Derived { kind, data });
+    agent.goal = Some(run);
+    Ok(verdict("started", None))
 }
 
 fn places(
@@ -828,7 +912,7 @@ fn cast(binding: &mut PluginBinding<'_>, spell: &SpellRef, target: Option<u32>) 
 
 /// The buy list is cleared, filled with `items`, then bought; the first
 /// refusal ends it.
-fn buy(binding: &mut PluginBinding<'_>, items: &[(u32, i32)]) -> AgentReply {
+pub(super) fn buy(binding: &mut PluginBinding<'_>, items: &[(u32, i32)]) -> AgentReply {
     let r = binding.vendor_clear_buy();
     if !TAKEN.contains(&crate::agent::snake_name(r.status).as_str()) {
         return Ok(outcome(r.status, r.notice.as_deref()));
@@ -845,7 +929,7 @@ fn buy(binding: &mut PluginBinding<'_>, items: &[(u32, i32)]) -> AgentReply {
 
 /// The sell list is cleared, filled with `items`, then sold; the first
 /// refusal ends it.
-fn sell(binding: &mut PluginBinding<'_>, items: &[u32]) -> AgentReply {
+pub(super) fn sell(binding: &mut PluginBinding<'_>, items: &[u32]) -> AgentReply {
     let r = binding.vendor_clear_sell();
     if !TAKEN.contains(&crate::agent::snake_name(r.status).as_str()) {
         return Ok(outcome(r.status, r.notice.as_deref()));
@@ -875,6 +959,12 @@ pub struct AgentListener {
     world: Option<std::sync::Arc<crate::agent_route::WorldGraph>>,
     /// The route being taken.
     route: Option<RouteRun>,
+    /// The goal being run.
+    goal: Option<super::agent_goal_run::GoalRun>,
+    /// Where the character last died (for a `recover` goal).
+    died_at: Option<ac_plugin::abi::world::Position>,
+    /// A death was heard; its place is read in the next pass.
+    died_pending: bool,
 }
 
 impl AgentListener {
@@ -892,13 +982,60 @@ impl AgentListener {
     /// every pass then, listened to or not).
     #[must_use]
     pub fn is_driving(&self) -> bool {
-        self.route.is_some()
+        self.route.is_some() || self.goal.is_some() || self.died_pending
+    }
+
+    /// Where the character last died, if this session saw it.
+    #[must_use]
+    pub fn died_at(&self) -> Option<ac_plugin::abi::world::Position> {
+        self.died_at.clone()
+    }
+
+    /// Stops the goal, letting its holds go; whether one was running.
+    pub fn stop_goal(&mut self, binding: &mut PluginBinding<'_>) -> bool {
+        let Some(goal) = self.goal.take() else {
+            return false;
+        };
+        let (kind, data) = goal.event("stopped", None);
+        self.hear(AgentFeed::Derived { kind, data });
+        Self::release(binding);
+        true
+    }
+
+    /// The agent's holds on combat and navigation go back.
+    fn release(binding: &mut PluginBinding<'_>) {
+        let _ = binding.combat_abort_attack();
+        binding.combat_control(AGENT_OWNER, false);
+        let _ = binding.navigation_stop_go_to(AGENT_OWNER);
+        binding.navigation_release(AGENT_OWNER);
     }
 
     /// The agent's turn in a pass: the route moves on, then the session is
     /// compared with its last reading and the listener told what changed
     /// (the comparing only while someone listens).
     pub fn pass(&mut self, binding: &mut PluginBinding<'_>, now: std::time::Duration) {
+        if self.died_pending {
+            self.died_pending = false;
+            let snapshot = binding.navigation_snapshot();
+            if snapshot.is_available && !snapshot.is_portal_space {
+                self.died_at = Some(snapshot.position);
+            }
+        }
+        if let Some(mut goal) = self.goal.take() {
+            let mut out = Vec::new();
+            let outcome = {
+                let cx = super::agent_goal_run::Context { agent: self, now };
+                goal.tick(binding, &cx, &mut out)
+            };
+            for (kind, data) in out {
+                self.hear(AgentFeed::Derived { kind, data });
+            }
+            if outcome == super::agent_goal_run::GoalOutcome::Going {
+                self.goal = Some(goal);
+            } else {
+                Self::release(binding);
+            }
+        }
         if let Some(mut route) = self.route.take() {
             let mut out = Vec::new();
             let outcome = route.tick(binding, now, &mut out);
@@ -937,6 +1074,9 @@ impl AgentListener {
     /// status line reach it from the host events instead, so a line a
     /// plugin heard early is not missed or doubled).
     pub fn hear_event(&mut self, event: &Event) {
+        if matches!(event, Event::LocalPlayerDied(_)) {
+            self.died_pending = true;
+        }
         if self.is_listening()
             && !matches!(event, Event::ChatReceived(_) | Event::StatusTextReceived(_))
         {

@@ -837,6 +837,7 @@ pub(crate) fn param_type(kind: ParamKind) -> &'static str {
         ParamKind::Choice(_) => "choice",
         ParamKind::Ids => "ids",
         ParamKind::Purchases => "purchases",
+        ParamKind::Object => "object",
     }
 }
 

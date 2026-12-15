@@ -357,6 +357,26 @@ for a doorway or stair, `portal`/`door`/`use` with the object's name, `gem`
 with the item's, `spell` with the spell's; `*` starts a gem or spell link
 anywhere). The weights are planning estimates in seconds, not game values.
 
+`goal.start {kind, spec}` hands the client a goal to run on its own, one at
+a time, through the same game actions (and refusals) as everything above:
+
+| Kind | `spec` | What it does |
+|---|---|---|
+| `fight` | `max_distance` (30), `names`, `mode` (`melee`, `missile`, `magic`), `height`, `power`, `approach` (2.5 m in melee, else 0), `kills`, `seconds`, `loot` (`true` or loot rules) | Picks the nearest creature (whose name holds one of `names`), enters the mode, walks up, attacks until it dies, then the next; loots between fights. |
+| `loot` | `max_distance` (20), `names`, `classes`, `everything`, `own_corpse` | Opens the corpses near that have not been opened and takes what the rules name. |
+| `shop` | `vendor` (a place or a name in view), `sell` (item names), `buy` (`[{name, count}]`) | Goes to the vendor, sells, buys. |
+| `travel` | `place` or `cell` + `east_west`, `north_south`, `elevation`; `arrival` | A route, as `go_to` with a place. |
+| `recover` | `corpse` (true), `rest_to` (0.8), `rest_seconds` (300) | After a death: back to the corpse, takes everything from it, then waits for the vitals. |
+| `quest` | `steps`: `{"goal": kind, "spec": {...}}`, `{"use": name}`, `{"give": item, "to": name}`, `{"say": text}`, `{"answer": true}`, `{"wait": seconds}` | The steps in order. |
+
+A goal that fights takes the combat hold, so it is refused while a plugin
+(a bot) holds combat. A goal reports `goal` events (started, kill, done,
+failed, stopped). When it cannot go on (nothing to fight, no way there, the
+vendor sells no such thing) it asks: an `ask` event with a question and its
+options (`retry`, `skip`, `stop`; a fight also `wait` and `widen`), answered
+with `goal.answer {choice}`. `goal.status` and `goal.stop` read and end it;
+`stop` ends a goal too.
+
 ```text
 {"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
 {"jsonrpc":"2.0","id":2,"method":"objects","params":{"class":"monster","max_distance":30}}

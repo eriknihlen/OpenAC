@@ -28,6 +28,7 @@ use crate::communication::{ChatLine, HeldText};
 use crate::session::{Clocks, HostEvent, Outbox, SessionCommand, SessionState};
 
 pub mod agent;
+mod agent_goal_run;
 mod agent_route_run;
 mod agent_watch;
 mod character;
@@ -723,6 +724,8 @@ pub fn filter_held_chat(plugins: &mut ac_plugin::PluginSession, binding: &mut Pl
     }
 }
 
+#[cfg(test)]
+mod agent_goal_tests;
 #[cfg(test)]
 mod agent_tests;
 #[cfg(test)]

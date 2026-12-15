@@ -60,7 +60,7 @@ pub enum RouteOutcome {
 }
 
 /// A route being taken.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RouteRun {
     route: Route,
     /// What the route was asked to reach, for the events.

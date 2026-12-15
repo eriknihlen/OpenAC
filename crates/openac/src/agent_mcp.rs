@@ -52,6 +52,7 @@ fn schema(kind: ParamKind, doc: &str) -> Node {
         ParamKind::Number => typed("number"),
         ParamKind::Text => typed("string"),
         ParamKind::Bool => typed("boolean"),
+        ParamKind::Object => typed("object"),
         ParamKind::Choice(names) => object([
             ("type", text("string")),
             ("enum", array(names.iter().map(|n| text(n)))),

@@ -6,6 +6,7 @@
 //! or plugins), so a window can be built for the browser.
 
 pub mod agent;
+pub mod agent_goal;
 pub mod agent_route;
 pub mod character;
 pub mod communication;

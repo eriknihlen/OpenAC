@@ -324,6 +324,14 @@ pub enum AgentRequest {
     RoutePlan(TravelTarget),
     /// The route being walked, if any.
     RouteStatus,
+    /// Hand the session a goal to run on its own.
+    GoalStart(crate::agent_goal::Goal),
+    /// The goal running, if any.
+    GoalStatus,
+    /// Stop the goal.
+    GoalStop,
+    /// Answer the goal's question.
+    GoalAnswer(String),
     /// Go anywhere: plan through the world file (walks, portals, doors,
     /// gems, spells, recalls) and take the route leg by leg.
     Travel {
@@ -406,6 +414,8 @@ pub enum ParamKind {
     Ids,
     /// A list of `{template, count}`.
     Purchases,
+    /// A JSON object (a goal's spec).
+    Object,
 }
 
 /// One parameter of a method.
@@ -801,6 +811,50 @@ pub const METHODS: &[Method] = &[
         params: &[],
     },
     Method {
+        name: "goal.start",
+        access: Access::Act,
+        doc: "Hand the client a goal to run on its own: fight, loot, shop, travel, recover (after a death) \
+              or quest (steps). It takes the navigation and (for fights) the combat hold, reports goal \
+              events, and asks (an ask event) only when stuck; answer with goal.answer. One goal at a time.",
+        params: &[
+            param(
+                "kind",
+                ParamKind::Choice(crate::agent_goal::GOAL_KINDS),
+                true,
+                "The kind of goal.",
+            ),
+            param(
+                "spec",
+                ParamKind::Object,
+                false,
+                "The goal's settings (see the launch options page).",
+            ),
+        ],
+    },
+    Method {
+        name: "goal.status",
+        access: Access::Read,
+        doc: "The goal running: kind, progress, seconds, and its open question, or null.",
+        params: &[],
+    },
+    Method {
+        name: "goal.stop",
+        access: Access::Act,
+        doc: "Stop the goal; its holds are let go.",
+        params: &[],
+    },
+    Method {
+        name: "goal.answer",
+        access: Access::Act,
+        doc: "Answer the goal's open question with one of its options.",
+        params: &[param(
+            "choice",
+            ParamKind::Text,
+            true,
+            "One of the question's options.",
+        )],
+    },
+    Method {
         name: "follow",
         access: Access::Act,
         doc: "Follow a player.",
@@ -1185,6 +1239,13 @@ impl AgentRequest {
                 AgentError::bad_params("give place, or cell with east_west and north_south")
             })?),
             "route.status" => Self::RouteStatus,
+            "goal.start" => Self::GoalStart(crate::agent_goal::Goal::parse(
+                &p.required_text("kind")?,
+                p.get("spec"),
+            )?),
+            "goal.status" => Self::GoalStatus,
+            "goal.stop" => Self::GoalStop,
+            "goal.answer" => Self::GoalAnswer(p.required_text("choice")?),
             "go_to" if p.get("place").is_some() || p.boolean("route")? == Some(true) => {
                 if p.get("id").is_some() {
                     return Err(AgentError::bad_params(
@@ -1297,7 +1358,8 @@ impl AgentRequest {
             | Self::Contracts
             | Self::Places { .. }
             | Self::RoutePlan(_)
-            | Self::RouteStatus => Access::Read,
+            | Self::RouteStatus
+            | Self::GoalStatus => Access::Read,
             Self::Command(_) => Access::Command,
             _ => Access::Act,
         }
@@ -1660,6 +1722,14 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
         "route",
         "A route moved on: started, a leg began (with the leg), arrived, failed (why) or stopped.",
     ),
+    (
+        "goal",
+        "A goal moved on: started, kill, asking, done, failed (why) or stopped.",
+    ),
+    (
+        "ask",
+        "A goal is stuck and asks: question and options; answer with goal.answer.",
+    ),
 ];
 
 /// A feed item as an event: its kind and its JSON body (without the
@@ -1818,6 +1888,7 @@ mod tests {
                         ParamKind::Choice(names) => format!("\"{}\"", names[0]),
                         ParamKind::Ids => "[1]".to_owned(),
                         ParamKind::Purchases => "[{\"template\":1,\"count\":2}]".to_owned(),
+                        ParamKind::Object => "{}".to_owned(),
                     };
                     format!("\"{}\":{value}", p.name)
                 })
