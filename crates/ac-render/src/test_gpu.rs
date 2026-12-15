@@ -5,9 +5,15 @@
 //! layer) into every instance, and that layer crashes the whole test run
 //! with an access violation when used that way: it reads a device another
 //! thread is destroying, and its allocator faults on a new thread's heap.
-//! The tests check wgpu's own
-//! validation through error scopes, which needs no driver layer, so the
-//! test instance keeps wgpu's debug labels but not the driver layers.
+//! The tests check wgpu's own validation through error scopes, which needs
+//! no driver layer.
+//!
+//! A debug build would also hand every label to the driver as the object's
+//! name. For each name the Vulkan loader (1.4.309, for one) searches its
+//! list of every device in the process, under another lock than the one it
+//! frees a device under, so a test that ends its own device crashed the
+//! tests naming buffers on the shared one. The test instance therefore asks
+//! for neither; wgpu's own errors still name the labels.
 //!
 //! One device, made on first use and never dropped, serves every test:
 //! wgpu devices and queues are thread-safe and wgpu's error scopes are per
@@ -53,8 +59,8 @@ fn new_device_on(
 ) -> Option<(wgpu::Device, wgpu::Queue)> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
-    descriptor.flags =
-        wgpu::InstanceFlags::from_build_config().difference(wgpu::InstanceFlags::VALIDATION);
+    descriptor.flags = wgpu::InstanceFlags::from_build_config()
+        .difference(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG);
     // As the window: FXC, which ships with Windows, not a dxcompiler.dll found on PATH.
     descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
     let instance = wgpu::Instance::new(descriptor);
