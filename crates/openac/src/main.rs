@@ -3,6 +3,7 @@
 mod agent_bridge;
 mod agent_knowledge;
 mod agent_mcp;
+mod agent_scenario;
 mod console;
 mod crash;
 mod graphics;
@@ -79,6 +80,13 @@ fn main() -> ExitCode {
         && verb == agent_mcp::VERB
     {
         return agent_mcp::run();
+    }
+    // A scripted agent scenario against a running client's bridge, for
+    // repeatable tests on a local test server.
+    if let [verb, rest @ ..] = arguments.as_slice()
+        && verb == agent_scenario::VERB
+    {
+        return agent_scenario::run(rest);
     }
     // The plugin API versions this client loads, as the `plugin-api.json`
     // its release carries beside it (the launcher judges plugins by it).

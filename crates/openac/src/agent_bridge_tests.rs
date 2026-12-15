@@ -518,3 +518,24 @@ fn the_knowledge_pack_answers_lookups_and_plans() {
     let _ = std::fs::remove_file(&pack);
     let _ = std::fs::remove_file(&audit);
 }
+
+#[test]
+fn a_scenario_never_runs_where_its_worlds_are_not() {
+    use crate::agent_scenario::{Evidence, Scenario, run_scenario};
+    let audit = audit_path("scenario");
+    let (bridge, _listener) = bridge(Access::Act, 10, &audit);
+    let (mut link, _, _) =
+        crate::agent_mcp::Link::connect(&bridge.address.to_string(), TOKEN).unwrap();
+    let scenario = Scenario::parse(
+        r#"{"worlds":["A Test World"],"steps":[{"call":"command","params":{"line":"@x"}}]}"#,
+    )
+    .unwrap();
+    // The stand-in session answers state with no character: not in the
+    // world, so nothing runs (not even the first step's command).
+    let failures = run_scenario(&mut link, &scenario, &mut Evidence(None));
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("not run"), "{failures:?}");
+    let written = std::fs::read_to_string(&audit).unwrap_or_default();
+    assert!(!written.contains(r#""method":"command""#), "{written}");
+    let _ = std::fs::remove_file(&audit);
+}

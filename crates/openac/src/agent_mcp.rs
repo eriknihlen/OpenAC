@@ -158,7 +158,7 @@ fn tools(access: Access) -> Node {
 }
 
 /// The bridge, connected and authenticated.
-struct Link {
+pub(crate) struct Link {
     writer: TcpStream,
     answers: Receiver<Node>,
     events: Arc<Mutex<VecDeque<(u64, Node)>>>,
@@ -166,7 +166,10 @@ struct Link {
 }
 
 impl Link {
-    fn connect(address: &str, token: &str) -> Result<(Self, Access, Vec<String>), String> {
+    pub(crate) fn connect(
+        address: &str,
+        token: &str,
+    ) -> Result<(Self, Access, Vec<String>), String> {
         let address = crate::agent_bridge::parse_address(address)?;
         let stream = TcpStream::connect(address)
             .map_err(|e| format!("cannot reach the agent bridge at {address}: {e}"))?;
@@ -224,7 +227,7 @@ impl Link {
 
     /// One request to the bridge and its answer: the result, or the
     /// error's words.
-    fn call(&mut self, method: &str, params: Node) -> Result<Node, String> {
+    pub(crate) fn call(&mut self, method: &str, params: Node) -> Result<Node, String> {
         self.next_id += 1;
         let id = self.next_id;
         let mut line = to_line(&object([
@@ -260,7 +263,7 @@ impl Link {
         }
     }
 
-    fn events(&self, after: u64, max: usize) -> Node {
+    pub(crate) fn events(&self, after: u64, max: usize) -> Node {
         let kept = self.events.lock().unwrap_or_else(PoisonError::into_inner);
         let picked: Vec<&(u64, Node)> = kept.iter().filter(|(n, _)| *n > after).take(max).collect();
         let last = picked.last().map_or(after, |(n, _)| *n);

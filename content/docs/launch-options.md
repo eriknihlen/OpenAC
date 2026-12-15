@@ -51,6 +51,7 @@ or the launcher's way of starting a client, see the next section.
 | `-h`, `--help` | `actool`, `openac` | — | Print usage. |
 | `openac peer-hub <folder>` | `openac` | — | The peer hub the sessions on this computer share for plugin peers. A session starts it when a plugin first subscribes and no hub answers, at `<folder>` (the sessions' peer folder; a named pipe for the current user on Windows, a Unix socket in the folder elsewhere). One hub per user and folder (a second exits at once); it exits 15 s after its last client leaves. Not meant to be typed. |
 | `openac agent-mcp` | `openac` | — | The [agent bridge](#the-agent-bridge) as a Model Context Protocol server on standard input and output, for an AI client to start: it connects to the running client named by `OPENAC_AGENT_BRIDGE` with `OPENAC_AGENT_TOKEN` and offers the methods that bridge allows as tools. Reads no game data and touches no folder. |
+| `openac agent-scenario <file> [--evidence <file>]` | `openac` | — | Runs a scripted [agent scenario](#the-agent-bridge) against the running client named by `OPENAC_AGENT_BRIDGE` with `OPENAC_AGENT_TOKEN`: calls, checks the answers, waits for events, and writes a transcript with `--evidence`. Refuses to run unless the character's world is one the scenario names. Exit 0 when every step passed. |
 | `openac plugin-api` | `openac` | — | Print the plugin API versions this client loads, one line of JSON: `{"schemaVersion":1,"minimum":"1.0","current":"1.17"}`. Every release carries this output as `plugin-api.json` beside `openac` (in `OpenAC.app`, under `Contents/Resources`), and the launcher installs, updates and lists plugins by the installed client's file (a client released before the file, 0.2.3 and older, by its version; one without the file whose version is not such a release has an unknown range, and the launcher installs nothing for it). A client run beside a developer-built launcher has no file unless it is written there (`openac plugin-api > plugin-api.json` in that folder). |
 
 ## The client, session-config documents
@@ -399,6 +400,24 @@ is the agent's.
 {"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
 {"jsonrpc":"2.0","id":2,"method":"objects","params":{"class":"monster","max_distance":30}}
 {"jsonrpc":"2.0","id":3,"method":"attack","params":{"target":2148321234}}
+```
+
+`openac agent-scenario <file>` runs a scripted scenario against a running
+client's bridge, for repeatable tests on a local test server: each step
+calls a method and checks the answer holds `expect` (or `fails: true`),
+waits for an event whose data holds `match` (`timeout` seconds), or
+sleeps. A scenario names the `worlds` it may run on and is refused on any
+other, so one written for a test server never runs on a live one.
+`--evidence <file>` writes every call, answer and awaited event as JSON
+Lines.
+
+```json
+{"name": "buy at the grocer", "worlds": ["My Test World"],
+ "steps": [
+   {"call": "state", "expect": {"in_world": true}},
+   {"call": "goal.start", "params": {"kind": "shop", "spec": {"vendor": "Grocer", "buy": [{"name": "Mana Stone"}]}}, "expect": {"ok": true}},
+   {"wait_event": "goal", "match": {"state": "done"}, "timeout": 300}
+ ]}
 ```
 
 `openac agent-mcp` serves the same methods as a Model Context Protocol
