@@ -41,7 +41,10 @@ fn tool_name(method: &str) -> String {
 
 /// The method a tool name stands for.
 fn method_of(tool: &str) -> Option<&'static Method> {
-    METHODS.iter().find(|m| tool_name(m.name) == tool)
+    METHODS
+        .iter()
+        .chain(crate::agent_bridge::HOST_METHODS)
+        .find(|m| tool_name(m.name) == tool)
 }
 
 /// A parameter's JSON schema.
@@ -95,6 +98,7 @@ fn tools(access: Access) -> Node {
     ]);
     let mut tools: Vec<Node> = METHODS
         .iter()
+        .chain(crate::agent_bridge::HOST_METHODS)
         .filter(|m| m.access <= access)
         .map(|m| {
             let mut properties: Vec<(&str, Node)> = m

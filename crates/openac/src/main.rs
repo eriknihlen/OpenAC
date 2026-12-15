@@ -1,6 +1,7 @@
 //! The openAC client. Runs game sessions; a window can attach later.
 
 mod agent_bridge;
+mod agent_knowledge;
 mod agent_mcp;
 mod console;
 mod crash;

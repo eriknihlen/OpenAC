@@ -238,6 +238,7 @@ fn bridge(
         audit: Some(audit.to_owned()),
         actions_per_minute: budget,
         world: None,
+        knowledge: None,
     };
     let bridge = start(options, vec![("alpha".to_owned(), session)]).unwrap();
     (bridge, listener)
@@ -440,6 +441,7 @@ fn the_world_file_is_read_handed_to_the_sessions_and_read_again_on_request() {
         audit: Some(audit.clone()),
         actions_per_minute: 10,
         world: Some(world.clone()),
+        knowledge: None,
     };
     let bridge = start(options, vec![("alpha".to_owned(), commands)]).unwrap();
     // The session is handed the world before it is listened to.
@@ -471,5 +473,48 @@ fn the_world_file_is_read_handed_to_the_sessions_and_read_again_on_request() {
         .count();
     assert_eq!(handed, 1, "the reload reached the session");
     let _ = std::fs::remove_file(&world);
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn the_knowledge_pack_answers_lookups_and_plans() {
+    let audit = audit_path("knowledge");
+    let pack = audit.with_extension("pack.jsonl");
+    std::fs::write(
+        &pack,
+        "{\"kind\":\"vendor\",\"name\":\"Old Grocer\",\"place\":\"grocer\",\"sells\":[\"Mana Stone\"]}\n\
+         {\"kind\":\"creature\",\"name\":\"Cave Rat\",\"level\":5}\n",
+    )
+    .unwrap();
+    let (session, _listener) = stand_in_session();
+    let options = BridgeOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        token: TOKEN.to_owned(),
+        access: Access::Read,
+        audit: Some(audit.clone()),
+        actions_per_minute: 10,
+        world: None,
+        knowledge: Some(pack.clone()),
+    };
+    let bridge = start(options, vec![("alpha".to_owned(), session)]).unwrap();
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let info = to_line(&client.call("bridge.info", "{}"));
+    assert!(info.contains(r#""vendor":1"#), "{info}");
+    assert!(info.contains(r#""name":"world.lookup""#), "{info}");
+    let found = to_line(&client.call("world.lookup", r#"{"name":"grocer"}"#));
+    assert!(found.contains(r#""name":"Old Grocer""#), "{found}");
+    let plan = to_line(&client.call("plan", r#"{"buy":"mana stone"}"#));
+    assert!(plan.contains(r#""kind":"shop""#), "{plan}");
+    let both = to_line(&client.call("plan", r#"{"buy":"x","quest":"y"}"#));
+    assert_eq!(
+        error_code(&ac_host::json::parse(both.as_bytes()).unwrap()),
+        Some(-32602),
+        "{both}"
+    );
+    std::fs::write(&pack, "{").unwrap();
+    let refused = to_line(&client.call("knowledge.reload", "{}"));
+    assert!(refused.contains("line 1"), "{refused}");
+    let _ = std::fs::remove_file(&pack);
     let _ = std::fs::remove_file(&audit);
 }

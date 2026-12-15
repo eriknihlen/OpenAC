@@ -31,8 +31,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ac_host::json::{Member, Node, Value};
 use ac_runtime::agent::{
     AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentError, AgentFeed, AgentRequest, EVENT_KINDS,
-    EventFilter, METHODS, ParamKind, array, boolean, codes, feed_event, integer, null, object,
-    text, to_line,
+    EventFilter, METHODS, Method, Param, ParamKind, array, boolean, codes, feed_event, integer,
+    null, object, text, to_line,
 };
 use ac_runtime::session::SessionCommand;
 
@@ -51,6 +51,94 @@ pub(crate) const AUDIT_VARIABLE: &str = "OPENAC_AGENT_AUDIT";
 pub(crate) const BUDGET_VARIABLE: &str = "OPENAC_AGENT_ACTIONS_PER_MINUTE";
 /// The world file routes are planned through (places, portals, links).
 pub(crate) const WORLD_VARIABLE: &str = "OPENAC_AGENT_WORLD";
+/// The knowledge pack `world.lookup` and `plan` read (JSON Lines).
+pub(crate) const KNOWLEDGE_VARIABLE: &str = "OPENAC_AGENT_KNOWLEDGE";
+
+/// The bridge's own methods an agent may want as tools (the MCP adapter
+/// offers them beside [`METHODS`]; `bridge.info` lists them); `auth`,
+/// `sessions` and the event subscription are the transport's.
+pub(crate) const HOST_METHODS: &[Method] = &[
+    Method {
+        name: "world.lookup",
+        access: Access::Read,
+        doc: "Look a name up in the knowledge pack (NPCs, creatures, items, quests, vendors, places, \
+              spells: what the pack says, such as level, where, what it sells), with objects of \
+              that name in view.",
+        params: &[
+            Param {
+                name: "name",
+                kind: ParamKind::Text,
+                required: true,
+                doc: "The name, or part of it.",
+            },
+            Param {
+                name: "kind",
+                kind: ParamKind::Choice(crate::agent_knowledge::KINDS),
+                required: false,
+                doc: "Only facts of this kind.",
+            },
+            Param {
+                name: "limit",
+                kind: ParamKind::Integer,
+                required: false,
+                doc: "At most this many (default 20).",
+            },
+        ],
+    },
+    Method {
+        name: "plan",
+        access: Access::Read,
+        doc: "What the knowledge pack offers for an objective, as goals for goal.start: quest (its \
+              steps), buy (the vendors that sell it) or hunt (creatures near the character's level \
+              and where they are). The choosing is the agent's.",
+        params: &[
+            Param {
+                name: "quest",
+                kind: ParamKind::Text,
+                required: false,
+                doc: "A quest's name.",
+            },
+            Param {
+                name: "buy",
+                kind: ParamKind::Text,
+                required: false,
+                doc: "Or an item to buy.",
+            },
+            Param {
+                name: "hunt",
+                kind: ParamKind::Bool,
+                required: false,
+                doc: "Or true: where to hunt.",
+            },
+            Param {
+                name: "spread",
+                kind: ParamKind::Integer,
+                required: false,
+                doc: "With hunt: levels either side of the character's (default 10).",
+            },
+        ],
+    },
+    Method {
+        name: "events.replay",
+        access: Access::Read,
+        doc: "The events a session kept (its last 2000) after a number: what a reconnecting agent \
+              missed.",
+        params: &[
+            Param {
+                name: "after",
+                kind: ParamKind::Integer,
+                required: false,
+                doc: "Only events after this number.",
+            },
+            Param {
+                name: "limit",
+                kind: ParamKind::Integer,
+                required: false,
+                doc: "At most this many.",
+            },
+        ],
+    },
+];
 
 /// The shortest token accepted: long enough that it cannot be guessed by
 /// trying.
@@ -89,6 +177,8 @@ pub(crate) struct BridgeOptions {
     pub actions_per_minute: u32,
     /// The world file, if one is named.
     pub world: Option<PathBuf>,
+    /// The knowledge pack, if one is named.
+    pub knowledge: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for BridgeOptions {
@@ -100,6 +190,7 @@ impl std::fmt::Debug for BridgeOptions {
             .field("audit", &self.audit)
             .field("actions_per_minute", &self.actions_per_minute)
             .field("world", &self.world)
+            .field("knowledge", &self.knowledge)
             .finish()
     }
 }
@@ -147,6 +238,9 @@ impl BridgeOptions {
         let world = read(WORLD_VARIABLE)
             .filter(|w| !w.trim().is_empty())
             .map(|w| PathBuf::from(w.trim()));
+        let knowledge = read(KNOWLEDGE_VARIABLE)
+            .filter(|k| !k.trim().is_empty())
+            .map(|k| PathBuf::from(k.trim()));
         Ok(Some(Self {
             address,
             token: token.trim().to_owned(),
@@ -154,6 +248,7 @@ impl BridgeOptions {
             audit,
             actions_per_minute,
             world,
+            knowledge,
         }))
     }
 }
@@ -302,8 +397,20 @@ fn read_world(path: &std::path::Path) -> Result<Arc<ac_runtime::agent_route::Wor
         .map_err(|e| format!("the world file {}: {e}", path.display()))
 }
 
+/// Reads the knowledge pack at `path`.
+fn read_knowledge(
+    path: &std::path::Path,
+) -> Result<Arc<crate::agent_knowledge::Knowledge>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("the knowledge pack {} cannot be read: {e}", path.display()))?;
+    crate::agent_knowledge::Knowledge::parse(&text)
+        .map(Arc::new)
+        .map_err(|e| format!("the knowledge pack {}: {e}", path.display()))
+}
+
 /// What every connection shares.
 struct Hub {
+    knowledge: Mutex<Option<Arc<crate::agent_knowledge::Knowledge>>>,
     world: Mutex<World>,
     options: BridgeOptions,
     sessions: Vec<SessionEntry>,
@@ -385,7 +492,16 @@ pub(crate) fn start(
             recent,
         });
     }
+    let knowledge = match options.knowledge.as_deref().map(read_knowledge) {
+        None => None,
+        Some(Ok(knowledge)) => Some(knowledge),
+        Some(Err(error)) => {
+            errln!("agent bridge: {error}; world.lookup and plan answer without it");
+            None
+        }
+    };
     let hub = Arc::new(Hub {
+        knowledge: Mutex::new(knowledge),
         world: Mutex::new(world),
         audit: Mutex::new(Audit {
             path: options.audit.clone(),
@@ -649,6 +765,13 @@ fn text_member<'a>(node: Option<&'a Node>, name: &str) -> Option<&'a str> {
     }
 }
 
+fn number_member(node: Option<&Node>, name: &str) -> Option<usize> {
+    match &member(node?, name)?.value {
+        Value::Number(n) => n.parse().ok(),
+        _ => None,
+    }
+}
+
 fn bool_member(node: Option<&Node>, name: &str) -> Option<bool> {
     match member(node?, name)?.value {
         Value::Bool(value) => Some(value),
@@ -744,6 +867,130 @@ impl Hub {
         }
     }
 
+    /// The knowledge pack's path and what it holds, or null.
+    fn knowledge_info(&self) -> Node {
+        let knowledge = self
+            .knowledge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match (&self.options.knowledge, knowledge.as_ref()) {
+            (None, _) => null(),
+            (Some(path), loaded) => object([
+                ("path", text(&path.display().to_string())),
+                ("loaded", boolean(loaded.is_some())),
+                ("facts", loaded.map_or_else(null, |k| k.summary())),
+            ]),
+        }
+    }
+
+    /// Reads the knowledge pack again.
+    fn reload_knowledge(&self) -> Result<Node, AgentError> {
+        let Some(path) = &self.options.knowledge else {
+            return Err(AgentError::new(
+                codes::NOT_YET,
+                format!("no knowledge pack is named ({KNOWLEDGE_VARIABLE})"),
+            ));
+        };
+        let knowledge = read_knowledge(path).map_err(|e| AgentError::new(codes::BAD_PARAMS, e))?;
+        *self
+            .knowledge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(knowledge);
+        Ok(self.knowledge_info())
+    }
+
+    /// `world.lookup`: the pack's facts, and objects of that name in view
+    /// when a session can be asked.
+    fn lookup(&self, params: Option<&Node>) -> Result<Node, AgentError> {
+        let name = text_member(params, "name")
+            .filter(|n| !n.trim().is_empty())
+            .ok_or_else(|| AgentError::bad_params("name is required"))?;
+        let kind = text_member(params, "kind");
+        if let Some(kind) = kind
+            && !crate::agent_knowledge::KINDS.contains(&kind)
+        {
+            return Err(AgentError::bad_params("kind: unknown value"));
+        }
+        let limit = number_member(params, "limit").map_or(20, |l| l.min(200));
+        let knowledge = self
+            .knowledge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let facts: Vec<Node> = knowledge.as_ref().map_or_else(Vec::new, |k| {
+            k.lookup(kind, name, limit)
+                .into_iter()
+                .map(|f| f.data.clone())
+                .collect()
+        });
+        // What is in view, asked of the session (nothing when it cannot
+        // answer: not in the world, or several sessions and none named).
+        let seen = self
+            .session(params)
+            .ok()
+            .and_then(|session| {
+                let query = object([
+                    ("name", text(name)),
+                    ("max_distance", integer(500)),
+                    ("limit", integer(u64::try_from(limit).unwrap_or(20))),
+                ]);
+                let request = AgentRequest::parse("objects", Some(&query)).ok()?;
+                ask(session, request).ok()
+            })
+            .unwrap_or_else(|| array([]));
+        Ok(object([
+            ("pack", boolean(knowledge.is_some())),
+            ("facts", array(facts)),
+            ("seen", seen),
+        ]))
+    }
+
+    /// `plan`: what the pack offers for an objective.
+    fn plan(&self, params: Option<&Node>) -> Result<Node, AgentError> {
+        use crate::agent_knowledge::Objective;
+        let objective = match (
+            text_member(params, "quest"),
+            text_member(params, "buy"),
+            bool_member(params, "hunt"),
+        ) {
+            (Some(quest), None, None | Some(false)) => Objective::Quest(quest.to_owned()),
+            (None, Some(item), None | Some(false)) => Objective::Buy(item.to_owned()),
+            (None, None, Some(true)) => Objective::Hunt {
+                spread: number_member(params, "spread")
+                    .map_or(10, |s| i64::try_from(s).unwrap_or(10)),
+            },
+            _ => {
+                return Err(AgentError::bad_params(
+                    "give one of quest, buy or hunt: true",
+                ));
+            }
+        };
+        let knowledge = self
+            .knowledge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| {
+                AgentError::new(
+                    codes::NOT_YET,
+                    format!("no knowledge pack is loaded ({KNOWLEDGE_VARIABLE})"),
+                )
+            })?;
+        // The character's level, when a session can tell it.
+        let level = self
+            .session(params)
+            .ok()
+            .and_then(|session| ask(session, AgentRequest::State).ok())
+            .and_then(|state| {
+                let character = member(&state, "character")?;
+                match &member(character, "level")?.value {
+                    Value::Number(n) => n.parse::<i64>().ok(),
+                    _ => None,
+                }
+            });
+        Ok(crate::agent_knowledge::plan(&knowledge, &objective, level))
+    }
+
     /// Reads the world file again and hands it to every session.
     fn reload_world(&self) -> Result<Node, AgentError> {
         let Some(path) = &self.options.world else {
@@ -792,6 +1039,7 @@ impl Hub {
             ),
             ("sessions", array(self.sessions.iter().map(|s| text(&s.id)))),
             ("world", self.world_info()),
+            ("knowledge", self.knowledge_info()),
             (
                 "events",
                 array(
@@ -802,7 +1050,7 @@ impl Hub {
             ),
             (
                 "methods",
-                array(METHODS.iter().map(|m| {
+                array(METHODS.iter().chain(HOST_METHODS).map(|m| {
                     object([
                         ("name", text(m.name)),
                         ("access", text(m.access.name())),
@@ -877,6 +1125,9 @@ fn handle(
     match method {
         "bridge.info" => return Ok(hub.info()),
         "world.reload" => return hub.reload_world(),
+        "knowledge.reload" => return hub.reload_knowledge(),
+        "world.lookup" => return hub.lookup(params),
+        "plan" => return hub.plan(params),
         "sessions" => {
             return Ok(array(hub.sessions.iter().map(|s| text(&s.id))));
         }

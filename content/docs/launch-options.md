@@ -294,6 +294,7 @@ data, the client's own game actions, and what happens as events. Off unless
 | `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted. |
 | `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
 | `OPENAC_AGENT_WORLD` | — | A world file for routes: the places (towns, lifestones, vendors, NPCs, portals, dungeons) and the links between them (portals, doors, gems, spells) that `go_to` with a `place` plans through. Read at start and on `world.reload`; the client ships none. |
+| `OPENAC_AGENT_KNOWLEDGE` | — | A knowledge pack for `world.lookup` and `plan`: JSON Lines, one fact a line (`kind`: npc, creature, item, quest, vendor, place or spell; `name`; anything else the pack knows, such as `level`, `places`, `sells`, a quest's `steps`). Read at start and on `knowledge.reload`; the client ships none. |
 
 The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
 connections. A connection first sends `auth` with `{"token": ...}` (three
@@ -376,6 +377,23 @@ vendor sells no such thing) it asks: an `ask` event with a question and its
 options (`retry`, `skip`, `stop`; a fight also `wait` and `widen`), answered
 with `goal.answer {choice}`. `goal.status` and `goal.stop` read and end it;
 `stop` ends a goal too.
+
+`world.lookup {name, kind?, limit?}` answers what the knowledge pack says
+about a name (`facts`) and the objects of that name in view (`seen`).
+`plan` turns an objective into goals from the pack, for the agent to pick:
+`{"quest": name}` (the quest's `steps` as a `quest` goal, with a warning
+when the pack's `min_level` is above the character's), `{"buy": item}` (a
+`shop` goal for each vendor whose `sells` names it) or `{"hunt": true,
+"spread": 10}` (creatures whose `level` is within that many levels of the
+character's, nearest first, each a `fight` goal, after a `travel` to its
+first place when the pack names one). The pack offers data; the choosing
+is the agent's.
+
+```text
+{"kind":"vendor","name":"Old Grocer","place":"town-grocer","sells":["Mana Stone","Bread"]}
+{"kind":"creature","name":"Cave Rat","level":5,"places":["meadow"]}
+{"kind":"quest","name":"The Lost Key","min_level":10,"steps":[{"use":"Old Man"},{"give":"Key","to":"Old Man"}]}
+```
 
 ```text
 {"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
