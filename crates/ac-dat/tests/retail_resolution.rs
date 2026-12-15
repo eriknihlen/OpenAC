@@ -88,17 +88,30 @@ fn a_second_read_comes_from_the_cache() {
 }
 
 /// A fresh folder holding the portal, cell and language dats of `full`
-/// (hard links, so the temp folder must be on the dats' volume) and no
-/// `client_highres.dat`.
+/// (linked where possible, see `link_dat`) and no `client_highres.dat`.
 fn without_high_res(full: &CachedDats, tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ac-dat-no-high-res-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for name in [ac_dat::PORTAL_DAT, ac_dat::CELL_DAT, ac_dat::LOCAL_DAT] {
-        std::fs::hard_link(full.directory().join(name), dir.join(name))
-            .expect("link the dat into the test folder (same volume)");
+        link_dat(full.directory(), &dir, name);
     }
     dir
+}
+
+/// Puts `name` from `from` into `to` without copying a dat file when it can
+/// help it: a hard link, else (another volume) a symbolic link on Unix,
+/// else a copy.
+fn link_dat(from: &std::path::Path, to: &std::path::Path, name: &str) {
+    let (source, target) = (from.join(name), to.join(name));
+    if std::fs::hard_link(&source, &target).is_ok() {
+        return;
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink(&source, &target).is_ok() {
+        return;
+    }
+    std::fs::copy(&source, &target).expect("put the dat into the test folder");
 }
 
 /// Every surface texture (0x05xxxxxx) with its levels.

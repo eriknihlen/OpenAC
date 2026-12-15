@@ -822,8 +822,7 @@ fn surfaces_draw_from_the_texture_level_the_dats_hold() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for name in [ac_dat::PORTAL_DAT, ac_dat::CELL_DAT, ac_dat::LOCAL_DAT] {
-        std::fs::hard_link(full.dats.directory().join(name), dir.join(name))
-            .expect("link the dat into the test folder (same volume)");
+        link_dat(full.dats.directory(), &dir, name);
     }
     let reduced = Content::open(&dir).expect("open without client_highres.dat");
     for (content, pick) in [(&full, 0usize), (&reduced, 1)] {
@@ -840,4 +839,19 @@ fn surfaces_draw_from_the_texture_level_the_dats_hold() {
     }
     drop(reduced);
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// Puts `name` from `from` into `to` without copying a dat file when it can
+/// help it: a hard link, else (another volume) a symbolic link on Unix,
+/// else a copy.
+fn link_dat(from: &std::path::Path, to: &std::path::Path, name: &str) {
+    let (source, target) = (from.join(name), to.join(name));
+    if std::fs::hard_link(&source, &target).is_ok() {
+        return;
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink(&source, &target).is_ok() {
+        return;
+    }
+    std::fs::copy(&source, &target).expect("put the dat into the test folder");
 }
