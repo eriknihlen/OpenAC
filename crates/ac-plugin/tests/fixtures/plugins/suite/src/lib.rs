@@ -64,6 +64,12 @@
 //! - It logs every trade event it hears, `<verb> heard trade <event>` (the
 //!   event as Rust debug-prints it).
 //!
+//! Character:
+//! - `/<verb> price <kind> <id> <ranks>` prices a spend by ranks and
+//!   `/<verb> raise <kind> <id> <ranks>` sends it (API 1.18), `<kind>` one
+//!   of `attribute`, `vital`, `skill`, `train`; each logs `<verb> <price|raise>
+//!   <id>: <status> <cost> <ranks> <name>` (`-` for no name).
+//!
 //! Chat:
 //! - `/<verb> tell <id> <text>` speaks the text (the words after the id,
 //!   joined by one space; none for no text) to the object with that decimal
@@ -238,6 +244,29 @@ impl Plugin for Suite {
                     .map(|e| format!("{:#x} {} {:#x}", e.spell_id, e.duration_seconds, e.caster_id))
                     .collect();
                 host.info(&format!("{verb} durations: {}", all.join(", ")));
+            }
+            [word @ ("price" | "raise"), kind, id, ranks] => {
+                use openac_plugin::character::AdvancementKind as K;
+                let kind = match *kind {
+                    "attribute" => K::Attribute,
+                    "vital" => K::Vital,
+                    "train" => K::TrainSkill,
+                    _ => K::Skill,
+                };
+                let stat_id = id.parse::<u32>().unwrap_or(0);
+                let ranks = ranks.parse::<u32>().unwrap_or(0);
+                let answer = if *word == "price" {
+                    host.advance_price(kind, stat_id, ranks)
+                } else {
+                    host.advance_ranks(kind, stat_id, ranks)
+                };
+                host.info(&format!(
+                    "{verb} {word} {stat_id}: {:?} {} {} {}",
+                    answer.status,
+                    answer.cost,
+                    answer.ranks,
+                    answer.name.as_deref().unwrap_or("-")
+                ));
             }
             ["trade", "open", id] => {
                 let partner = id.parse::<u32>().unwrap_or(0);
