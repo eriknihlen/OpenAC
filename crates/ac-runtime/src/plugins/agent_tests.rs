@@ -165,3 +165,40 @@ fn the_listener_hears_events_but_not_the_plugins_chat_copy() {
     listener.hear_event(&Event::LoginComplete);
     assert!(!listener.is_listening());
 }
+
+#[test]
+fn the_watch_seeds_quietly_then_tells_only_changes() {
+    use std::time::Duration;
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    let mut watch = super::agent_watch::AgentWatch::default();
+    with_binding(&mut state, &mut outbox, |b| {
+        // The first reading only seeds: entering the world is no change.
+        let first = watch.observe(b, Duration::from_secs(1));
+        assert!(first.is_empty(), "{first:?}");
+        // Nothing changed a second later.
+        let again = watch.observe(b, Duration::from_secs(2));
+        assert!(again.is_empty(), "{again:?}");
+        // Ten minutes in the world without experience is told once.
+        let later = watch.observe(b, Duration::from_secs(1 + 10 * 60));
+        let kinds: Vec<&str> = later.iter().map(|(k, _)| *k).collect();
+        if super::character::experience(b.state).is_some() {
+            assert_eq!(kinds, ["no_experience"]);
+        } else {
+            assert!(kinds.is_empty(), "{kinds:?}");
+        }
+    });
+}
+
+#[test]
+fn the_watch_forgets_a_stay_that_ended() {
+    let mut state = SessionState::new(CommunicationPaths::default());
+    let (events, _host) = mpsc::channel();
+    let mut binding = PluginBinding::offline(&mut state, &events, 0);
+    let mut watch = super::agent_watch::AgentWatch::default();
+    assert!(
+        watch
+            .observe(&mut binding, std::time::Duration::from_secs(1))
+            .is_empty()
+    );
+}

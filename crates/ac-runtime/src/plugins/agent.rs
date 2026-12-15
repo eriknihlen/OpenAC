@@ -665,12 +665,25 @@ fn sell(binding: &mut PluginBinding<'_>, items: &[u32]) -> AgentReply {
 #[derive(Debug, Default)]
 pub struct AgentListener {
     to: Option<std::sync::mpsc::Sender<AgentFeed>>,
+    watch: super::agent_watch::AgentWatch,
 }
 
 impl AgentListener {
     /// A listener arrives (replacing the last) or, with `None`, leaves.
     pub fn listen(&mut self, to: Option<std::sync::mpsc::Sender<AgentFeed>>) {
         self.to = to;
+    }
+
+    /// Compares the session with its last reading and tells the listener
+    /// what changed (once a pass, only while someone listens).
+    pub fn observe(&mut self, binding: &mut PluginBinding<'_>, now: std::time::Duration) {
+        if !self.is_listening() {
+            self.watch.forget();
+            return;
+        }
+        for (kind, data) in self.watch.observe(binding, now) {
+            self.hear(AgentFeed::Derived { kind, data });
+        }
     }
 
     /// Whether anyone listens.

@@ -28,6 +28,7 @@ use crate::communication::{ChatLine, HeldText};
 use crate::session::{Clocks, HostEvent, Outbox, SessionCommand, SessionState};
 
 pub mod agent;
+mod agent_watch;
 mod character;
 pub(crate) mod chat;
 mod client;

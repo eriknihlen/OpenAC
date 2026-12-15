@@ -149,6 +149,15 @@ pub enum AgentFeed {
     Chat(Box<ac_plugin_abi::ChatLine>),
     /// A notice on the status line.
     Status(String),
+    /// A change the session noticed by comparing its readings between
+    /// passes (a level-up, a vital running low, an item gained, ...): its
+    /// event kind and body.
+    Derived {
+        /// The event kind (one of [`EVENT_KINDS`]).
+        kind: &'static str,
+        /// The event body.
+        data: Node,
+    },
 }
 
 /// A place to walk to: an object, or a point on the map.
@@ -1378,7 +1387,121 @@ pub struct EventFilter {
     /// Also objects changing description or place (many a second in a
     /// crowd); off by default.
     pub object_updates: bool,
+    /// Only these kinds (a name also takes the kinds under it: `object`
+    /// takes `object.created`); empty: every kind.
+    pub kinds: Vec<String>,
 }
+
+impl EventFilter {
+    /// Whether events of `kind` pass the kind list.
+    #[must_use]
+    pub fn takes(&self, kind: &str) -> bool {
+        self.kinds.is_empty()
+            || self.kinds.iter().any(|k| {
+                kind == k
+                    || kind
+                        .strip_prefix(k.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
+    }
+}
+
+/// Every event kind an agent may hear, with what it tells. The plugin
+/// projection's kinds come first, then the chat and status lines, then the
+/// kinds the session finds by comparing its readings between passes.
+pub const EVENT_KINDS: &[(&str, &str)] = &[
+    (
+        "entered_world",
+        "The character finished entering the world (again after a reconnect).",
+    ),
+    ("leaving_world", "The character is leaving the world."),
+    ("died", "The character died: the server's death message."),
+    ("object.created", "An object came into view."),
+    ("object.released", "An object left view."),
+    ("object.appraised", "An object's appraisal arrived."),
+    (
+        "object.updated",
+        "An object's description changed (only with object_updates).",
+    ),
+    (
+        "object.moved",
+        "An object moved (only with object_updates).",
+    ),
+    ("portal", "A portal or login transition moved on."),
+    (
+        "question",
+        "The server asked a yes/no question (answer it with answer).",
+    ),
+    (
+        "container.opened",
+        "An outside container (corpse, chest) opened.",
+    ),
+    ("container.closed", "The open outside container closed."),
+    ("selection", "The selection changed."),
+    (
+        "activation",
+        "An activation (door, lever, portal, NPC) ended.",
+    ),
+    ("use_completed", "A use ended."),
+    ("equipment", "An item went on or came off."),
+    ("trade", "The secure trade changed."),
+    ("vendor", "The vendor changed."),
+    ("navigation", "A walk changed state."),
+    ("experience", "The experience reading changed."),
+    ("chat", "A chat line."),
+    ("status", "A status line notice."),
+    ("level_up", "The character's level rose: from, to."),
+    (
+        "experience_gained",
+        "Experience was earned: amount, total, unassigned.",
+    ),
+    (
+        "no_experience",
+        "No experience earned for a while (every 10 minutes in the world).",
+    ),
+    (
+        "stat_raised",
+        "An attribute, vital or skill base rose: kind, id, name, from, to.",
+    ),
+    (
+        "skill_trained",
+        "A skill's training changed: id, name, from, to.",
+    ),
+    (
+        "vital_low",
+        "Health, stamina or mana fell below half, then below a quarter.",
+    ),
+    (
+        "vital_recovered",
+        "A vital that was low is at half or more again.",
+    ),
+    (
+        "item_gained",
+        "An item joined the inventory (with the open container it came from, if any).",
+    ),
+    ("item_lost", "An item left the inventory."),
+    (
+        "enchantment_gained",
+        "An enchantment took hold on the character.",
+    ),
+    (
+        "enchantment_expiring",
+        "An enchantment has a minute or less left (once).",
+    ),
+    ("enchantment_lost", "An enchantment ended or was dispelled."),
+    (
+        "contract_changed",
+        "A contract (quest) was added, moved on a stage, or removed.",
+    ),
+    (
+        "teleported",
+        "The character came out of portal space: from, to.",
+    ),
+    (
+        "stuck",
+        "A walk failed (no route, blocked, lost) or replanned three times.",
+    ),
+];
 
 /// A feed item as an event: its kind and its JSON body (without the
 /// envelope the bridge adds), or none for what agents are not told (the
@@ -1400,7 +1523,9 @@ pub fn feed_event(feed: &AgentFeed, filter: &EventFilter) -> Option<(&'static st
         )),
         AgentFeed::Status(notice) => Some(("status", object([("text", text(notice))]))),
         AgentFeed::Plugin(event) => plugin_event(event, filter),
+        AgentFeed::Derived { kind, data } => Some((*kind, data.clone())),
     }
+    .filter(|(kind, _)| filter.takes(kind))
 }
 
 fn plugin_event(event: &Event, filter: &EventFilter) -> Option<(&'static str, Node)> {
@@ -1715,6 +1840,35 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_list_takes_the_kinds_under_a_name() {
+        let filter = EventFilter {
+            object_updates: false,
+            kinds: vec!["object".into(), "level_up".into()],
+        };
+        assert!(filter.takes("object.created"));
+        assert!(filter.takes("level_up"));
+        assert!(!filter.takes("objects"));
+        assert!(!filter.takes("chat"));
+        assert!(EventFilter::default().takes("chat"));
+        let status = AgentFeed::Status("x".into());
+        assert!(feed_event(&status, &filter).is_none());
+        let derived = AgentFeed::Derived {
+            kind: "level_up",
+            data: object([]),
+        };
+        assert_eq!(feed_event(&derived, &filter).unwrap().0, "level_up");
+    }
+
+    #[test]
+    fn every_event_kind_is_listed_once() {
+        let mut kinds: Vec<&str> = EVENT_KINDS.iter().map(|(k, _)| *k).collect();
+        kinds.sort_unstable();
+        let before = kinds.len();
+        kinds.dedup();
+        assert_eq!(before, kinds.len());
+    }
+
+    #[test]
     fn moves_are_heard_only_when_asked_for() {
         let change = |kind| {
             AgentFeed::Plugin(Box::new(Event::ObjectChanged(
@@ -1728,6 +1882,7 @@ mod tests {
         let quiet = EventFilter::default();
         let busy = EventFilter {
             object_updates: true,
+            ..EventFilter::default()
         };
         assert!(feed_event(&change(ObjectChangeKind::Moved), &quiet).is_none());
         assert_eq!(

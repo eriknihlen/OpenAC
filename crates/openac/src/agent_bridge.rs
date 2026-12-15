@@ -30,8 +30,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ac_host::json::{Member, Node, Value};
 use ac_runtime::agent::{
-    AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentError, AgentFeed, AgentRequest, EventFilter,
-    METHODS, ParamKind, array, boolean, codes, feed_event, integer, null, object, text, to_line,
+    AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentError, AgentFeed, AgentRequest, EVENT_KINDS,
+    EventFilter, METHODS, ParamKind, array, boolean, codes, feed_event, integer, null, object,
+    text, to_line,
 };
 use ac_runtime::session::SessionCommand;
 
@@ -64,6 +65,10 @@ const ANSWER_PATIENCE: Duration = Duration::from_secs(5);
 const MAX_AUTH_FAILURES: u32 = 3;
 /// The bridge's own protocol version, beside the request vocabulary's.
 const BRIDGE_VERSION: u32 = 1;
+/// Events kept per session for `events.replay`.
+const REPLAY_KEPT: usize = 2000;
+/// The most events one `events.replay` answers.
+const REPLAY_LIMIT: usize = 2000;
 
 /// The audit file's name in the log folder when none is set.
 pub(crate) const DEFAULT_AUDIT_FILE: &str = "agent-audit.jsonl";
@@ -265,11 +270,15 @@ struct Subscriber {
     filter: EventFilter,
 }
 
+/// What happened in a session lately: (sequence number, time, item).
+type Recent = Arc<Mutex<VecDeque<(u64, i64, AgentFeed)>>>;
+
 /// One session the bridge reaches.
 struct SessionEntry {
     id: String,
     commands: Sender<SessionCommand>,
     subscribers: Arc<Mutex<Vec<Subscriber>>>,
+    recent: Recent,
 }
 
 /// What every connection shares.
@@ -331,15 +340,18 @@ pub(crate) fn start(
         // has already ended simply never feeds it.
         let _ = commands.send(SessionCommand::AgentListen(Some(feed_to)));
         let fan_out = Arc::clone(&subscribers);
+        let recent: Recent = Arc::default();
+        let kept = Arc::clone(&recent);
         let session_id = id.clone();
         std::thread::Builder::new()
             .name(format!("agent-events-{id}"))
-            .spawn(move || fan_out_events(&session_id, &feed, &fan_out))
+            .spawn(move || fan_out_events(&session_id, &feed, &fan_out, &kept))
             .map_err(|e| e.to_string())?;
         entries.push(SessionEntry {
             id,
             commands,
             subscribers,
+            recent,
         });
     }
     let hub = Arc::new(Hub {
@@ -375,10 +387,19 @@ fn fan_out_events(
     session: &str,
     feed: &mpsc::Receiver<AgentFeed>,
     subscribers: &Mutex<Vec<Subscriber>>,
+    recent: &Mutex<VecDeque<(u64, i64, AgentFeed)>>,
 ) {
     // Every feed item takes a number, so numbers rise with gaps where a
     // filter left an item out.
     for (sequence, item) in (1u64..).zip(feed) {
+        let t = unix_ms();
+        {
+            let mut recent = recent.lock().unwrap_or_else(PoisonError::into_inner);
+            if recent.len() >= REPLAY_KEPT {
+                recent.pop_front();
+            }
+            recent.push_back((sequence, t, item.clone()));
+        }
         let mut subscribers = subscribers.lock().unwrap_or_else(PoisonError::into_inner);
         if subscribers.is_empty() {
             continue;
@@ -391,7 +412,7 @@ fn fan_out_events(
                 line.clone()
             } else {
                 let line = feed_event(&item, &subscriber.filter)
-                    .map(|(kind, data)| notification(session, sequence, kind, data));
+                    .map(|(kind, data)| notification(session, sequence, t, kind, data));
                 made.push((subscriber.filter.clone(), line.clone()));
                 line
             };
@@ -407,21 +428,73 @@ fn fan_out_events(
     }
 }
 
-fn notification(session: &str, sequence: u64, kind: &str, data: Node) -> Node {
+fn notification(session: &str, sequence: u64, t: i64, kind: &str, data: Node) -> Node {
     object([
         ("jsonrpc", text("2.0")),
         ("method", text("event")),
-        (
-            "params",
-            object([
-                ("session", text(session)),
-                ("seq", integer(sequence)),
-                ("t", integer(unix_ms())),
-                ("kind", text(kind)),
-                ("data", data),
-            ]),
-        ),
+        ("params", event_body(session, sequence, t, kind, data)),
     ])
+}
+
+/// An event as a notification's parameters (and a replay lists it).
+fn event_body(session: &str, sequence: u64, t: i64, kind: &str, data: Node) -> Node {
+    object([
+        ("session", text(session)),
+        ("seq", integer(sequence)),
+        ("t", integer(t)),
+        ("kind", text(kind)),
+        ("data", data),
+    ])
+}
+
+/// The events a filter takes from what a session kept, after `after`, at
+/// most `limit`, oldest first.
+fn replay(
+    session: &SessionEntry,
+    after: u64,
+    limit: usize,
+    filter: &EventFilter,
+) -> (Vec<Node>, Option<u64>) {
+    let recent = session
+        .recent
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let oldest = recent.front().map(|(sequence, _, _)| *sequence);
+    let events = recent
+        .iter()
+        .filter(|(sequence, _, _)| *sequence > after)
+        .filter_map(|(sequence, t, item)| {
+            feed_event(item, filter)
+                .map(|(kind, data)| event_body(&session.id, *sequence, *t, kind, data))
+        })
+        .take(limit)
+        .collect();
+    (events, oldest)
+}
+
+/// The event filter a request's parameters name.
+fn event_filter(params: Option<&Node>) -> Result<EventFilter, AgentError> {
+    let kinds = match params.and_then(|p| member(p, "kinds")).map(|n| &n.value) {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match &item.value {
+                Value::String(kind) => Ok(kind.trim().to_owned()),
+                _ => Err(AgentError::bad_params(
+                    "kinds must be a list of event kinds",
+                )),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(AgentError::bad_params(
+                "kinds must be a list of event kinds",
+            ));
+        }
+    };
+    Ok(EventFilter {
+        object_updates: bool_member(params, "object_updates").unwrap_or(false),
+        kinds,
+    })
 }
 
 fn accept(listener: &TcpListener, hub: &Arc<Hub>) {
@@ -651,6 +724,14 @@ impl Hub {
             ),
             ("sessions", array(self.sessions.iter().map(|s| text(&s.id)))),
             (
+                "events",
+                array(
+                    EVENT_KINDS
+                        .iter()
+                        .map(|(kind, doc)| object([("kind", text(kind)), ("doc", text(doc))])),
+                ),
+            ),
+            (
                 "methods",
                 array(METHODS.iter().map(|m| {
                     object([
@@ -728,11 +809,34 @@ fn handle(
         "sessions" => {
             return Ok(array(hub.sessions.iter().map(|s| text(&s.id))));
         }
+        "events.replay" => {
+            let session = hub.session(params)?;
+            let filter = event_filter(params)?;
+            let after = match params.and_then(|p| member(p, "after")).map(|n| &n.value) {
+                None | Some(Value::Null) => 0,
+                Some(Value::Number(n)) => n
+                    .parse::<u64>()
+                    .map_err(|_| AgentError::bad_params("after must be an event number"))?,
+                Some(_) => return Err(AgentError::bad_params("after must be an event number")),
+            };
+            let limit = match params.and_then(|p| member(p, "limit")).map(|n| &n.value) {
+                None | Some(Value::Null) => REPLAY_LIMIT,
+                Some(Value::Number(n)) => n
+                    .parse::<usize>()
+                    .map_err(|_| AgentError::bad_params("limit must be a count"))?
+                    .min(REPLAY_LIMIT),
+                Some(_) => return Err(AgentError::bad_params("limit must be a count")),
+            };
+            let (events, oldest) = replay(session, after, limit, &filter);
+            return Ok(object([
+                ("session", text(&session.id)),
+                ("oldest_kept", oldest.map_or_else(null, integer)),
+                ("events", array(events)),
+            ]));
+        }
         "events.subscribe" => {
             let session = hub.session(params)?;
-            let filter = EventFilter {
-                object_updates: bool_member(params, "object_updates").unwrap_or(false),
-            };
+            let filter = event_filter(params)?;
             let mut subscribers = session
                 .subscribers
                 .lock()

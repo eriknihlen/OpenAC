@@ -359,3 +359,65 @@ fn subscribers_hear_the_sessions_events() {
     assert!(line.contains("encumbered"), "{line}");
     let _ = std::fs::remove_file(&audit);
 }
+
+#[test]
+fn a_reconnecting_agent_replays_what_it_missed_and_filters_by_kind() {
+    let audit = audit_path("replay");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let feed = listener.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Nobody listens yet: the events are kept all the same.
+    feed.send(AgentFeed::Status("first".into())).unwrap();
+    feed.send(AgentFeed::Derived {
+        kind: "level_up",
+        data: object([("from", integer(4)), ("to", integer(5))]),
+    })
+    .unwrap();
+    feed.send(AgentFeed::Status("third".into())).unwrap();
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let mut line = String::new();
+    for _ in 0..50 {
+        line = to_line(&client.call("events.replay", "{}"));
+        if line.contains("third") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(line.contains(r#""oldest_kept":1"#), "{line}");
+    assert!(
+        line.contains("first") && line.contains("level_up"),
+        "{line}"
+    );
+    let after = to_line(&client.call("events.replay", r#"{"after":1}"#));
+    assert!(
+        !after.contains("first") && after.contains("third"),
+        "{after}"
+    );
+    let levels = to_line(&client.call("events.replay", r#"{"kinds":["level_up"]}"#));
+    assert!(levels.contains(r#""to":5"#), "{levels}");
+    assert!(!levels.contains("third"), "{levels}");
+    let bad = to_line(&client.call("events.replay", r#"{"kinds":"level_up"}"#));
+    assert!(bad.contains("-32602"), "{bad}");
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn a_kind_list_keeps_a_subscriber_to_those_kinds() {
+    let audit = audit_path("kinds");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let feed = listener.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    client.call("events.subscribe", r#"{"kinds":["vital_low"]}"#);
+    feed.send(AgentFeed::Status("not this".into())).unwrap();
+    feed.send(AgentFeed::Derived {
+        kind: "vital_low",
+        data: object([("vital", text("health"))]),
+    })
+    .unwrap();
+    let line = to_line(&client.line());
+    assert!(line.contains(r#""kind":"vital_low""#), "{line}");
+    let info = to_line(&client.call("bridge.info", "{}"));
+    assert!(info.contains(r#""kind":"teleported""#), "{info}");
+    let _ = std::fs::remove_file(&audit);
+}

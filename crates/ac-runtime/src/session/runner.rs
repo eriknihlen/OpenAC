@@ -1265,6 +1265,7 @@ impl Drive<'_> {
             // The plugins: typed verbs, then queued events and the tick; what
             // they changed of their UI goes to the window.
             self.run_plugins(now, clocks);
+            self.agent_pass(clocks);
             self.present_plugin_ui();
             for line in self.state.inventory.take_probe_lines() {
                 eprintln!("{line}");
@@ -2243,6 +2244,42 @@ impl Drive<'_> {
         for command in deferred {
             self.dispatch(command, now, clocks);
         }
+    }
+
+    /// The agent bridge's turn in a pass: what changed since the last one
+    /// is told to its listener (only while one listens).
+    fn agent_pass(&mut self, clocks: Clocks) {
+        if !self.state.plugin_services.agent.is_listening() {
+            return;
+        }
+        let in_world = self.flow.phase() == Phase::InWorld;
+        let in_stay = crate::plugins::events::in_stay(self.state);
+        let mut facts = plugin_facts(&self.flow);
+        facts.in_world = in_stay;
+        let character = if in_stay {
+            stay_character(&self.flow).or_else(|| self.stay_character.clone())
+        } else {
+            None
+        };
+        // The listener is lent out of the state for the pass, as the
+        // binding borrows the whole state.
+        let mut listener = std::mem::take(&mut self.state.plugin_services.agent);
+        let mut binding = PluginBinding {
+            state: &mut *self.state,
+            events: self.events,
+            window_attached: self.attached.is_some(),
+            character,
+            wall_unix_ms: clocks.wall_unix_ms,
+            link: Some(crate::plugins::Link {
+                outbox: self.flow.outbox_mut(),
+                active: in_world,
+                clocks,
+            }),
+            facts,
+            deferred: Vec::new(),
+        };
+        listener.observe(&mut binding, clocks.session);
+        self.state.plugin_services.agent = listener;
     }
 
     /// Answers an agent bridge request through the plugin API's functions,

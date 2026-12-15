@@ -305,6 +305,20 @@ object update and move) starts `event` notifications
 `{"ok", "status", "notice"}` with the client's own verdict (`started`,
 `sent`, `busy`, `refused`, ...); its effect arrives as events.
 
+Besides the client's own events (objects, portals, questions, walks, chat),
+the session compares its readings between passes and tells what changed:
+`level_up`, `experience_gained`, `no_experience` (ten minutes without),
+`stat_raised`, `skill_trained`, `vital_low` (below half, then a quarter) and
+`vital_recovered`, `item_gained` (with the open container it came from) and
+`item_lost`, `enchantment_gained`, `enchantment_expiring` (a minute left) and
+`enchantment_lost`, `contract_changed`, `teleported` (from, to) and `stuck`
+(a walk with no route, blocked, lost, or replanned three times).
+`bridge.info` lists every kind. `events.subscribe` and `events.replay` take
+`{"kinds": ["vital_low", "object"]}` to hear only those (a name takes the
+kinds under it). Each session keeps its last 2000 events: `events.replay`
+(`{"after": <seq>}`) answers those after a number, so an agent that
+reconnects misses nothing (`oldest_kept` says how far back they go).
+
 ```text
 {"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
 {"jsonrpc":"2.0","id":2,"method":"objects","params":{"class":"monster","max_distance":30}}
