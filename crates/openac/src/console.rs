@@ -512,6 +512,8 @@ pub enum ConsoleCommand {
     LinkStatus,
     /// Let go of an object the server stopped talking about.
     DismissGhost(u32),
+    /// Pause or resume the agent bridge's agent on this session.
+    AgentPause(bool),
 }
 
 impl ConsoleCommand {
@@ -538,6 +540,9 @@ impl ConsoleCommand {
             Self::Ping => SessionCommand::Ping,
             Self::LinkStatus => SessionCommand::ShowLinkStatus,
             Self::DismissGhost(guid) => SessionCommand::DismissGhost(guid),
+            Self::AgentPause(paused) => {
+                SessionCommand::AgentPause(ac_runtime::agent::AgentPause::Player(paused))
+            }
         }
     }
 }
@@ -1951,6 +1956,11 @@ fn session_verb(verb: &str, argument: &str) -> Option<Result<ConsoleCommand, &'s
         }
     };
     Some(match verb.as_str() {
+        "agent" => match argument.trim().to_ascii_lowercase().as_str() {
+            "pause" => Ok(ConsoleCommand::AgentPause(true)),
+            "resume" => Ok(ConsoleCommand::AgentPause(false)),
+            _ => Err("usage: /agent pause|resume (the agent bridge's agent on this session)"),
+        },
         "chars" => bare(
             L::ShowSelection,
             "usage: /chars (another session: @<id> /chars)",
@@ -2095,7 +2105,7 @@ pub const HELP: &str = "console: /objects, /time, /contracts, /journal, /window,
      /merge <from> <to> [amount], /drop <item> [amount], /give <item> <target> [amount], \
      /wield <item> [slot bits], /unwield <item>, /inscribe <item> [text], /buy <item> [amount], /sell <item> [amount], \
      /salvage <tool> <item> [item ...], /mana <item>, /place <item> [onto <obj>] [amount], /ping, /link, \
-     /dismiss <0xguid>, \
+     /dismiss <0xguid>, /agent pause|resume, \
      /xtrade open|add|accept|decline|reset|close, /vendor [close], \
      /buylist [add <item> [n]|remove <item> [n]|clear|buy], /selllist [add <item>|remove <item>|clear|sell], \
      /corpses [metres], /confirm yes|no; options: /options, /option <name> on|off, \
@@ -2750,6 +2760,21 @@ mod tests {
                 "{raw}"
             );
         }
+        assert!(matches!(
+            parse("/agent pause", &[]),
+            ConsoleInput::Command {
+                command: ConsoleCommand::AgentPause(true),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse("@h /agent resume", &["a", "h"]),
+            ConsoleInput::Command {
+                session: Some("h"),
+                command: ConsoleCommand::AgentPause(false),
+            }
+        ));
+        assert!(matches!(parse("/agent dance", &[]), ConsoleInput::Usage(_)));
         assert!(matches!(
             parse("@h /logoff", &["a", "h"]),
             ConsoleInput::Command {

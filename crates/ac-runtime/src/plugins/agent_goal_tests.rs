@@ -141,3 +141,51 @@ fn a_quest_step_that_cannot_be_done_asks() {
         assert!(!agent.is_driving(), "skipped to the end");
     });
 }
+
+#[test]
+fn a_paused_agent_or_a_player_at_the_window_holds_the_goal() {
+    use crate::agent::AgentPause;
+    let mut agent = AgentListener::default();
+    assert!(agent.blocked(false).is_none());
+    // A player at the window overrides the agent, unless it may act then.
+    assert!(agent.blocked(true).is_some());
+    agent.pause(AgentPause::ActWithWindow(true));
+    assert!(agent.blocked(true).is_none());
+    agent.pause(AgentPause::Player(true));
+    assert!(agent.blocked(false).unwrap().contains("paused"));
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let quest = goal("quest", r#"{"steps":[{"say":"not while paused"}]}"#);
+        answer(&mut agent, b, AgentRequest::GoalStart(quest));
+        agent.pass(b, Duration::from_secs(1));
+        agent.pass(b, Duration::from_secs(2));
+        assert!(agent.is_driving(), "the goal waits while paused");
+    });
+    assert!(outbox.is_empty(), "nothing was said while paused");
+    agent.pause(AgentPause::Player(false));
+    with_binding(&mut state, &mut outbox, |b| {
+        agent.pass(b, Duration::from_secs(3));
+        agent.pass(b, Duration::from_secs(4));
+        assert!(!agent.is_driving(), "the goal ran once resumed");
+    });
+    assert!(!outbox.is_empty());
+}
+
+#[test]
+fn the_agent_never_lifts_the_players_pause() {
+    use crate::agent::AgentPause;
+    let mut agent = AgentListener::default();
+    agent.pause(AgentPause::Player(true));
+    agent.pause(AgentPause::Agent(false));
+    assert!(
+        agent.blocked(false).unwrap().contains("player"),
+        "the agent's resume leaves the player's pause"
+    );
+    agent.pause(AgentPause::Agent(true));
+    agent.pause(AgentPause::Player(false));
+    assert!(
+        agent.blocked(false).is_none(),
+        "the player's resume lifts both"
+    );
+}

@@ -149,6 +149,18 @@ fn stand_in_session() -> (Sender<SessionCommand>, Receiver<Sender<AgentFeed>>) {
                 SessionCommand::Agent(call) => {
                     let answer = match call.request {
                         AgentRequest::State => object([("in_world", boolean(true))]),
+                        // Object 66 is a player, 99 is not known;
+                        // inventory item 7 is dear.
+                        AgentRequest::Object(99) => null(),
+                        AgentRequest::Object(id) => object([
+                            ("id", integer(id)),
+                            ("class", text(if id == 66 { "player" } else { "monster" })),
+                        ]),
+                        AgentRequest::Inventory => array([object([
+                            ("id", integer(7)),
+                            ("name", text("Dear Sword")),
+                            ("value", integer(90_000)),
+                        ])]),
                         other => object([
                             ("ok", boolean(true)),
                             ("status", text("started")),
@@ -239,6 +251,8 @@ fn bridge(
         actions_per_minute: budget,
         world: None,
         knowledge: None,
+        scopes: Vec::new(),
+        act_with_window: false,
     };
     let bridge = start(options, vec![("alpha".to_owned(), session)]).unwrap();
     (bridge, listener)
@@ -442,6 +456,8 @@ fn the_world_file_is_read_handed_to_the_sessions_and_read_again_on_request() {
         actions_per_minute: 10,
         world: Some(world.clone()),
         knowledge: None,
+        scopes: Vec::new(),
+        act_with_window: false,
     };
     let bridge = start(options, vec![("alpha".to_owned(), commands)]).unwrap();
     // The session is handed the world before it is listened to.
@@ -495,6 +511,8 @@ fn the_knowledge_pack_answers_lookups_and_plans() {
         actions_per_minute: 10,
         world: None,
         knowledge: Some(pack.clone()),
+        scopes: Vec::new(),
+        act_with_window: false,
     };
     let bridge = start(options, vec![("alpha".to_owned(), session)]).unwrap();
     let mut client = Client::connect(bridge.address);
@@ -537,5 +555,163 @@ fn a_scenario_never_runs_where_its_worlds_are_not() {
     assert!(failures[0].contains("not run"), "{failures:?}");
     let written = std::fs::read_to_string(&audit).unwrap_or_default();
     assert!(!written.contains(r#""method":"command""#), "{written}");
+    let _ = std::fs::remove_file(&audit);
+}
+
+fn scoped_bridge(scopes: &str, audit: &std::path::Path) -> (Bridge, Receiver<Sender<AgentFeed>>) {
+    let (session, listener) = stand_in_session();
+    let options = BridgeOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        token: String::new(),
+        access: Access::Read,
+        audit: Some(audit.to_owned()),
+        actions_per_minute: 100,
+        world: None,
+        knowledge: None,
+        scopes: crate::agent_policy::parse_scopes(scopes, offers).unwrap(),
+        act_with_window: false,
+    };
+    let bridge = start(options, vec![("alpha".to_owned(), session)]).unwrap();
+    (bridge, listener)
+}
+
+const PLANNER: &str = "planner-token-long-enough-0001";
+const WATCHER: &str = "watcher-token-long-enough-0002";
+
+fn scopes_file() -> String {
+    format!(
+        r#"{{"tokens":[
+            {{"name":"planner","token":"{PLANNER}","access":"act","deny":["drop"],
+              "budgets":{{"give":2}},"never_give_to_players":true,"max_sell_value":1000}},
+            {{"name":"watcher","token":"{WATCHER}","allow":["state","plan"]}}
+        ]}}"#
+    )
+}
+
+#[test]
+fn each_token_gets_its_own_scope_and_lists() {
+    let audit = audit_path("scopes");
+    let (bridge, _listener) = scoped_bridge(&scopes_file(), &audit);
+    let mut watcher = Client::connect(bridge.address);
+    let auth = to_line(&watcher.call("auth", &format!(r#"{{"token":"{WATCHER}"}}"#)));
+    assert!(
+        auth.contains(r#""scope":"watcher","access":"read""#),
+        "{auth}"
+    );
+    assert!(member(&watcher.call("state", "{}"), "result").is_some());
+    // Not on its allow list, though read access would allow it.
+    assert_eq!(error_code(&watcher.call("inventory", "{}")), Some(-32002));
+    let info = to_line(&watcher.call("bridge.info", "{}"));
+    assert!(info.contains(r#""scope":"watcher""#), "{info}");
+    assert!(
+        info.contains(r#""name":"inventory","access":"read","allowed":false"#),
+        "{info}"
+    );
+    let mut planner = Client::connect(bridge.address);
+    planner.call("auth", &format!(r#"{{"token":"{PLANNER}"}}"#));
+    // Denied though act access would allow it; audited with the scope.
+    assert_eq!(
+        error_code(&planner.call("drop", r#"{"item":5}"#)),
+        Some(-32002)
+    );
+    let written = std::fs::read_to_string(&audit).unwrap();
+    assert!(
+        written
+            .lines()
+            .any(|l| l.contains(r#""scope":"planner""#) && l.contains(r#""method":"drop""#)),
+        "{written}"
+    );
+    assert!(
+        !written.contains(PLANNER) && !written.contains(WATCHER),
+        "no token in the audit"
+    );
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn a_scope_never_gives_to_players_or_sells_dear_items_and_keeps_method_budgets() {
+    let audit = audit_path("rules");
+    let (bridge, _listener) = scoped_bridge(&scopes_file(), &audit);
+    let mut planner = Client::connect(bridge.address);
+    planner.call("auth", &format!(r#"{{"token":"{PLANNER}"}}"#));
+    let to_player = to_line(&planner.call("give", r#"{"item":5,"target":66}"#));
+    assert!(to_player.contains("never gives to players"), "{to_player}");
+    let to_creature = planner.call("give", r#"{"item":5,"target":67}"#);
+    assert!(
+        member(&to_creature, "result").is_some(),
+        "{}",
+        to_line(&to_creature)
+    );
+    // Two gives a minute: the refused one counted too, the third is out.
+    assert_eq!(
+        error_code(&planner.call("give", r#"{"item":5,"target":67}"#)),
+        Some(-32003)
+    );
+    let dear = to_line(&planner.call("vendor.sell", r#"{"items":[7]}"#));
+    assert!(dear.contains("worth more than 1000"), "{dear}");
+    let quest = to_line(&planner.call(
+        "goal.start",
+        r#"{"kind":"quest","spec":{"steps":[{"give":"Key","to":"Someone"}]}}"#,
+    ));
+    assert!(quest.contains("never gives to players"), "{quest}");
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn content_rules_refuse_what_they_cannot_check() {
+    let audit = audit_path("closed");
+    let (bridge, _listener) = scoped_bridge(&scopes_file(), &audit);
+    let mut planner = Client::connect(bridge.address);
+    planner.call("auth", &format!(r#"{{"token":"{PLANNER}"}}"#));
+    // A target the session cannot describe may be a player.
+    let unknown = to_line(&planner.call("give", r#"{"item":5,"target":99}"#));
+    assert!(unknown.contains("cannot be told apart"), "{unknown}");
+    // An item that cannot be valued is not sold under a sale limit.
+    let unvalued = to_line(&planner.call("vendor.sell", r#"{"items":[8]}"#));
+    assert!(unvalued.contains("not in the inventory"), "{unvalued}");
+    // A trade is always with a player.
+    let trade = to_line(&planner.call("trade.add", r#"{"id":5}"#));
+    assert!(trade.contains("a trade is with a player"), "{trade}");
+    let written = std::fs::read_to_string(&audit).unwrap();
+    assert!(
+        written
+            .lines()
+            .any(|l| l.contains(r#""method":"trade.add""#) && l.contains(r#""ok":false"#)),
+        "the refusal is audited: {written}"
+    );
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn the_agent_pauses_itself_on_its_session() {
+    let audit = audit_path("pause");
+    let (commands, from_bridge) = mpsc::channel::<SessionCommand>();
+    let options = BridgeOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        token: TOKEN.to_owned(),
+        access: Access::Act,
+        audit: Some(audit.clone()),
+        actions_per_minute: 10,
+        world: None,
+        knowledge: None,
+        scopes: Vec::new(),
+        act_with_window: true,
+    };
+    let bridge = start(options, vec![("alpha".to_owned(), commands)]).unwrap();
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let paused = to_line(&client.call("agent.pause", r#"{"paused":true}"#));
+    assert!(paused.contains(r#""status":"paused""#), "{paused}");
+    assert_eq!(error_code(&client.call("agent.pause", "{}")), Some(-32602));
+    let sent: Vec<SessionCommand> = from_bridge.try_iter().collect();
+    use ac_runtime::agent::AgentPause;
+    assert!(sent.iter().any(|c| matches!(
+        c,
+        SessionCommand::AgentPause(AgentPause::ActWithWindow(true))
+    )));
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, SessionCommand::AgentPause(AgentPause::Agent(true))))
+    );
     let _ = std::fs::remove_file(&audit);
 }

@@ -2404,6 +2404,7 @@ fn command_name(command: &SessionCommand) -> &'static str {
         C::Agent(_) => "Agent",
         C::AgentListen(_) => "AgentListen",
         C::AgentWorld(_) => "AgentWorld",
+        C::AgentPause(_) => "AgentPause",
         C::ListObjects => "ListObjects",
         C::AnswerConfirmation { .. } => "AnswerConfirmation",
         C::AnswerOpenConfirmation { .. } => "AnswerOpenConfirmation",
@@ -2466,6 +2467,10 @@ fn in_process_commands_have_no_encoding() {
             "AgentListen",
         ),
         (SessionCommand::AgentWorld(None), "AgentWorld"),
+        (
+            SessionCommand::AgentPause(ac_runtime::agent::AgentPause::Player(true)),
+            "AgentPause",
+        ),
     ] {
         assert_eq!(
             encode_command(&command, &e).unwrap_err(),

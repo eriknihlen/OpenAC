@@ -103,6 +103,9 @@ pub mod codes {
     pub const TIMED_OUT: i32 = -32005;
     /// The method is planned but not offered yet.
     pub const NOT_YET: i32 = -32006;
+    /// The agent is paused (by the player, or while a player has the
+    /// window); reads still answer.
+    pub const PAUSED: i32 = -32007;
 }
 
 impl AgentError {
@@ -158,6 +161,23 @@ pub enum AgentFeed {
         /// The event body.
         data: Node,
     },
+}
+
+/// The player's (or the agent's own) hold on an agent's actions. While
+/// either holds, actions are refused, goals and routes wait, and the walk
+/// and attack under way stop. The two are kept apart so that the agent can
+/// never lift the player's hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentPause {
+    /// The player pauses (`true`) or resumes (`false`) the agent, at the
+    /// console; resuming lifts the agent's own hold too.
+    Player(bool),
+    /// The agent pauses or resumes itself (`agent.pause`); its resume lifts
+    /// only its own hold, never the player's.
+    Agent(bool),
+    /// Whether the agent may act while a window is attached to the session
+    /// (off: an attached player always overrides the agent).
+    ActWithWindow(bool),
 }
 
 /// A place to walk to: an object, or a point on the map.
@@ -1729,6 +1749,10 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
     (
         "ask",
         "A goal is stuck and asks: question and options; answer with goal.answer.",
+    ),
+    (
+        "agent",
+        "The agent was paused or resumed (by the player or itself), or a window came or went.",
     ),
 ];
 

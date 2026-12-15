@@ -3,6 +3,7 @@
 mod agent_bridge;
 mod agent_knowledge;
 mod agent_mcp;
+mod agent_policy;
 mod agent_scenario;
 mod console;
 mod crash;

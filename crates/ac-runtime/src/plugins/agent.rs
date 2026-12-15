@@ -965,12 +965,74 @@ pub struct AgentListener {
     died_at: Option<ac_plugin::abi::world::Position>,
     /// A death was heard; its place is read in the next pass.
     died_pending: bool,
+    /// Paused by the player (only the player lifts it).
+    paused_by_player: bool,
+    /// Paused by the agent itself.
+    paused_by_agent: bool,
+    /// The agent may act while a window is attached.
+    act_with_window: bool,
+    /// The holds are to be let go in the next pass (a pause began).
+    halt_pending: bool,
+    /// The agent was held (paused, or a player at the window) at the last
+    /// pass: its goal and route resume when the hold ends.
+    held: bool,
+    /// A window was attached at the last pass.
+    window_was_attached: bool,
 }
 
 impl AgentListener {
     /// A listener arrives (replacing the last) or, with `None`, leaves.
     pub fn listen(&mut self, to: Option<std::sync::mpsc::Sender<AgentFeed>>) {
         self.to = to;
+    }
+
+    /// The player's or the agent's pause, or whether the agent may act
+    /// with a window attached.
+    pub fn pause(&mut self, pause: crate::agent::AgentPause) {
+        use crate::agent::AgentPause;
+        let was = self.paused_by_player || self.paused_by_agent;
+        let by = match pause {
+            AgentPause::Player(paused) => {
+                self.paused_by_player = paused;
+                if !paused {
+                    self.paused_by_agent = false;
+                }
+                "player"
+            }
+            AgentPause::Agent(paused) => {
+                self.paused_by_agent = paused;
+                "agent"
+            }
+            AgentPause::ActWithWindow(allowed) => {
+                self.act_with_window = allowed;
+                return;
+            }
+        };
+        let paused = self.paused_by_player || self.paused_by_agent;
+        self.halt_pending |= paused && !was;
+        self.hear(AgentFeed::Derived {
+            kind: "agent",
+            data: object([
+                ("state", text(if paused { "paused" } else { "resumed" })),
+                ("by", text(by)),
+                ("paused_by_player", boolean(self.paused_by_player)),
+            ]),
+        });
+    }
+
+    /// Why the agent may not act now, if it may not: paused, or a player
+    /// has the window open (unless the agent may act with one).
+    #[must_use]
+    pub fn blocked(&self, window_attached: bool) -> Option<&'static str> {
+        if self.paused_by_player {
+            Some("the player paused the agent; only the player resumes it (/agent resume)")
+        } else if self.paused_by_agent {
+            Some("the agent paused itself (agent.pause with paused false resumes it)")
+        } else if window_attached && !self.act_with_window {
+            Some("a player has the window open; the agent waits until it is closed")
+        } else {
+            None
+        }
     }
 
     /// The world file routes are planned through (`None`: none).
@@ -982,7 +1044,7 @@ impl AgentListener {
     /// every pass then, listened to or not).
     #[must_use]
     pub fn is_driving(&self) -> bool {
-        self.route.is_some() || self.goal.is_some() || self.died_pending
+        self.route.is_some() || self.goal.is_some() || self.died_pending || self.halt_pending
     }
 
     /// Where the character last died, if this session saw it.
@@ -1014,6 +1076,45 @@ impl AgentListener {
     /// compared with its last reading and the listener told what changed
     /// (the comparing only while someone listens).
     pub fn pass(&mut self, binding: &mut PluginBinding<'_>, now: std::time::Duration) {
+        if self.halt_pending {
+            self.halt_pending = false;
+            Self::release(binding);
+        }
+        let window = binding.window_attached;
+        if window != self.window_was_attached {
+            self.window_was_attached = window;
+            if !self.act_with_window && (self.goal.is_some() || self.route.is_some()) {
+                if window {
+                    // The player takes over: what the agent had going stops
+                    // where it is and waits.
+                    Self::release(binding);
+                }
+                self.hear(AgentFeed::Derived {
+                    kind: "agent",
+                    data: object([(
+                        "state",
+                        text(if window {
+                            "window_attached"
+                        } else {
+                            "window_closed"
+                        }),
+                    )]),
+                });
+            }
+        }
+        let blocked = self.blocked(window).is_some();
+        if self.held && !blocked {
+            // The hold stopped the walk under way: the goal and the route
+            // take up their step again, and the held time does not count
+            // against their patience.
+            if let Some(goal) = &mut self.goal {
+                goal.resume(now);
+            }
+            if let Some(route) = &mut self.route {
+                route.resume(now);
+            }
+        }
+        self.held = blocked;
         if self.died_pending {
             self.died_pending = false;
             let snapshot = binding.navigation_snapshot();
@@ -1021,7 +1122,7 @@ impl AgentListener {
                 self.died_at = Some(snapshot.position);
             }
         }
-        if let Some(mut goal) = self.goal.take() {
+        if !blocked && let Some(mut goal) = self.goal.take() {
             let mut out = Vec::new();
             let outcome = {
                 let cx = super::agent_goal_run::Context { agent: self, now };
@@ -1036,7 +1137,7 @@ impl AgentListener {
                 Self::release(binding);
             }
         }
-        if let Some(mut route) = self.route.take() {
+        if !blocked && let Some(mut route) = self.route.take() {
             let mut out = Vec::new();
             let outcome = route.tick(binding, now, &mut out);
             if outcome == RouteOutcome::Going {

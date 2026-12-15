@@ -76,6 +76,16 @@ pub struct RouteRun {
 }
 
 impl RouteRun {
+    /// After a hold (the agent paused, or a player at the window): the hold
+    /// stopped the walk under way, so a walk or an approach begins its leg
+    /// again; the held time does not count against the leg's patience.
+    pub fn resume(&mut self, now: Duration) {
+        self.since = now;
+        if matches!(self.step, Step::Walking { .. } | Step::Approaching { .. }) {
+            self.step = Step::Begin;
+        }
+    }
+
     /// A route to start taking.
     #[must_use]
     pub fn new(route: Route, goal: String, arrival: f32, step_meters: f64) -> Self {
@@ -435,4 +445,35 @@ fn start_walk(binding: &mut PluginBinding<'_>, to: &Position, arrival: f32) -> R
         return Err(format!("the walk was refused ({status:?})"));
     }
     Ok(binding.navigation_go_to_report().sequence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_route::{Leg, Route, position};
+
+    #[test]
+    fn a_route_held_mid_walk_begins_its_leg_again_on_resume() {
+        let to = position(0x1234_0001, 10.0, 10.0, 0.0);
+        let route = Route {
+            legs: vec![Leg::Walk {
+                to: to.clone(),
+                place: None,
+            }],
+            seconds: 5.0,
+        };
+        let mut run = RouteRun::new(route, "there".into(), 2.0, 100.0);
+        run.step = Step::Walking {
+            points: vec![to],
+            index: 0,
+            walk: 7,
+        };
+        run.since = Duration::from_secs(1);
+        run.resume(Duration::from_secs(500));
+        assert_eq!(run.step, Step::Begin, "the stopped walk is taken up again");
+        assert_eq!(run.since, Duration::from_secs(500), "held time not counted");
+        run.step = Step::Teleporting { entered: true };
+        run.resume(Duration::from_secs(600));
+        assert_eq!(run.step, Step::Teleporting { entered: true });
+    }
 }

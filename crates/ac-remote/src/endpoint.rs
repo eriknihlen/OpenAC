@@ -520,7 +520,8 @@ fn allowed(command: &SessionCommand, permissions: &Permissions) -> bool {
         // The agent bridge is local to the process, never a browser's.
         SessionCommand::Agent(_)
         | SessionCommand::AgentListen(_)
-        | SessionCommand::AgentWorld(_) => false,
+        | SessionCommand::AgentWorld(_)
+        | SessionCommand::AgentPause(_) => false,
     }
 }
 

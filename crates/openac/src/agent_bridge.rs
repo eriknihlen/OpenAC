@@ -53,11 +53,46 @@ pub(crate) const BUDGET_VARIABLE: &str = "OPENAC_AGENT_ACTIONS_PER_MINUTE";
 pub(crate) const WORLD_VARIABLE: &str = "OPENAC_AGENT_WORLD";
 /// The knowledge pack `world.lookup` and `plan` read (JSON Lines).
 pub(crate) const KNOWLEDGE_VARIABLE: &str = "OPENAC_AGENT_KNOWLEDGE";
+/// Lets the agent act while a window is attached to its session (off: an
+/// attached player always overrides the agent).
+pub(crate) const ACT_WITH_WINDOW_VARIABLE: &str = "OPENAC_AGENT_ACT_WITH_WINDOW";
+
+/// The transport's own methods: every scope may call them, whatever its
+/// lists say.
+const TRANSPORT_METHODS: &[&str] = &[
+    "auth",
+    "bridge.info",
+    "sessions",
+    "events.subscribe",
+    "events.unsubscribe",
+];
+
+/// Whether the bridge offers a method of this name (a scope's lists and
+/// budgets may only name these).
+pub(crate) fn offers(method: &str) -> bool {
+    TRANSPORT_METHODS.contains(&method)
+        || matches!(method, "world.reload" | "knowledge.reload" | "agent.pause")
+        || METHODS.iter().chain(HOST_METHODS).any(|m| m.name == method)
+}
 
 /// The bridge's own methods an agent may want as tools (the MCP adapter
 /// offers them beside [`METHODS`]; `bridge.info` lists them); `auth`,
 /// `sessions` and the event subscription are the transport's.
 pub(crate) const HOST_METHODS: &[Method] = &[
+    Method {
+        name: "agent.pause",
+        access: Access::Act,
+        doc: "Pause (true) or resume (false) the agent on a session: while paused, actions are \
+              refused and goals and routes wait; reads still answer. The agent lifts only its own \
+              pause: one the player set with /agent pause at the console stays until the player \
+              resumes.",
+        params: &[Param {
+            name: "paused",
+            kind: ParamKind::Bool,
+            required: true,
+            doc: "Pause (true) or resume (false).",
+        }],
+    },
     Method {
         name: "world.lookup",
         access: Access::Read,
@@ -179,6 +214,11 @@ pub(crate) struct BridgeOptions {
     pub world: Option<PathBuf>,
     /// The knowledge pack, if one is named.
     pub knowledge: Option<PathBuf>,
+    /// The scopes from the tokens file; empty: the one token and access
+    /// above.
+    pub scopes: Vec<crate::agent_policy::Scope>,
+    /// The agent may act while a window is attached.
+    pub act_with_window: bool,
 }
 
 impl std::fmt::Debug for BridgeOptions {
@@ -191,6 +231,8 @@ impl std::fmt::Debug for BridgeOptions {
             .field("actions_per_minute", &self.actions_per_minute)
             .field("world", &self.world)
             .field("knowledge", &self.knowledge)
+            .field("scopes", &self.scopes)
+            .field("act_with_window", &self.act_with_window)
             .finish()
     }
 }
@@ -211,8 +253,15 @@ impl BridgeOptions {
             return Ok(None);
         };
         let address = parse_address(address.trim())?;
+        let scopes =
+            match read(crate::agent_policy::TOKENS_VARIABLE).filter(|t| !t.trim().is_empty()) {
+                None => Vec::new(),
+                Some(path) => {
+                    crate::agent_policy::read_scopes(std::path::Path::new(path.trim()), offers)?
+                }
+            };
         let token = read(TOKEN_VARIABLE).unwrap_or_default();
-        if token.trim().chars().count() < MINIMUM_TOKEN_LENGTH {
+        if scopes.is_empty() && token.trim().chars().count() < MINIMUM_TOKEN_LENGTH {
             return Err(format!(
                 "{TOKEN_VARIABLE} must be set to a token of at least {MINIMUM_TOKEN_LENGTH} characters"
             ));
@@ -241,6 +290,8 @@ impl BridgeOptions {
         let knowledge = read(KNOWLEDGE_VARIABLE)
             .filter(|k| !k.trim().is_empty())
             .map(|k| PathBuf::from(k.trim()));
+        let act_with_window = read(ACT_WITH_WINDOW_VARIABLE)
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
         Ok(Some(Self {
             address,
             token: token.trim().to_owned(),
@@ -249,6 +300,8 @@ impl BridgeOptions {
             actions_per_minute,
             world,
             knowledge,
+            scopes,
+            act_with_window,
         }))
     }
 }
@@ -410,6 +463,12 @@ fn read_knowledge(
 
 /// What every connection shares.
 struct Hub {
+    /// Who may do what: the tokens file's scopes, or the one token's.
+    scopes: Vec<crate::agent_policy::Scope>,
+    /// Each scope's and each scope's methods' actions in the last minute.
+    scope_budgets: Mutex<crate::agent_policy::Budgets>,
+    /// Which scope each connection presented.
+    connection_scopes: Mutex<std::collections::HashMap<u64, usize>>,
     knowledge: Mutex<Option<Arc<crate::agent_knowledge::Knowledge>>>,
     world: Mutex<World>,
     options: BridgeOptions,
@@ -472,6 +531,11 @@ pub(crate) fn start(
     let mut entries = Vec::new();
     for (id, commands) in sessions {
         let _ = commands.send(SessionCommand::AgentWorld(world.clone()));
+        if options.act_with_window {
+            let _ = commands.send(SessionCommand::AgentPause(
+                ac_runtime::agent::AgentPause::ActWithWindow(true),
+            ));
+        }
         let subscribers: Arc<Mutex<Vec<Subscriber>>> = Arc::default();
         let (feed_to, feed) = mpsc::channel::<AgentFeed>();
         // The session keeps the listener across reconnects; a session that
@@ -500,7 +564,18 @@ pub(crate) fn start(
             None
         }
     };
+    let scopes = if options.scopes.is_empty() {
+        vec![crate::agent_policy::Scope::single(
+            options.token.clone(),
+            options.access,
+        )]
+    } else {
+        options.scopes.clone()
+    };
     let hub = Arc::new(Hub {
+        scopes,
+        scope_budgets: Mutex::default(),
+        connection_scopes: Mutex::default(),
         knowledge: Mutex::new(knowledge),
         world: Mutex::new(world),
         audit: Mutex::new(Audit {
@@ -678,6 +753,10 @@ fn accept(listener: &TcpListener, hub: &Arc<Hub>) {
                         .retain(|s| s.connection != connection);
                 }
                 hub.audit_event(connection, "disconnected", None);
+                hub.connection_scopes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&connection);
                 hub.connections.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
@@ -710,7 +789,7 @@ fn serve_connection(stream: TcpStream, connection: u64, hub: &Hub) {
     let peer = stream.peer_addr().ok();
     hub.audit_event(connection, "connected", peer.map(|p| text(&p.to_string())));
     let mut reader = BufReader::new(stream);
-    let mut authenticated = false;
+    let mut scope: Option<usize> = None;
     let mut failures = 0;
     while let Some(line) = read_line(&mut reader) {
         if line.trim().is_empty() {
@@ -720,7 +799,7 @@ fn serve_connection(stream: TcpStream, connection: u64, hub: &Hub) {
             Err(_) => (null(), Err(AgentError::new(codes::PARSE_ERROR, "not JSON"))),
             Ok(request) => {
                 let id = member(&request, "id").cloned().unwrap_or_else(null);
-                let answer = handle(hub, connection, &writer, &request, &mut authenticated);
+                let answer = handle(hub, connection, &writer, &request, &mut scope);
                 if matches!(&answer, Err(e) if e.code == codes::NOT_AUTHENTICATED) {
                     failures += 1;
                 }
@@ -835,9 +914,18 @@ impl Hub {
                 ("message", text(&error.message)),
             ]),
         };
+        let scope = self
+            .connection_scopes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&connection)
+            .and_then(|index| self.scopes.get(*index))
+            .map_or("", |scope| scope.name.as_str())
+            .to_owned();
         let entry = object([
             ("t", integer(unix_ms())),
             ("connection", integer(connection)),
+            ("scope", text(&scope)),
             ("session", text(session)),
             ("method", text(method)),
             ("params", params.cloned().unwrap_or_else(null)),
@@ -1027,12 +1115,13 @@ impl Hub {
         }
     }
 
-    fn info(&self) -> Node {
+    fn info(&self, scope: &crate::agent_policy::Scope) -> Node {
         object([
             ("bridge_version", integer(BRIDGE_VERSION)),
             ("vocabulary_version", integer(AGENT_VOCABULARY_VERSION)),
             ("client_version", text(env!("CARGO_PKG_VERSION"))),
-            ("access", text(self.options.access.name())),
+            ("scope", text(&scope.name)),
+            ("access", text(scope.access.name())),
             (
                 "actions_per_minute",
                 integer(self.options.actions_per_minute),
@@ -1054,7 +1143,10 @@ impl Hub {
                     object([
                         ("name", text(m.name)),
                         ("access", text(m.access.name())),
-                        ("allowed", boolean(m.access <= self.options.access)),
+                        (
+                            "allowed",
+                            boolean(m.access <= scope.access && scope.refuses(m.name).is_none()),
+                        ),
                         ("doc", text(m.doc)),
                         (
                             "params",
@@ -1094,7 +1186,7 @@ fn handle(
     connection: u64,
     writer: &Writer,
     request: &Node,
-    authenticated: &mut bool,
+    authenticated: &mut Option<usize>,
 ) -> Result<Node, AgentError> {
     if text_member(Some(request), "jsonrpc") != Some("2.0") {
         return Err(AgentError::new(codes::INVALID_REQUEST, "not JSON-RPC 2.0"));
@@ -1105,25 +1197,63 @@ fn handle(
     let params = member(request, "params");
     if method == "auth" {
         let given = text_member(params, "token").unwrap_or_default();
-        if same_token(given, &hub.options.token) {
-            *authenticated = true;
-            hub.audit_event(connection, "authenticated", None);
+        // Every scope's token is compared, so the time taken says nothing
+        // about which (if any) came close.
+        let matched = hub
+            .scopes
+            .iter()
+            .enumerate()
+            .fold(None, |found, (index, scope)| {
+                if same_token(given, scope.token()) {
+                    found.or(Some(index))
+                } else {
+                    found
+                }
+            });
+        if let Some(index) = matched {
+            *authenticated = Some(index);
+            hub.connection_scopes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(connection, index);
+            let scope = &hub.scopes[index];
+            hub.audit_event(connection, "authenticated", Some(text(&scope.name)));
             return Ok(object([
                 ("ok", boolean(true)),
-                ("access", text(hub.options.access.name())),
+                ("scope", text(&scope.name)),
+                ("access", text(scope.access.name())),
             ]));
         }
         hub.audit_event(connection, "authentication refused", None);
         return Err(AgentError::new(codes::NOT_AUTHENTICATED, "wrong token"));
     }
-    if !*authenticated {
+    let Some(scope_index) = *authenticated else {
         return Err(AgentError::new(
             codes::NOT_AUTHENTICATED,
             "present the token first (auth)",
         ));
+    };
+    let scope = &hub.scopes[scope_index];
+    if !TRANSPORT_METHODS.contains(&method)
+        && let Some(why) = scope.refuses(method)
+    {
+        let error = AgentError::new(codes::NOT_PERMITTED, why);
+        if HOST_METHODS
+            .iter()
+            .chain(METHODS)
+            .find(|m| m.name == method)
+            .is_some_and(|m| m.access > Access::Read)
+        {
+            let session = hub
+                .session(params)
+                .map_or_else(|_| String::new(), |s| s.id.clone());
+            hub.audit_action(connection, &session, method, params, &Err(error.clone()));
+        }
+        return Err(error);
     }
     match method {
-        "bridge.info" => return Ok(hub.info()),
+        "bridge.info" => return Ok(hub.info(scope)),
+        "agent.pause" => return agent_pause(hub, connection, scope, params),
         "world.reload" => return hub.reload_world(),
         "knowledge.reload" => return hub.reload_knowledge(),
         "world.lookup" => return hub.lookup(params),
@@ -1202,15 +1332,26 @@ fn handle(
         }
     };
     let access = request.access();
-    let outcome = if access > hub.options.access {
+    let outcome = if access > scope.access {
         Err(AgentError::new(
             codes::NOT_PERMITTED,
             format!(
-                "{method} needs access {}; this bridge allows {}",
+                "{method} needs access {}; {} allows {}",
                 access.name(),
-                hub.options.access.name()
+                scope.name,
+                scope.access.name()
             ),
         ))
+    } else if let Some(error) = (access > Access::Read)
+        .then(|| scope_spends(hub, scope, method))
+        .flatten()
+    {
+        Err(error)
+    } else if let Some(why) = (access > Access::Read)
+        .then(|| content_refusal(session, scope, &request))
+        .flatten()
+    {
+        Err(AgentError::new(codes::NOT_PERMITTED, why))
     } else if access > Access::Read
         && !hub
             .budget
@@ -1231,6 +1372,203 @@ fn handle(
     if access > Access::Read {
         hub.audit_action(connection, &session.id, method, rest.as_ref(), &outcome);
     }
+    outcome
+}
+
+/// The scope's own budgets: its actions a minute and the method's, if
+/// it has them; an error when one is spent (counted when not).
+fn scope_spends(hub: &Hub, scope: &crate::agent_policy::Scope, method: &str) -> Option<AgentError> {
+    let now = Instant::now();
+    let mut budgets = hub
+        .scope_budgets
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(per_minute) = scope.actions_per_minute
+        && !budgets.take(&scope.name, per_minute, now)
+    {
+        return Some(AgentError::new(
+            codes::BUDGET_SPENT,
+            format!("{}'s budget ({per_minute} a minute) is spent", scope.name),
+        ));
+    }
+    if let Some(per_minute) = scope.budgets.get(method)
+        && !budgets.take(&format!("{}/{method}", scope.name), *per_minute, now)
+    {
+        return Some(AgentError::new(
+            codes::BUDGET_SPENT,
+            format!(
+                "{}'s budget for {method} ({per_minute} a minute) is spent",
+                scope.name
+            ),
+        ));
+    }
+    None
+}
+
+/// Why the scope's content rules refuse `request`, if they do: no give
+/// to a player, no sale of an item above a value. The rules hold closed:
+/// what cannot be checked is refused under them (a target or an item the
+/// session cannot describe, a goal whose gives or sales are only known as
+/// it runs, adding to or accepting a trade, which is always with a player,
+/// and a typed command line, which could do either).
+fn content_refusal(
+    session: &SessionEntry,
+    scope: &crate::agent_policy::Scope,
+    request: &AgentRequest,
+) -> Option<String> {
+    use ac_runtime::agent_goal::{Goal, QuestStep};
+    fn gives_or_sells(goal: &Goal) -> (bool, bool) {
+        match goal {
+            Goal::Shop(shop) => (false, !shop.sell.is_empty()),
+            Goal::Quest(steps) => steps
+                .iter()
+                .fold((false, false), |(g, s), step| match step {
+                    QuestStep::Give { .. } => (true, s),
+                    QuestStep::Goal(inner) => {
+                        let (ig, is) = gives_or_sells(inner);
+                        (g || ig, s || is)
+                    }
+                    _ => (g, s),
+                }),
+            _ => (false, false),
+        }
+    }
+    let no_gift = scope.never_give_to_players;
+    let sale_limit = scope.max_sell_value;
+    if !no_gift && sale_limit.is_none() {
+        return None;
+    }
+    match request {
+        AgentRequest::Give { target, .. } if no_gift => {
+            let class = ask(session, AgentRequest::Object(*target))
+                .ok()
+                .and_then(|object| text_member(Some(&object), "class").map(str::to_owned));
+            match class.as_deref() {
+                Some("player") => Some(format!("{} never gives to players", scope.name)),
+                Some(_) => None,
+                None => Some(format!(
+                    "{} never gives to players, and the target cannot be told apart from one",
+                    scope.name
+                )),
+            }
+        }
+        AgentRequest::TradeAdd(_) | AgentRequest::TradeAccept if no_gift => Some(format!(
+            "{} never gives to players, and a trade is with a player",
+            scope.name
+        )),
+        AgentRequest::Command(_) => Some(format!(
+            "{} has content rules, and a typed command cannot be checked against them",
+            scope.name
+        )),
+        AgentRequest::Sell(items) => {
+            let maximum = sale_limit?;
+            let inventory = ask(session, AgentRequest::Inventory).ok();
+            let owned: &[Node] = match inventory.as_ref().map(|i| &i.value) {
+                Some(Value::Array(owned)) => owned,
+                _ => {
+                    return Some(format!(
+                        "{} has a sale limit, and the inventory cannot be read",
+                        scope.name
+                    ));
+                }
+            };
+            let id_of = |item: &Node| match &member(item, "id").map(|n| &n.value) {
+                Some(Value::Number(id)) => id.parse::<u32>().ok(),
+                _ => None,
+            };
+            for id in items {
+                let Some(item) = owned.iter().find(|item| id_of(item) == Some(*id)) else {
+                    return Some(format!(
+                        "{} has a sale limit, and item {id} is not in the inventory to be valued",
+                        scope.name
+                    ));
+                };
+                let value = match &member(item, "value").map(|n| &n.value) {
+                    Some(Value::Number(v)) => v.parse::<u64>().ok(),
+                    _ => None,
+                };
+                let name = text_member(Some(item), "name").unwrap_or("an item");
+                match value {
+                    Some(value) if value <= maximum => {}
+                    Some(_) => {
+                        return Some(format!(
+                            "{} never sells an item worth more than {maximum} ({name} is)",
+                            scope.name
+                        ));
+                    }
+                    None => {
+                        return Some(format!(
+                            "{} has a sale limit, and the value of {name} is not known",
+                            scope.name
+                        ));
+                    }
+                }
+            }
+            None
+        }
+        AgentRequest::GoalStart(goal) => {
+            let (gives, sells) = gives_or_sells(goal);
+            if gives && no_gift {
+                Some(format!(
+                    "{} never gives to players, and a goal's give step cannot be checked before it runs",
+                    scope.name
+                ))
+            } else if sells && sale_limit.is_some() {
+                Some(format!(
+                    "{} has a sale limit, and a goal's sales cannot be checked before it runs",
+                    scope.name
+                ))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `agent.pause {paused}`: the agent pauses or resumes itself on a session.
+fn agent_pause(
+    hub: &Hub,
+    connection: u64,
+    scope: &crate::agent_policy::Scope,
+    params: Option<&Node>,
+) -> Result<Node, AgentError> {
+    let session = hub.session(params)?;
+    let outcome = if scope.access < Access::Act {
+        Err(AgentError::new(
+            codes::NOT_PERMITTED,
+            format!(
+                "agent.pause needs access act; {} allows {}",
+                scope.name,
+                scope.access.name()
+            ),
+        ))
+    } else {
+        match bool_member(params, "paused") {
+            None => Err(AgentError::bad_params("paused (true or false) is required")),
+            Some(paused) => {
+                session
+                    .commands
+                    .send(SessionCommand::AgentPause(
+                        ac_runtime::agent::AgentPause::Agent(paused),
+                    ))
+                    .map_err(|_| AgentError::new(codes::NO_SESSION, "the session has ended"))
+                    .map(|()| {
+                        object([
+                            ("ok", boolean(true)),
+                            (
+                                "status",
+                                // The agent lifts only its own pause; one
+                                // the player set stays (an `agent` event
+                                // tells the state).
+                                text(if paused { "paused" } else { "own pause lifted" }),
+                            ),
+                        ])
+                    })
+            }
+        }
+    };
+    hub.audit_action(connection, &session.id, "agent.pause", params, &outcome);
     outcome
 }
 

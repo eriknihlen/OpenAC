@@ -998,6 +998,7 @@ fn wait_relogin(
             Ok(SessionCommand::Detach) => *window = None,
             Ok(SessionCommand::AgentListen(listener)) => agent.listen(listener),
             Ok(SessionCommand::AgentWorld(world)) => agent.set_world(world),
+            Ok(SessionCommand::AgentPause(pause)) => agent.pause(pause),
             Ok(SessionCommand::Agent(call)) => {
                 let _ = call.reply.send(Err(crate::agent::AgentError::new(
                     crate::agent::codes::NO_SESSION,
@@ -1788,6 +1789,9 @@ impl Drive<'_> {
             SessionCommand::AgentWorld(world) => {
                 self.state.plugin_services.agent.set_world(world);
             }
+            SessionCommand::AgentPause(pause) => {
+                self.state.plugin_services.agent.pause(pause);
+            }
             command => {
                 let active = self.flow.phase() == Phase::InWorld;
                 match self
@@ -2295,6 +2299,21 @@ impl Drive<'_> {
     /// as a plugin call made now would be answered; what only the runner
     /// can do (log off, another typed line) is carried out after.
     fn serve_agent(&mut self, call: crate::agent::AgentCall, now: Duration, clocks: Clocks) {
+        // A paused agent, or one whose player has the window open, still
+        // reads but does not act.
+        if call.request.access() > crate::agent::Access::Read
+            && let Some(why) = self
+                .state
+                .plugin_services
+                .agent
+                .blocked(self.attached.is_some())
+        {
+            let _ = call.reply.send(Err(crate::agent::AgentError::new(
+                crate::agent::codes::PAUSED,
+                why,
+            )));
+            return;
+        }
         let in_world = self.flow.phase() == Phase::InWorld;
         let in_stay = crate::plugins::events::in_stay(self.state);
         let mut facts = plugin_facts(&self.flow);

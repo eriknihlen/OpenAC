@@ -197,6 +197,10 @@ pub enum SessionCommand {
     /// The world file the agent's routes are planned through (`None`:
     /// none); kept across reconnects.
     AgentWorld(Option<std::sync::Arc<crate::agent_route::WorldGraph>>),
+    /// Pause or resume the agent, or say whether it may act while a window
+    /// is attached (`/agent pause` at the console, `agent.pause` on the
+    /// bridge).
+    AgentPause(crate::agent::AgentPause),
     /// Reply with [`HostEvent::Objects`](super::HostEvent::Objects): every object the session knows.
     ListObjects,
     /// The player answered a question the client or the server asked

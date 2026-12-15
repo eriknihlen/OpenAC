@@ -87,6 +87,20 @@ struct FightRun {
     max_distance: f32,
 }
 
+impl FightRun {
+    /// After a hold: see [`GoalRun::resume`].
+    fn resume(&mut self, now: Duration) {
+        match &mut self.step {
+            FightStep::Pick | FightStep::Waiting { .. } => {}
+            // The walk and the attack were stopped; the target is not
+            // given up on, it is picked again.
+            FightStep::Approach { .. } | FightStep::Attack { .. } => self.step = FightStep::Pick,
+            FightStep::Mode { since } => *since = now,
+            FightStep::Loot(l) => l.resume(now),
+        }
+    }
+}
+
 /// Where looting stands.
 #[derive(Debug, Clone, PartialEq)]
 enum LootStep {
@@ -206,6 +220,44 @@ pub struct Context<'a> {
 }
 
 impl GoalRun {
+    /// After a hold (the agent paused, or a player at the window): the hold
+    /// stopped the walk and the attack under way, so a step that was
+    /// walking or attacking picks up again from where it chooses its
+    /// target, and the held time does not count against a step's patience.
+    pub fn resume(&mut self, now: Duration) {
+        match &mut self.run {
+            Run::Fight(f) => f.resume(now),
+            Run::Loot(l) => l.resume(now),
+            Run::Shop(s) => match &mut s.step {
+                Some(ShopStep::Travel(route)) => route.resume(now),
+                Some(ShopStep::Approach { .. }) => s.step = None,
+                Some(
+                    ShopStep::Opening { since, .. }
+                    | ShopStep::Selling { since }
+                    | ShopStep::Buying { since },
+                ) => *since = now,
+                None => {}
+            },
+            Run::Travel(route) => {
+                if let Some(route) = route {
+                    route.resume(now);
+                }
+            }
+            Run::Recover(r) => match &mut r.step {
+                RecoverStep::Alive => {}
+                RecoverStep::Travel(route) => route.resume(now),
+                RecoverStep::Loot(l) => l.resume(now),
+                RecoverStep::Rest { since } => *since = now,
+            },
+            Run::Quest(q) => match &mut q.step {
+                QuestRunStep::Next | QuestRunStep::Settle { .. } => {}
+                QuestRunStep::Inner(inner) => inner.resume(now),
+                // The same step begins again: its walk to the object.
+                QuestRunStep::Use { .. } => q.step = QuestRunStep::Next,
+            },
+        }
+    }
+
     /// A goal to start; `died_at` is where the character last died (for
     /// `recover`).
     #[must_use]
@@ -731,6 +783,15 @@ fn attack(
 }
 
 impl LootRun {
+    /// After a hold: see [`GoalRun::resume`].
+    fn resume(&mut self, now: Duration) {
+        match &mut self.step {
+            LootStep::Pick => {}
+            // Not given up on: picked again.
+            LootStep::Approach { .. } => self.step = LootStep::Pick,
+            LootStep::Opening { since, .. } | LootStep::Taking { since, .. } => *since = now,
+        }
+    }
     fn new(goal: LootGoal) -> Self {
         Self {
             goal,

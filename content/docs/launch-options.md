@@ -296,6 +296,8 @@ data, the client's own game actions, and what happens as events. Off unless
 | `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
 | `OPENAC_AGENT_WORLD` | — | A world file for routes: the places (towns, lifestones, vendors, NPCs, portals, dungeons) and the links between them (portals, doors, gems, spells) that `go_to` with a `place` plans through. Read at start and on `world.reload`; the client ships none. |
 | `OPENAC_AGENT_KNOWLEDGE` | — | A knowledge pack for `world.lookup` and `plan`: JSON Lines, one fact a line (`kind`: npc, creature, item, quest, vendor, place or spell; `name`; anything else the pack knows, such as `level`, `places`, `sells`, a quest's `steps`). Read at start and on `knowledge.reload`; the client ships none. |
+| `OPENAC_AGENT_TOKENS` | — | A scopes file, instead of the one token: several tokens, each with its own name, access, budget, method lists, per-method budgets and content rules (below). Must be readable by its owner only (on Linux and macOS: no group or other permission bits, `chmod 600`). With it, `OPENAC_AGENT_TOKEN` and `OPENAC_AGENT_ACCESS` are not needed. |
+| `OPENAC_AGENT_ACT_WITH_WINDOW` | off | `1` lets the agent act while a window is attached to its session. Off, a player at the window always overrides the agent: its actions are refused, and its goal and route wait (the walk and attack under way stop) until the window closes. |
 
 The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
 connections. A connection first sends `auth` with `{"token": ...}` (three
@@ -378,6 +380,37 @@ vendor sells no such thing) it asks: an `ask` event with a question and its
 options (`retry`, `skip`, `stop`; a fight also `wait` and `widen`), answered
 with `goal.answer {choice}`. `goal.status` and `goal.stop` read and end it;
 `stop` ends a goal too.
+
+**Scopes.** A scopes file (`OPENAC_AGENT_TOKENS`) gives each token its own
+rules; the audit lines name the scope (never the token):
+
+```json
+{"tokens": [
+  {"name": "planner", "token": "<24+ characters>", "access": "act",
+   "actions_per_minute": 60, "deny": ["drop", "command"],
+   "budgets": {"give": 5, "vendor.sell": 20},
+   "never_give_to_players": true, "max_sell_value": 5000},
+  {"name": "watcher", "token": "<24+ characters>", "allow": ["state", "objects", "plan"]}
+]}
+```
+
+`allow` (only these methods) and `deny` (never these) name methods the
+bridge offers (a misspelt one is an error); `budgets` are per-method
+actions a minute, beside the scope's `actions_per_minute` and the
+bridge's own. `never_give_to_players` refuses a `give` to a player (asked
+of the session first), `trade.add` and `trade.accept` (a trade is always
+with a player); `max_sell_value` refuses a sale of an item worth more. The
+rules hold closed: a target the session cannot describe, an item it cannot
+value, a goal that could give or sell (its targets are only known as it
+runs) and a typed `command` line are refused under them.
+
+**Pause.** `/agent pause` and `/agent resume` at the console (or the agent
+itself with `agent.pause {"paused": true}`) hold the agent on a session:
+its actions are refused (`-32007`), its goal and route wait, the walk and
+attack under way stop; reads still answer. The agent lifts only its own
+pause: one the player set stays until `/agent resume`. When the hold ends,
+the goal and route take up their step again (a walk starts again from
+where the character stands). An `agent` event tells each change.
 
 `world.lookup {name, kind?, limit?}` answers what the knowledge pack says
 about a name (`facts`) and the objects of that name in view (`seen`).
