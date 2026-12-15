@@ -78,6 +78,7 @@ pub struct Prepared {
     apply_launcher_update: Option<ApplyLauncherUpdate>,
     install_folder: Option<InstallFolderParts>,
     control: Option<control::ControlServer>,
+    agent_bridge: Option<crate::agent_bridge::Bridge>,
     self_update_notice: Option<String>,
     launcher_update_waiting: Option<String>,
 }
@@ -372,6 +373,17 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
         )?),
         None => None,
     };
+    // `OPENAC_LAUNCHER_BRIDGE`: the optional loopback endpoint a fleet agent
+    // manages this launcher's clients through; off unless set, it lives
+    // until the launcher ends.
+    let agent_bridge = {
+        let log = log.clone();
+        crate::agent_bridge::start_from_env(
+            Arc::new(Arc::clone(&shared)),
+            Some(paths.launcher_log_directory()),
+            Arc::new(move |line: &str| log.say(line)),
+        )
+    };
     let install_folder = PathSet::default_root(&ac_host_core::SystemPlatform)
         .ok()
         .map(|default_root| {
@@ -408,6 +420,7 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
         apply_launcher_update,
         install_folder,
         control,
+        agent_bridge,
         self_update_notice,
         launcher_update_waiting: self_update_bootstrap::waiting_update_text(&context.self_updates),
     })
@@ -417,6 +430,7 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
 pub struct Running {
     app: LauncherApp,
     _control: Option<control::ControlServer>,
+    _agent_bridge: Option<crate::agent_bridge::Bridge>,
 }
 
 impl Prepared {
@@ -457,6 +471,7 @@ impl Prepared {
         Running {
             app: LauncherApp::new(window, self.shared, self.script),
             _control: self.control,
+            _agent_bridge: self.agent_bridge,
         }
     }
 }

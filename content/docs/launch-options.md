@@ -316,6 +316,61 @@ server on standard input and output (method dots become underscores, plus an
 `events` tool), for AI clients that start their tools as programs; it reads
 `OPENAC_AGENT_BRIDGE` and `OPENAC_AGENT_TOKEN` to reach the running client.
 
+### The launcher bridge
+
+The same kind of endpoint on the launcher, for a program that manages
+clients (a fleet agent, a test, a script): list the clients, start, stop and
+restart them, and open or close their game windows, through the launcher's
+own orchestration (the window's Play, Stop and mode box). Off unless
+`OPENAC_LAUNCHER_BRIDGE` is set where the launcher is started.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENAC_LAUNCHER_BRIDGE` | off | Where the launcher listens: a port (`47900`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Any address that is not this computer's loopback is refused. A setting that is wrong leaves the bridge off and says why in the launcher's log; the launcher runs on. |
+| `OPENAC_LAUNCHER_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file, and not passed on to the clients the launcher starts. |
+| `OPENAC_LAUNCHER_ACCESS` | `read` | The most a connection may do: `read` (list clients and their status) or `act` (also start, stop, restart, open and close windows). |
+| `OPENAC_LAUNCHER_ACTIONS_PER_MINUTE` | `30` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted. |
+| `OPENAC_LAUNCHER_AUDIT` | `launcher-agent-audit.jsonl` in the launcher's log folder | The audit file: one JSON line per action (taken or refused: time, connection, method, the parameters it takes, outcome), per background stop or restart ending, and per connection's coming, authentication and going. |
+
+The wire is the client bridge's: JSON-RPC 2.0, one JSON object per line both
+ways, at most 4 connections, `auth` first (three wrong tokens close the
+connection), `bridge.info` for the methods and whether this bridge allows
+them. A client is a saved account row, named `<server>/<account>` (one
+session per account at a time):
+
+- `clients`: every row: `id`, `server`, `account`, `character` (the running
+  one, else the row's selection), `characters` (the saved ones),
+  `saved_mode` (`windowed`, `headless`, `character_select`), `state`
+  (`stopped`, `starting`, `running`, `stopping`), `phase` (the session's
+  stage, `in_world` for one), `session`, `headless`, `window_switching_to`,
+  `status` (the line the window shows, from the client's status file),
+  `not_responding` and `bridge_action` (a stop or restart under way).
+- `client.status {id}`: the row and its newest session (status line, start
+  time, exit code and reason, whether it ended gracefully, the server's
+  refusal, whether a stop was asked or forced, the window, plugin notices).
+- `client.start {id, character?, windowed?}`: starts the row's selected
+  character (or another of its saved ones) in its saved mode (or the one
+  asked) and answers once the process runs; refused while the account is
+  active and while the server may still hold it (the answer says how long).
+- `client.stop {id}`: the window's Stop: a graceful logout, then a kill after
+  30 s. It answers at once (`stopping`); `client.finished` reports the end.
+- `client.restart {id}`: stops the running client the same way, then starts
+  the same character in the same mode (windowed or headless as it is now).
+- `client.window {id, open}`: opens or closes a running client's game window
+  without a restart, as the row's mode box does.
+- `events.subscribe`: `event` notifications `{"seq", "t", "kind", "data"}`:
+  `client.changed` (a row as `clients` lists it, whenever it changes) and
+  `client.finished` (`{"action", "ok", "status", "notice", "client"}`).
+
+Every action answers `{"ok", "status", "notice"}` (`started`, `stopping`,
+`stopped`, `restarting`, `switching`, `unchanged`, `running`,
+`not_running`, `busy`, `refused`). No answer, event or audit line carries a
+password, a logon command, a server address or a session document. The
+clients the launcher starts inherit its environment (all but the token), so
+`OPENAC_AGENT_BRIDGE` set where the launcher starts would give every client
+the same port, and only the first could listen: the launcher does not give
+its clients agent bridges of their own yet.
+
 ## Diagnostics
 
 All off by default. Lines go to standard error unless noted; a client the

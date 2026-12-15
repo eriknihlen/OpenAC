@@ -50,8 +50,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use launcher::{
-    ApplyLauncherUpdate, ClosePrompt, LauncherMainTab, LauncherWindow, LauncherWindowParts,
-    RowOptionsChoice, RowOptionsProfile,
+    ApplyLauncherUpdate, ClosePrompt, GRACEFUL_STOP_TIMEOUT, LauncherMainTab, LauncherWindow,
+    LauncherWindowParts, RowOptionsChoice, RowOptionsProfile,
 };
 
 use crate::cancel::{CancelToken, Cancelled};

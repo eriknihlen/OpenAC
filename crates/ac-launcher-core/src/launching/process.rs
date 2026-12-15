@@ -146,6 +146,8 @@ impl SystemChildProcess {
         } else {
             command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
         }
+        // The launcher bridge's token stays with the launcher.
+        command.env_remove(super::LAUNCHER_TOKEN_VARIABLE);
         for (name, value) in &self.spec.environment {
             command.env(name, value);
         }
@@ -397,4 +399,18 @@ fn send_console_stop(pid: u32) -> bool {
 #[cfg(not(any(unix, windows)))]
 fn send_console_stop(_pid: u32) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_never_inherits_the_launcher_bridge_token() {
+        let process = SystemChildProcess::new(LauncherProcessSpec::new("client", Vec::new()));
+        let command = process.command();
+        assert!(command.get_envs().any(|(name, value)| {
+            name == super::super::LAUNCHER_TOKEN_VARIABLE && value.is_none()
+        }));
+    }
 }

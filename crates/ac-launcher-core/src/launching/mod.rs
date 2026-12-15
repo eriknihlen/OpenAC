@@ -28,6 +28,11 @@ pub use supervisor::{
     ProcessSupervisor, ProcessSupervisorFactory, StateListener, StopOutcome, SupervisorError,
 };
 
+/// The launcher bridge's token (the launcher's own `OPENAC_LAUNCHER_TOKEN`).
+/// The launcher passes its environment on to every process it starts, all
+/// but this: a client has no use for the token that manages it.
+pub const LAUNCHER_TOKEN_VARIABLE: &str = "OPENAC_LAUNCHER_TOKEN";
+
 /// The variables every client and windowless host the launcher starts gets,
 /// so a child resolves exactly the folders the launcher itself uses rather
 /// than guessing from a pointer file or whatever the shell exported: the
