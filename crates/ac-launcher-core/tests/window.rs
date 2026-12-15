@@ -187,6 +187,7 @@ fn session(state: LauncherActivityState) -> LauncherSessionSnapshot {
         exit_code: (state == LauncherActivityState::Exited).then_some(0),
         error: None,
         created_at: UNIX_EPOCH,
+        ending: None,
         exit_reason: None,
         exited_gracefully: false,
         server_message: None,

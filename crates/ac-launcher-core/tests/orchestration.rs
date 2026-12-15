@@ -190,6 +190,7 @@ type StartError = Arc<dyn Fn(Option<&str>) -> std::io::Error + Send + Sync>;
 struct FakeSupervisorState {
     state: LauncherSessionState,
     exit_code: Option<i32>,
+    exit_signal: Option<i32>,
     spec: Option<LauncherProcessSpec>,
     password: Option<String>,
     stop_calls: usize,
@@ -216,6 +217,7 @@ impl FakeSupervisor {
             state: Mutex::new(FakeSupervisorState {
                 state: LauncherSessionState::Starting,
                 exit_code: None,
+                exit_signal: None,
                 spec: None,
                 password: None,
                 stop_calls: 0,
@@ -241,6 +243,16 @@ impl FakeSupervisor {
             let mut state = lock(&self.state);
             state.state = LauncherSessionState::Exited;
             state.exit_code = Some(code);
+        }
+        self.publish(LauncherSessionState::Exited);
+    }
+
+    #[cfg(unix)]
+    fn kill_by_signal(&self, signal: i32) {
+        {
+            let mut state = lock(&self.state);
+            state.state = LauncherSessionState::Exited;
+            state.exit_signal = Some(signal);
         }
         self.publish(LauncherSessionState::Exited);
     }
@@ -277,6 +289,10 @@ impl ProcessSupervisor for FakeSupervisor {
 
     fn exit_code(&self) -> Option<i32> {
         lock(&self.state).exit_code
+    }
+
+    fn exit_signal(&self) -> Option<i32> {
+        lock(&self.state).exit_signal
     }
 
     fn subscribe(&self, listener: StateListener) {
@@ -1621,6 +1637,68 @@ fn host_exit_reason_survives_the_later_process_exit_callback() {
     );
 }
 
+// A client killed by a signal has no exit code: the session, its folder and
+// the launcher's log say which signal it was, and that the client log stops.
+#[cfg(unix)]
+#[test]
+fn a_client_killed_by_a_signal_names_the_signal() {
+    use ac_launcher_core::launcher_log::SessionChanges;
+    use ac_launcher_core::window::sessions::describe_status;
+    let root = TempDir::new("orchestrator");
+    let supervisors = Arc::new(FakeSupervisorFactory::default());
+    let orchestrator = create_orchestrator(
+        &root,
+        Setup {
+            supervisors: supervisors.clone(),
+            ..Setup::default()
+        },
+    );
+    launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
+    let log = supervisors.single().spec().output_log_path.unwrap();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "[s1] entered the world\n[s1] cut of").unwrap();
+    supervisors.single().kill_by_signal(9);
+
+    let session = single_session(&orchestrator);
+    assert_eq!(session.state, LauncherActivityState::Exited);
+    assert_eq!(session.exit_code, None);
+    assert_eq!(session.status, "Host process was killed by SIGKILL (9).");
+    assert_eq!(
+        describe_status(&session),
+        "The client was killed by SIGKILL (9) — the server may hold this account for a short \
+         while."
+    );
+    assert!(
+        session
+            .error
+            .unwrap()
+            .starts_with("The client was killed by SIGKILL (9).")
+    );
+
+    // The cause is looked for on another thread.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let session = loop {
+        let session = single_session(&orchestrator);
+        if !session.ending.as_ref().unwrap().hints.is_empty() {
+            break session;
+        }
+        assert!(std::time::Instant::now() < deadline, "no hint came");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let hint = "The client log stops without a clean shutdown.";
+    assert!(session.error.unwrap().contains(hint));
+    let note = std::fs::read_to_string(log.with_file_name("client-exit.txt")).unwrap();
+    assert!(note.contains("killed by SIGKILL (9)"), "{note}");
+    assert!(note.contains(hint), "{note}");
+    let lines = SessionChanges::default().lines(&orchestrator.snapshot().unwrap());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.ends_with("the client's process ended: killed by SIGKILL (9)")),
+        "{lines:?}"
+    );
+}
+
 // Not an OpenAC test: a failed client says why in plain words, not just its
 // exit code; the server's refusal is shown in the server's own words, even
 // when the process is seen to end before the client's report is read.
@@ -2469,6 +2547,7 @@ mod relaunch {
             exit_code: (!live).then_some(0),
             error: None,
             created_at: SystemTime::UNIX_EPOCH + Duration::from_secs(id),
+            ending: None,
             exit_reason: None,
             exited_gracefully: false,
             server_message: None,

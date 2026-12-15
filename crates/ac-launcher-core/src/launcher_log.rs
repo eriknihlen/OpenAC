@@ -144,11 +144,20 @@ fn local_time_text(at: SystemTime, zone: &LocalZone) -> String {
     format!("{date} {}", time.trim_start().replace('-', ":"))
 }
 
+/// What was last told of a session.
+#[derive(Debug, Default)]
+struct Seen {
+    state: Option<String>,
+    ending: Option<String>,
+    error: Option<String>,
+}
+
 /// Words the sessions' changes for the log: a line when a session first
-/// appears, when its state changes, and when its error changes.
+/// appears, when its state changes, when its process ends, and when its
+/// error changes.
 #[derive(Debug, Default)]
 pub struct SessionChanges {
-    seen: HashMap<String, (String, Option<String>)>,
+    seen: HashMap<String, Seen>,
 }
 
 impl SessionChanges {
@@ -161,17 +170,26 @@ impl SessionChanges {
                 .error
                 .clone()
                 .filter(|error| !error.trim().is_empty());
-            let now = (state.clone(), error.clone());
-            let before = self.seen.insert(session.session_id.clone(), now);
-            let (state_changed, error_changed) = match &before {
-                None => (true, error.is_some()),
-                Some((old_state, old_error)) => (*old_state != state, *old_error != error),
-            };
-            if state_changed {
+            let ending = session.ending.as_ref().map(|ending| ending.describe());
+            let seen = self.seen.entry(session.session_id.clone()).or_default();
+            if seen.state.as_ref() != Some(&state) {
                 lines.push(format!("{}: {state}", describe(session)));
+                seen.state = Some(state);
             }
-            if error_changed && let Some(error) = &error {
-                lines.push(format!("{}: {error}", describe(session)));
+            if seen.ending != ending {
+                if let Some(ending) = &ending {
+                    lines.push(format!(
+                        "{}: the client's process ended: {ending}",
+                        describe(session)
+                    ));
+                }
+                seen.ending = ending;
+            }
+            if seen.error != error {
+                if let Some(error) = &error {
+                    lines.push(format!("{}: {error}", describe(session)));
+                }
+                seen.error = error;
             }
         }
         lines

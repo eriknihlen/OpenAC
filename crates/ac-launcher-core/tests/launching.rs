@@ -1521,6 +1521,21 @@ fn a_real_process_is_fed_its_input_and_its_exit_code_captured() {
     assert_eq!(supervisor.exit_code(), Some(5));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_real_process_killed_by_a_signal_names_it() {
+    use nix::sys::signal::{Signal, kill};
+    let supervisor = LauncherProcessSupervisor::system();
+    let mut command = LauncherProcessSpec::new("sleep", vec!["30".into()]);
+    command.supports_console_graceful_stop = false;
+    supervisor.start(&command, None).unwrap();
+    let id = i32::try_from(supervisor.process_id().unwrap()).unwrap();
+    kill(nix::unistd::Pid::from_raw(id), Signal::SIGKILL).unwrap();
+    assert!(wait_for_exited(&supervisor, Duration::from_secs(30)));
+    assert_eq!(supervisor.exit_code(), None);
+    assert_eq!(supervisor.exit_signal(), Some(9));
+}
+
 #[test]
 fn real_child_stderr_is_captured_for_both_child_kinds() {
     for (console_stop, code, prefix) in [(false, "7", "line-"), (true, "9", "native-line-")] {
