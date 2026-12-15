@@ -27,6 +27,7 @@ use ac_plugin::{Caller, PluginEngine, PluginReport, PluginSessionOptions, Sessio
 use crate::communication::{ChatLine, HeldText};
 use crate::session::{Clocks, HostEvent, Outbox, SessionCommand, SessionState};
 
+pub mod agent;
 mod character;
 pub(crate) mod chat;
 mod client;
@@ -720,6 +721,8 @@ pub fn filter_held_chat(plugins: &mut ac_plugin::PluginSession, binding: &mut Pl
     }
 }
 
+#[cfg(test)]
+mod agent_tests;
 #[cfg(test)]
 mod chat_tests;
 #[cfg(test)]

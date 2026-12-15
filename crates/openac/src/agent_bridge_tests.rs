@@ -1,0 +1,361 @@
+//! The agent bridge over a real loopback socket, with a stand-in session
+//! thread that answers the bridge's calls as a session would.
+
+use super::*;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::sync::mpsc::Receiver;
+
+const TOKEN: &str = "a-test-token-long-enough-1234";
+
+fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    let map: HashMap<String, String> = pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    move |name| map.get(name).cloned()
+}
+
+#[test]
+fn the_bridge_is_off_unless_an_address_is_set() {
+    assert_eq!(BridgeOptions::from_env(env(&[]), None), Ok(None));
+    assert_eq!(
+        BridgeOptions::from_env(env(&[(BRIDGE_VARIABLE, " ")]), None),
+        Ok(None)
+    );
+}
+
+#[test]
+fn the_bridge_listens_on_this_computer_only() {
+    for address in [
+        "0.0.0.0:47800",
+        "10.0.0.5:47800",
+        "[::]:47800",
+        "example.org:1",
+    ] {
+        let error = BridgeOptions::from_env(
+            env(&[(BRIDGE_VARIABLE, address), (TOKEN_VARIABLE, TOKEN)]),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains(BRIDGE_VARIABLE), "{address}: {error}");
+    }
+    for (address, expected) in [
+        ("47800", "127.0.0.1:47800"),
+        ("localhost:47801", "127.0.0.1:47801"),
+        ("[::1]:47802", "[::1]:47802"),
+    ] {
+        let options = BridgeOptions::from_env(
+            env(&[(BRIDGE_VARIABLE, address), (TOKEN_VARIABLE, TOKEN)]),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(options.address.to_string(), expected);
+    }
+}
+
+#[test]
+fn a_token_is_required_and_never_shown() {
+    let short = BridgeOptions::from_env(
+        env(&[(BRIDGE_VARIABLE, "47800"), (TOKEN_VARIABLE, "short")]),
+        None,
+    );
+    assert!(short.unwrap_err().contains(TOKEN_VARIABLE));
+    let none = BridgeOptions::from_env(env(&[(BRIDGE_VARIABLE, "47800")]), None);
+    assert!(none.is_err());
+    let options = BridgeOptions::from_env(
+        env(&[(BRIDGE_VARIABLE, "47800"), (TOKEN_VARIABLE, TOKEN)]),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!format!("{options:?}").contains(TOKEN));
+}
+
+#[test]
+fn defaults_are_read_access_a_budget_and_the_audit_in_the_log_folder() {
+    let options = BridgeOptions::from_env(
+        env(&[(BRIDGE_VARIABLE, "47800"), (TOKEN_VARIABLE, TOKEN)]),
+        Some(PathBuf::from("logs")),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(options.access, Access::Read);
+    assert_eq!(options.actions_per_minute, DEFAULT_BUDGET);
+    assert_eq!(
+        options.audit,
+        Some(PathBuf::from("logs").join(DEFAULT_AUDIT_FILE))
+    );
+    let options = BridgeOptions::from_env(
+        env(&[
+            (BRIDGE_VARIABLE, "47800"),
+            (TOKEN_VARIABLE, TOKEN),
+            (ACCESS_VARIABLE, "ACT"),
+            (BUDGET_VARIABLE, "10"),
+            (AUDIT_VARIABLE, "/tmp/a.jsonl"),
+        ]),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(options.access, Access::Act);
+    assert_eq!(options.actions_per_minute, 10);
+    assert_eq!(options.audit, Some(PathBuf::from("/tmp/a.jsonl")));
+    for (name, value) in [(ACCESS_VARIABLE, "admin"), (BUDGET_VARIABLE, "0")] {
+        let result = BridgeOptions::from_env(
+            env(&[
+                (BRIDGE_VARIABLE, "47800"),
+                (TOKEN_VARIABLE, TOKEN),
+                (name, value),
+            ]),
+            None,
+        );
+        assert!(result.is_err(), "{name}={value}");
+    }
+}
+
+#[test]
+fn tokens_compare_whole() {
+    assert!(same_token(TOKEN, TOKEN));
+    assert!(!same_token("a-test-token-long-enough-1235", TOKEN));
+    assert!(!same_token("", TOKEN));
+    assert!(!same_token(&format!("{TOKEN}x"), TOKEN));
+}
+
+#[test]
+fn the_budget_refills_as_the_minute_passes() {
+    let mut budget = Budget::new(2);
+    let start = Instant::now();
+    assert!(budget.take(start));
+    assert!(budget.take(start + Duration::from_secs(1)));
+    assert!(!budget.take(start + Duration::from_secs(2)));
+    assert!(budget.take(start + Duration::from_secs(60)));
+    assert!(!budget.take(start + Duration::from_secs(60)));
+}
+
+/// A stand-in session: answers every call with what it was asked, and
+/// hands the test the bridge's event listener.
+fn stand_in_session() -> (Sender<SessionCommand>, Receiver<Sender<AgentFeed>>) {
+    let (commands, from_bridge) = mpsc::channel::<SessionCommand>();
+    let (listener_to, listener) = mpsc::channel();
+    std::thread::spawn(move || {
+        for command in from_bridge {
+            match command {
+                SessionCommand::AgentListen(Some(feed)) => {
+                    let _ = listener_to.send(feed);
+                }
+                SessionCommand::Agent(call) => {
+                    let answer = match call.request {
+                        AgentRequest::State => object([("in_world", boolean(true))]),
+                        other => object([
+                            ("ok", boolean(true)),
+                            ("status", text("started")),
+                            ("asked", text(&format!("{other:?}"))),
+                        ]),
+                    };
+                    let _ = call.reply.send(Ok(answer));
+                }
+                _ => {}
+            }
+        }
+    });
+    (commands, listener)
+}
+
+struct Client {
+    writer: TcpStream,
+    reader: BufReader<TcpStream>,
+    next: u64,
+}
+
+impl Client {
+    fn connect(address: SocketAddr) -> Self {
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        Self {
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            writer: stream,
+            next: 0,
+        }
+    }
+
+    fn line(&mut self) -> Node {
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        ac_host::json::parse(line.as_bytes()).unwrap_or_else(|e| panic!("{e}: {line}"))
+    }
+
+    fn call(&mut self, method: &str, params: &str) -> Node {
+        self.next += 1;
+        writeln!(
+            self.writer,
+            r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
+            self.next
+        )
+        .unwrap();
+        // Events may come first; the answer carries the id.
+        loop {
+            let answer = self.line();
+            if member(&answer, "id").map(to_line) == Some(self.next.to_string()) {
+                return answer;
+            }
+        }
+    }
+}
+
+fn error_code(answer: &Node) -> Option<i32> {
+    match &member(member(answer, "error")?, "code")?.value {
+        Value::Number(n) => n.parse().ok(),
+        _ => None,
+    }
+}
+
+fn audit_path(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "openac-agent-{name}-{}-{nanos}.jsonl",
+        std::process::id()
+    ))
+}
+
+fn bridge(
+    access: Access,
+    budget: u32,
+    audit: &std::path::Path,
+) -> (Bridge, Receiver<Sender<AgentFeed>>) {
+    let (session, listener) = stand_in_session();
+    let options = BridgeOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        token: TOKEN.to_owned(),
+        access,
+        audit: Some(audit.to_owned()),
+        actions_per_minute: budget,
+    };
+    let bridge = start(options, vec![("alpha".to_owned(), session)]).unwrap();
+    (bridge, listener)
+}
+
+#[test]
+fn nothing_is_answered_before_the_token() {
+    let audit = audit_path("auth");
+    let (bridge, _listener) = bridge(Access::Read, 10, &audit);
+    let mut client = Client::connect(bridge.address);
+    let answer = client.call("state", "{}");
+    assert_eq!(error_code(&answer), Some(codes::NOT_AUTHENTICATED));
+    let answer = client.call("auth", r#"{"token":"wrong-token-wrong-token-wrong"}"#);
+    assert_eq!(error_code(&answer), Some(codes::NOT_AUTHENTICATED));
+    let answer = client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    assert!(member(&answer, "result").is_some(), "{}", to_line(&answer));
+    let answer = client.call("state", "{}");
+    assert_eq!(
+        to_line(member(&answer, "result").unwrap()),
+        r#"{"in_world":true}"#
+    );
+    // The token is in no audit line.
+    let written = std::fs::read_to_string(&audit).unwrap();
+    assert!(written.contains("authentication refused"));
+    assert!(written.contains("\"authenticated\""));
+    assert!(!written.contains(TOKEN));
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn three_wrong_tokens_close_the_connection() {
+    let audit = audit_path("close");
+    let (bridge, _listener) = bridge(Access::Read, 10, &audit);
+    let mut client = Client::connect(bridge.address);
+    for _ in 0..3 {
+        let answer = client.call("auth", r#"{"token":"nope"}"#);
+        assert_eq!(error_code(&answer), Some(codes::NOT_AUTHENTICATED));
+    }
+    let mut rest = String::new();
+    assert_eq!(client.reader.read_line(&mut rest).unwrap_or(0), 0);
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn read_access_refuses_actions_and_audits_them() {
+    let audit = audit_path("read");
+    let (bridge, _listener) = bridge(Access::Read, 10, &audit);
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let answer = client.call("give", r#"{"item":5,"target":6}"#);
+    assert_eq!(error_code(&answer), Some(codes::NOT_PERMITTED));
+    let answer = client.call("objects", r#"{"max_distance":10,"session":"alpha"}"#);
+    assert!(member(&answer, "result").is_some(), "{}", to_line(&answer));
+    let answer = client.call("state", r#"{"session":"beta"}"#);
+    assert_eq!(error_code(&answer), Some(codes::NO_SESSION));
+    let written = std::fs::read_to_string(&audit).unwrap();
+    let give: Vec<&str> = written.lines().filter(|l| l.contains("\"give\"")).collect();
+    assert_eq!(give.len(), 1, "{written}");
+    assert!(give[0].contains(&codes::NOT_PERMITTED.to_string()));
+    // Reads are not audited.
+    assert!(!written.contains("\"objects\""));
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn actions_reach_the_session_within_the_budget() {
+    let audit = audit_path("act");
+    let (bridge, _listener) = bridge(Access::Act, 1, &audit);
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let answer = client.call("give", r#"{"item":5,"target":6,"amount":2}"#);
+    let result = to_line(member(&answer, "result").unwrap());
+    assert!(result.contains("Give"), "{result}");
+    // The budget of one a minute is spent; reads still work.
+    let answer = client.call("drop", r#"{"item":5}"#);
+    assert_eq!(error_code(&answer), Some(codes::BUDGET_SPENT));
+    assert!(member(&client.call("state", "{}"), "result").is_some());
+    // A command line needs more than act.
+    let answer = client.call("command", r#"{"line":"/vt start"}"#);
+    assert_eq!(error_code(&answer), Some(codes::NOT_PERMITTED));
+    let written = std::fs::read_to_string(&audit).unwrap();
+    assert_eq!(
+        written.lines().filter(|l| l.contains("\"method\"")).count(),
+        3,
+        "{written}"
+    );
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn info_lists_the_methods_and_what_is_allowed() {
+    let audit = audit_path("info");
+    let (bridge, _listener) = bridge(Access::Act, 10, &audit);
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let info = to_line(member(&client.call("bridge.info", "{}"), "result").unwrap());
+    assert!(info.contains(r#""access":"act""#), "{info}");
+    assert!(info.contains(r#""sessions":["alpha"]"#), "{info}");
+    assert!(info.contains(r#""name":"command","access":"command","allowed":false"#));
+    assert!(info.contains(r#""name":"go_to","access":"act","allowed":true"#));
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn subscribers_hear_the_sessions_events() {
+    let audit = audit_path("events");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let feed = listener.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let answer = client.call("events.subscribe", "{}");
+    assert!(member(&answer, "result").is_some(), "{}", to_line(&answer));
+    feed.send(AgentFeed::Status("You are too encumbered.".into()))
+        .unwrap();
+    let event = client.line();
+    let line = to_line(&event);
+    assert!(line.contains(r#""method":"event""#), "{line}");
+    assert!(line.contains(r#""session":"alpha""#), "{line}");
+    assert!(line.contains(r#""kind":"status""#), "{line}");
+    assert!(line.contains("encumbered"), "{line}");
+    let _ = std::fs::remove_file(&audit);
+}

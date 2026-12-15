@@ -615,7 +615,14 @@ fn run(
                 generation = generation.next();
                 lifecycle.report(Lifecycle::stopped(generation));
                 let error = error.to_string();
-                if !retry_later(&mut recovery, error, commands, events, &mut waiting_window) {
+                if !retry_later(
+                    &mut recovery,
+                    error,
+                    commands,
+                    events,
+                    &mut waiting_window,
+                    &mut state.plugin_services.agent,
+                ) {
                     break Ok(());
                 }
                 continue;
@@ -782,7 +789,13 @@ fn run(
                 if window_after.is_some() {
                     waiting_window = window_after;
                 }
-                if !wait_relogin(&mut recovery, commands, events, &mut waiting_window) {
+                if !wait_relogin(
+                    &mut recovery,
+                    commands,
+                    events,
+                    &mut waiting_window,
+                    &mut state.plugin_services.agent,
+                ) {
                     break Ok(());
                 }
             }
@@ -791,7 +804,14 @@ fn run(
                 if window_after.is_some() {
                     waiting_window = window_after;
                 }
-                if !retry_later(&mut recovery, error, commands, events, &mut waiting_window) {
+                if !retry_later(
+                    &mut recovery,
+                    error,
+                    commands,
+                    events,
+                    &mut waiting_window,
+                    &mut state.plugin_services.agent,
+                ) {
                     break Ok(());
                 }
             }
@@ -939,13 +959,14 @@ fn retry_later(
     commands: &Receiver<SessionCommand>,
     events: &Sender<HostEvent>,
     window: &mut Option<Presentation>,
+    agent: &mut crate::plugins::agent::AgentListener,
 ) -> bool {
     recovery.attempt_failed(Instant::now());
     let _ = events.send(HostEvent::Relogin(Relogin::AttemptFailed {
         error,
         after: recovery.interval(),
     }));
-    wait_relogin(recovery, commands, events, window)
+    wait_relogin(recovery, commands, events, window, agent)
 }
 
 /// Wait for the next attempt to log in again. A shutdown (or the host going
@@ -958,6 +979,7 @@ fn wait_relogin(
     commands: &Receiver<SessionCommand>,
     events: &Sender<HostEvent>,
     window: &mut Option<Presentation>,
+    agent: &mut crate::plugins::agent::AgentListener,
 ) -> bool {
     loop {
         let now = Instant::now();
@@ -974,6 +996,13 @@ fn wait_relogin(
                 *window = Some(Presentation { to, remote: true });
             }
             Ok(SessionCommand::Detach) => *window = None,
+            Ok(SessionCommand::AgentListen(listener)) => agent.listen(listener),
+            Ok(SessionCommand::Agent(call)) => {
+                let _ = call.reply.send(Err(crate::agent::AgentError::new(
+                    crate::agent::codes::NO_SESSION,
+                    "the connection to the server was lost; the session is waiting to log in again",
+                )));
+            }
             Ok(_) => {
                 let _ = events.send(HostEvent::CommandRefused(
                     "the connection to the server was lost: the request waits until the \
@@ -1460,6 +1489,7 @@ impl Drive<'_> {
             && !self.plugin_feed_closed
         {
             for event in crate::plugins::events::objects_changed(self.state, &changes) {
+                self.state.plugin_services.agent.hear_event(&event);
                 plugins.queue_event(event);
             }
         }
@@ -1749,6 +1779,10 @@ impl Drive<'_> {
                 }
             }
             SessionCommand::Lifecycle(command) => self.lifecycle_command(command, now),
+            SessionCommand::Agent(call) => self.serve_agent(call, now, clocks),
+            SessionCommand::AgentListen(listener) => {
+                self.state.plugin_services.agent.listen(listener);
+            }
             command => {
                 let active = self.flow.phase() == Phase::InWorld;
                 match self
@@ -2065,11 +2099,16 @@ impl Drive<'_> {
                     plugins.queue_event(event);
                 }
                 for event in crate::plugins::events::host_events(self.state, &host_events) {
+                    self.state.plugin_services.agent.hear_event(&event);
                     plugins.queue_event(event);
                 }
             }
             self.state.plugin_services.chat.published();
         }
+        self.state
+            .plugin_services
+            .agent
+            .hear_host_events(&host_events);
         send_all(host_events, self.events);
     }
 
@@ -2114,6 +2153,7 @@ impl Drive<'_> {
         if !self.plugin_feed_closed {
             let listening = in_world && self.flow.login_complete_sent();
             for event in crate::plugins::events::follow(self.state, in_world, listening) {
+                self.state.plugin_services.agent.hear_event(&event);
                 plugins.queue_event(event);
             }
             for (owner, event) in crate::plugins::navigation::follow_previews(self.state) {
@@ -2205,6 +2245,42 @@ impl Drive<'_> {
         }
     }
 
+    /// Answers an agent bridge request through the plugin API's functions,
+    /// as a plugin call made now would be answered; what only the runner
+    /// can do (log off, another typed line) is carried out after.
+    fn serve_agent(&mut self, call: crate::agent::AgentCall, now: Duration, clocks: Clocks) {
+        let in_world = self.flow.phase() == Phase::InWorld;
+        let in_stay = crate::plugins::events::in_stay(self.state);
+        let mut facts = plugin_facts(&self.flow);
+        facts.in_world = in_stay;
+        let character = if in_stay {
+            stay_character(&self.flow).or_else(|| self.stay_character.clone())
+        } else {
+            None
+        };
+        let mut binding = PluginBinding {
+            state: &mut *self.state,
+            events: self.events,
+            window_attached: self.attached.is_some(),
+            character,
+            wall_unix_ms: clocks.wall_unix_ms,
+            link: Some(crate::plugins::Link {
+                outbox: self.flow.outbox_mut(),
+                active: in_world,
+                clocks,
+            }),
+            facts,
+            deferred: Vec::new(),
+        };
+        let reply = crate::plugins::agent::serve(&mut binding, call.request);
+        let deferred = std::mem::take(&mut binding.deferred);
+        // The asker may have stopped waiting.
+        let _ = call.reply.send(reply);
+        for command in deferred {
+            self.dispatch(command, now, clocks);
+        }
+    }
+
     /// The character's stay in the world ends (a stop, a confirmed log off,
     /// a lost or ended connection): what the session has to tell is
     /// published first, then the plugins hear the leaving now (pending
@@ -2221,6 +2297,7 @@ impl Drive<'_> {
             return;
         };
         for event in crate::plugins::events::leave(self.state) {
+            self.state.plugin_services.agent.hear_event(&event);
             plugins.queue_event(event);
         }
         let attached = self.attached.is_some();

@@ -1,5 +1,7 @@
 //! The openAC client. Runs game sessions; a window can attach later.
 
+mod agent_bridge;
+mod agent_mcp;
 mod console;
 mod crash;
 mod graphics;
@@ -69,6 +71,13 @@ fn main() -> ExitCode {
                 ExitCode::from(EXIT_SESSION_FAILED)
             }
         };
+    }
+    // The agent bridge as an MCP server on standard input and output, for
+    // an AI client to start: it talks to a running client's bridge.
+    if let [verb] = arguments.as_slice()
+        && verb == agent_mcp::VERB
+    {
+        return agent_mcp::run();
     }
     // The plugin API versions this client loads, as the `plugin-api.json`
     // its release carries beside it (the launcher judges plugins by it).
@@ -269,6 +278,18 @@ fn run_session(
         log.warn(&format!("Ctrl+C will not log off gracefully: {error}"));
     }
     spawn_console(handle.commands(), window, prefs);
+    // The agent bridge, when the environment turns it on; the session is
+    // named after the character asked for.
+    let _agent_bridge = agent_bridge::start_from_env(
+        vec![(
+            options
+                .character
+                .clone()
+                .unwrap_or_else(|| "session".to_owned()),
+            handle.commands(),
+        )],
+        paths.as_ref().map(ac_host::PathSet::logs_directory),
+    );
 
     let mut in_world_since: Option<Instant> = None;
     let mut shutdown_sent = false;

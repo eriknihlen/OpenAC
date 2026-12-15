@@ -112,6 +112,8 @@ pub struct PluginServices {
     /// Each plugin's CPU baseline for `host_process_stats`, from its
     /// previous call; dropped when it unloads.
     pub(super) cpu_meters: HashMap<String, ac_host::process_stats::CpuMeter>,
+    /// The agent bridge's listener, if one listens.
+    pub(crate) agent: super::agent::AgentListener,
 }
 
 /// Activations a plugin started and has not heard the end of.
@@ -191,6 +193,7 @@ impl Default for PluginServices {
             chat: super::chat::ChatWatch::default(),
             window_minimized: false,
             peers: super::peer_link::PeerLink::default(),
+            agent: super::agent::AgentListener::default(),
         }
     }
 }

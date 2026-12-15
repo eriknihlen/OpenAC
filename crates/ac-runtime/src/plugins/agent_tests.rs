@@ -1,0 +1,167 @@
+//! The agent bridge's requests against the runtime owners, through the
+//! same binding the plugin tests use.
+
+use std::sync::mpsc;
+
+use ac_plugin::abi::Event;
+use ac_plugin::abi::world::{ObjectChange, ObjectChangeKind};
+
+use super::agent::{AgentListener, serve};
+use super::tests::{PLAYER, in_world, with_binding};
+use super::*;
+use crate::agent::{AgentFeed, AgentRequest, GoToTarget, to_line};
+use crate::communication::CommunicationPaths;
+use crate::session::Outbox;
+
+fn line(binding: &mut PluginBinding<'_>, request: AgentRequest) -> String {
+    to_line(&serve(binding, request).expect("answered"))
+}
+
+#[test]
+fn state_names_the_character_in_the_world() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let answer = line(b, AgentRequest::State);
+        assert!(
+            answer.starts_with(r#"{"in_world":true,"character":{"id":"#),
+            "{answer}"
+        );
+        assert!(answer.contains(&format!(r#""id":{PLAYER}"#)), "{answer}");
+        // Nothing is open and nothing is selected.
+        assert!(answer.contains(r#""question":null"#), "{answer}");
+        assert!(answer.contains(r#""vendor":null"#), "{answer}");
+        assert!(
+            answer.contains(r#""selection":{"selected":null"#),
+            "{answer}"
+        );
+    });
+}
+
+#[test]
+fn character_reads_the_ranks_and_experience_the_plugins_read() {
+    // The fixture character of the plugin tests: melee defence (6) at 37
+    // ranks and 4242 spent, endurance (2) at 11 ranks and 1234 spent.
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let answer = line(b, AgentRequest::Character);
+        assert!(
+            answer.contains(r#""id":6,"name":"#)
+                && answer.contains(r#""ranks":37,"xp_spent":4242"#),
+            "{answer}"
+        );
+        assert!(answer.contains(r#""ranks":11,"xp_spent":1234"#), "{answer}");
+    });
+}
+
+#[test]
+fn before_the_world_actions_are_unavailable_and_reads_are_empty() {
+    let mut state = SessionState::new(CommunicationPaths::default());
+    let (events, _host) = mpsc::channel();
+    let mut binding = PluginBinding::offline(&mut state, &events, 0);
+    let answer = line(&mut binding, AgentRequest::State);
+    assert!(
+        answer.starts_with(r#"{"in_world":false,"character":null"#),
+        "{answer}"
+    );
+    assert_eq!(line(&mut binding, AgentRequest::Inventory), "[]");
+    let give = line(
+        &mut binding,
+        AgentRequest::Give {
+            item: 1,
+            target: 2,
+            amount: 0,
+        },
+    );
+    assert!(
+        give.starts_with(r#"{"ok":false,"status":"unavailable""#),
+        "{give}"
+    );
+    let walk = line(
+        &mut binding,
+        AgentRequest::GoTo {
+            target: GoToTarget::Object(5),
+            arrival: 1.0,
+        },
+    );
+    assert!(walk.starts_with(r#"{"ok":false"#), "{walk}");
+    assert!(binding.deferred.is_empty());
+}
+
+#[test]
+fn an_answer_needs_an_open_question() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let answer = line(
+            b,
+            AgentRequest::Answer {
+                accept: true,
+                context: None,
+            },
+        );
+        assert_eq!(
+            answer,
+            r#"{"ok":false,"status":"unavailable","notice":"no question is open"}"#
+        );
+    });
+}
+
+#[test]
+fn speech_goes_to_the_server() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let answer = line(b, AgentRequest::Say("hello".into()));
+        assert!(
+            answer.starts_with(r#"{"ok":true,"status":"sent""#),
+            "{answer}"
+        );
+    });
+    assert!(!outbox.is_empty(), "the speech went out");
+}
+
+#[test]
+fn a_spell_named_that_does_not_exist_is_a_bad_request() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let error = serve(
+            b,
+            AgentRequest::Cast {
+                spell: crate::agent::SpellRef::Name("No Such Spell".into()),
+                target: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, crate::agent::codes::BAD_PARAMS);
+    });
+}
+
+#[test]
+fn the_listener_hears_events_but_not_the_plugins_chat_copy() {
+    let mut listener = AgentListener::default();
+    // Nobody listens: nothing is kept.
+    listener.hear_event(&Event::LoginComplete);
+    let (to, heard) = mpsc::channel();
+    listener.listen(Some(to));
+    listener.hear_event(&Event::ObjectChanged(ObjectChange {
+        object_id: 9,
+        kind: ObjectChangeKind::Created,
+        ..ObjectChange::default()
+    }));
+    listener.hear_event(&Event::StatusTextReceived("twice".into()));
+    listener.hear_host_events(&[crate::session::HostEvent::StatusNotice {
+        sequence: 1,
+        text: "once".into(),
+    }]);
+    let got: Vec<AgentFeed> = heard.try_iter().collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(matches!(&got[0], AgentFeed::Plugin(e) if matches!(**e, Event::ObjectChanged(_))));
+    assert!(matches!(&got[1], AgentFeed::Status(t) if t == "once"));
+    // A listener that has gone is forgotten.
+    drop(heard);
+    listener.hear_event(&Event::LoginComplete);
+    assert!(!listener.is_listening());
+}

@@ -1,0 +1,836 @@
+//! The agent bridge: a program on this computer (an AI agent, a test, a
+//! script) reads the sessions of this client and acts in them, through a
+//! small JSON-RPC 2.0 endpoint.
+//!
+//! Off unless `OPENAC_AGENT_BRIDGE` names a loopback address to listen on.
+//! Every connection first presents the token from `OPENAC_AGENT_TOKEN`
+//! (`auth`); the token is never written anywhere. What a connection may do
+//! is capped by `OPENAC_AGENT_ACCESS` (`read`, the default; `act`; or
+//! `command`), actions are limited to `OPENAC_AGENT_ACTIONS_PER_MINUTE`
+//! (default 120), and every action, refused or not, is appended to the
+//! audit file (`OPENAC_AGENT_AUDIT`, default `agent-audit.jsonl` in the log
+//! folder).
+//!
+//! The wire is one JSON object per line, both ways: requests and answers
+//! as JSON-RPC 2.0, and, after `events.subscribe`, `event` notifications.
+//! The requests a session answers are [`ac_runtime::agent::METHODS`]; the
+//! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`
+//! and `events.unsubscribe`. A request names its session with a `session`
+//! parameter, which may be left out when the client runs one.
+
+use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ac_host::json::{Member, Node, Value};
+use ac_runtime::agent::{
+    AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentError, AgentFeed, AgentRequest, EventFilter,
+    METHODS, ParamKind, array, boolean, codes, feed_event, integer, null, object, text, to_line,
+};
+use ac_runtime::session::SessionCommand;
+
+use crate::stdio::errln;
+
+/// Turns the bridge on: the loopback address (or just the port, on
+/// 127.0.0.1) to listen on.
+pub(crate) const BRIDGE_VARIABLE: &str = "OPENAC_AGENT_BRIDGE";
+/// The token every connection presents first.
+pub(crate) const TOKEN_VARIABLE: &str = "OPENAC_AGENT_TOKEN";
+/// The most a connection may do: `read`, `act` or `command`.
+pub(crate) const ACCESS_VARIABLE: &str = "OPENAC_AGENT_ACCESS";
+/// Where the audit lines go.
+pub(crate) const AUDIT_VARIABLE: &str = "OPENAC_AGENT_AUDIT";
+/// How many actions all connections together may take in a minute.
+pub(crate) const BUDGET_VARIABLE: &str = "OPENAC_AGENT_ACTIONS_PER_MINUTE";
+
+/// The shortest token accepted: long enough that it cannot be guessed by
+/// trying.
+const MINIMUM_TOKEN_LENGTH: usize = 24;
+/// Actions a minute when the setting is left out.
+const DEFAULT_BUDGET: u32 = 120;
+/// Connections at once.
+const MAX_CONNECTIONS: usize = 4;
+/// The longest request line read, bytes.
+const MAX_LINE: usize = 64 * 1024;
+/// How long a request waits for its session's answer.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(5);
+/// Wrong tokens before a connection is closed.
+const MAX_AUTH_FAILURES: u32 = 3;
+/// The bridge's own protocol version, beside the request vocabulary's.
+const BRIDGE_VERSION: u32 = 1;
+
+/// The audit file's name in the log folder when none is set.
+pub(crate) const DEFAULT_AUDIT_FILE: &str = "agent-audit.jsonl";
+
+/// The bridge's settings, from the environment.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct BridgeOptions {
+    /// Where it listens (always a loopback address).
+    pub address: SocketAddr,
+    token: String,
+    /// The most a connection may do.
+    pub access: Access,
+    /// Where the audit lines go (none: not kept).
+    pub audit: Option<PathBuf>,
+    /// Actions a minute, all connections together.
+    pub actions_per_minute: u32,
+}
+
+impl std::fmt::Debug for BridgeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BridgeOptions")
+            .field("address", &self.address)
+            .field("token", &"(hidden)")
+            .field("access", &self.access)
+            .field("audit", &self.audit)
+            .field("actions_per_minute", &self.actions_per_minute)
+            .finish()
+    }
+}
+
+impl BridgeOptions {
+    /// The settings `read` finds (an environment variable lookup), none
+    /// when the bridge is off; `logs` is the log folder the audit file
+    /// goes to by default.
+    ///
+    /// # Errors
+    /// A setting that is there but wrong: the bridge stays off and the
+    /// session runs on.
+    pub(crate) fn from_env(
+        read: impl Fn(&str) -> Option<String>,
+        logs: Option<PathBuf>,
+    ) -> Result<Option<Self>, String> {
+        let Some(address) = read(BRIDGE_VARIABLE).filter(|a| !a.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let address = parse_address(address.trim())?;
+        let token = read(TOKEN_VARIABLE).unwrap_or_default();
+        if token.trim().chars().count() < MINIMUM_TOKEN_LENGTH {
+            return Err(format!(
+                "{TOKEN_VARIABLE} must be set to a token of at least {MINIMUM_TOKEN_LENGTH} characters"
+            ));
+        }
+        let access = match read(ACCESS_VARIABLE).filter(|a| !a.trim().is_empty()) {
+            None => Access::Read,
+            Some(level) => Access::parse(&level)
+                .ok_or_else(|| format!("{ACCESS_VARIABLE} must be read, act or command"))?,
+        };
+        let audit = match read(AUDIT_VARIABLE).filter(|a| !a.trim().is_empty()) {
+            Some(path) => Some(PathBuf::from(path.trim())),
+            None => logs.map(|logs| logs.join(DEFAULT_AUDIT_FILE)),
+        };
+        let actions_per_minute = match read(BUDGET_VARIABLE).filter(|b| !b.trim().is_empty()) {
+            None => DEFAULT_BUDGET,
+            Some(value) => value
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| format!("{BUDGET_VARIABLE} must be a whole number above 0"))?,
+        };
+        Ok(Some(Self {
+            address,
+            token: token.trim().to_owned(),
+            access,
+            audit,
+            actions_per_minute,
+        }))
+    }
+}
+
+/// `127.0.0.1:47800`, `[::1]:47800`, `localhost:47800` or `47800`; only a
+/// loopback address is accepted, so nothing off this computer can reach
+/// the bridge.
+pub(crate) fn parse_address(text: &str) -> Result<SocketAddr, String> {
+    let address = if let Ok(port) = text.parse::<u16>() {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+    } else if let Some(port) = text.strip_prefix("localhost:") {
+        let port = port
+            .parse::<u16>()
+            .map_err(|_| format!("{BRIDGE_VARIABLE}: {text} is not an address"))?;
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+    } else {
+        text.parse::<SocketAddr>()
+            .map_err(|_| format!("{BRIDGE_VARIABLE}: {text} is not an address"))?
+    };
+    if !address.ip().is_loopback() {
+        return Err(format!(
+            "{BRIDGE_VARIABLE}: the agent bridge listens on this computer only (127.0.0.1 or ::1)"
+        ));
+    }
+    Ok(address)
+}
+
+/// Two texts compared in time that depends only on their lengths.
+fn same_token(given: &str, expected: &str) -> bool {
+    let (a, b) = (given.as_bytes(), expected.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Actions taken in the last minute.
+#[derive(Debug)]
+struct Budget {
+    per_minute: u32,
+    taken: VecDeque<Instant>,
+}
+
+impl Budget {
+    fn new(per_minute: u32) -> Self {
+        Self {
+            per_minute,
+            taken: VecDeque::new(),
+        }
+    }
+
+    /// Whether one more action fits at `now`; it is counted when it does.
+    fn take(&mut self, now: Instant) -> bool {
+        while self
+            .taken
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60))
+        {
+            self.taken.pop_front();
+        }
+        if self.taken.len() >= usize::try_from(self.per_minute).unwrap_or(usize::MAX) {
+            return false;
+        }
+        self.taken.push_back(now);
+        true
+    }
+}
+
+/// The audit file: one JSON line per action and per connection's coming,
+/// authentication and going.
+#[derive(Debug)]
+struct Audit {
+    path: Option<PathBuf>,
+    reported: bool,
+}
+
+impl Audit {
+    fn write(&mut self, entry: &Node) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let mut line = to_line(entry);
+        line.push('\n');
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| OpenOptions::new().create(true).append(true).open(path))
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+        match written {
+            Ok(()) => self.reported = false,
+            Err(error) if !self.reported => {
+                self.reported = true;
+                errln!(
+                    "agent bridge: the audit file {} cannot be written: {error}",
+                    path.display()
+                );
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+fn unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// A connection's writing half, shared by its answers and its events.
+type Writer = Arc<Mutex<TcpStream>>;
+
+fn send_line(writer: &Writer, node: &Node) -> bool {
+    let mut line = to_line(node);
+    line.push('\n');
+    let mut stream = writer.lock().unwrap_or_else(PoisonError::into_inner);
+    stream.write_all(line.as_bytes()).is_ok()
+}
+
+/// Someone listening to a session's events.
+struct Subscriber {
+    connection: u64,
+    writer: Writer,
+    filter: EventFilter,
+}
+
+/// One session the bridge reaches.
+struct SessionEntry {
+    id: String,
+    commands: Sender<SessionCommand>,
+    subscribers: Arc<Mutex<Vec<Subscriber>>>,
+}
+
+/// What every connection shares.
+struct Hub {
+    options: BridgeOptions,
+    sessions: Vec<SessionEntry>,
+    audit: Mutex<Audit>,
+    budget: Mutex<Budget>,
+    connections: AtomicUsize,
+    next_connection: AtomicU64,
+}
+
+/// The bridge, listening. It runs until the process ends.
+#[derive(Debug)]
+pub(crate) struct Bridge {
+    /// Where it listens (the port the system chose, for port 0).
+    pub address: SocketAddr,
+}
+
+/// Starts the bridge for `sessions` (id, commands), when the environment
+/// turns it on; a bridge that cannot start says why and the sessions run
+/// on without it.
+pub(crate) fn start_from_env(
+    sessions: Vec<(String, Sender<SessionCommand>)>,
+    logs: Option<PathBuf>,
+) -> Option<Bridge> {
+    match BridgeOptions::from_env(|name| std::env::var(name).ok(), logs) {
+        Ok(None) => None,
+        Ok(Some(options)) => match start(options, sessions) {
+            Ok(bridge) => Some(bridge),
+            Err(error) => {
+                errln!("agent bridge: not started: {error}");
+                None
+            }
+        },
+        Err(error) => {
+            errln!("agent bridge: not started: {error}");
+            None
+        }
+    }
+}
+
+/// Starts the bridge for `sessions` (id, commands) with `options`.
+///
+/// # Errors
+/// The address cannot be listened on, or a thread cannot start.
+pub(crate) fn start(
+    options: BridgeOptions,
+    sessions: Vec<(String, Sender<SessionCommand>)>,
+) -> Result<Bridge, String> {
+    let listener = TcpListener::bind(options.address)
+        .map_err(|error| format!("cannot listen on {}: {error}", options.address))?;
+    let address = listener.local_addr().map_err(|e| e.to_string())?;
+    let mut entries = Vec::new();
+    for (id, commands) in sessions {
+        let subscribers: Arc<Mutex<Vec<Subscriber>>> = Arc::default();
+        let (feed_to, feed) = mpsc::channel::<AgentFeed>();
+        // The session keeps the listener across reconnects; a session that
+        // has already ended simply never feeds it.
+        let _ = commands.send(SessionCommand::AgentListen(Some(feed_to)));
+        let fan_out = Arc::clone(&subscribers);
+        let session_id = id.clone();
+        std::thread::Builder::new()
+            .name(format!("agent-events-{id}"))
+            .spawn(move || fan_out_events(&session_id, &feed, &fan_out))
+            .map_err(|e| e.to_string())?;
+        entries.push(SessionEntry {
+            id,
+            commands,
+            subscribers,
+        });
+    }
+    let hub = Arc::new(Hub {
+        audit: Mutex::new(Audit {
+            path: options.audit.clone(),
+            reported: false,
+        }),
+        budget: Mutex::new(Budget::new(options.actions_per_minute)),
+        options,
+        sessions: entries,
+        connections: AtomicUsize::new(0),
+        next_connection: AtomicU64::new(1),
+    });
+    let accepting = Arc::clone(&hub);
+    std::thread::Builder::new()
+        .name("agent-bridge".into())
+        .spawn(move || accept(&listener, &accepting))
+        .map_err(|e| e.to_string())?;
+    let bridge = Bridge { address };
+    errln!(
+        "agent bridge: listening on {} (access {}, audit {})",
+        bridge.address,
+        hub.options.access.name(),
+        hub.options
+            .audit
+            .as_ref()
+            .map_or_else(|| "off".to_owned(), |p| p.display().to_string())
+    );
+    Ok(bridge)
+}
+
+fn fan_out_events(
+    session: &str,
+    feed: &mpsc::Receiver<AgentFeed>,
+    subscribers: &Mutex<Vec<Subscriber>>,
+) {
+    // Every feed item takes a number, so numbers rise with gaps where a
+    // filter left an item out.
+    for (sequence, item) in (1u64..).zip(feed) {
+        let mut subscribers = subscribers.lock().unwrap_or_else(PoisonError::into_inner);
+        if subscribers.is_empty() {
+            continue;
+        }
+        // Each filter's form of the event, made once.
+        let mut made: Vec<(EventFilter, Option<Node>)> = Vec::new();
+        let mut gone = Vec::new();
+        for (index, subscriber) in subscribers.iter().enumerate() {
+            let line = if let Some((_, line)) = made.iter().find(|(f, _)| *f == subscriber.filter) {
+                line.clone()
+            } else {
+                let line = feed_event(&item, &subscriber.filter)
+                    .map(|(kind, data)| notification(session, sequence, kind, data));
+                made.push((subscriber.filter.clone(), line.clone()));
+                line
+            };
+            if let Some(line) = line
+                && !send_line(&subscriber.writer, &line)
+            {
+                gone.push(index);
+            }
+        }
+        for index in gone.into_iter().rev() {
+            subscribers.remove(index);
+        }
+    }
+}
+
+fn notification(session: &str, sequence: u64, kind: &str, data: Node) -> Node {
+    object([
+        ("jsonrpc", text("2.0")),
+        ("method", text("event")),
+        (
+            "params",
+            object([
+                ("session", text(session)),
+                ("seq", integer(sequence)),
+                ("t", integer(unix_ms())),
+                ("kind", text(kind)),
+                ("data", data),
+            ]),
+        ),
+    ])
+}
+
+fn accept(listener: &TcpListener, hub: &Arc<Hub>) {
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let _ = stream.set_nodelay(true);
+        if hub.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            hub.connections.fetch_sub(1, Ordering::SeqCst);
+            if let Ok(clone) = stream.try_clone() {
+                let writer = Arc::new(Mutex::new(clone));
+                send_line(
+                    &writer,
+                    &error_answer(
+                        &null(),
+                        &AgentError::new(codes::INVALID_REQUEST, "too many connections"),
+                    ),
+                );
+            }
+            continue;
+        }
+        let connection = hub.next_connection.fetch_add(1, Ordering::SeqCst);
+        let shared = Arc::clone(hub);
+        let spawned = std::thread::Builder::new()
+            .name(format!("agent-connection-{connection}"))
+            .spawn(move || {
+                let hub = shared;
+                serve_connection(stream, connection, &hub);
+                for session in &hub.sessions {
+                    session
+                        .subscribers
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .retain(|s| s.connection != connection);
+                }
+                hub.audit_event(connection, "disconnected", None);
+                hub.connections.fetch_sub(1, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            // The thread never ran: give its place back.
+            hub.connections.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Reads one line of at most [`MAX_LINE`] bytes; `None` at the end or past
+/// the limit.
+fn read_line(reader: &mut BufReader<TcpStream>) -> Option<String> {
+    let mut bytes = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(u64::try_from(MAX_LINE).unwrap_or(u64::MAX) + 1)
+        .read_until(b'\n', &mut bytes)
+        .ok()?;
+    if read == 0 || bytes.len() > MAX_LINE {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn serve_connection(stream: TcpStream, connection: u64, hub: &Hub) {
+    let Ok(write_half) = stream.try_clone() else {
+        return;
+    };
+    let writer: Writer = Arc::new(Mutex::new(write_half));
+    let peer = stream.peer_addr().ok();
+    hub.audit_event(connection, "connected", peer.map(|p| text(&p.to_string())));
+    let mut reader = BufReader::new(stream);
+    let mut authenticated = false;
+    let mut failures = 0;
+    while let Some(line) = read_line(&mut reader) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (id, answer) = match ac_host::json::parse(line.as_bytes()) {
+            Err(_) => (null(), Err(AgentError::new(codes::PARSE_ERROR, "not JSON"))),
+            Ok(request) => {
+                let id = member(&request, "id").cloned().unwrap_or_else(null);
+                let answer = handle(hub, connection, &writer, &request, &mut authenticated);
+                if matches!(&answer, Err(e) if e.code == codes::NOT_AUTHENTICATED) {
+                    failures += 1;
+                }
+                (id, answer)
+            }
+        };
+        let line = match answer {
+            Ok(result) => object([("jsonrpc", text("2.0")), ("id", id), ("result", result)]),
+            Err(error) => error_answer(&id, &error),
+        };
+        if !send_line(&writer, &line) || failures >= MAX_AUTH_FAILURES {
+            break;
+        }
+    }
+}
+
+fn error_answer(id: &Node, error: &AgentError) -> Node {
+    object([
+        ("jsonrpc", text("2.0")),
+        ("id", id.clone()),
+        (
+            "error",
+            object([
+                ("code", integer(error.code)),
+                ("message", text(&error.message)),
+            ]),
+        ),
+    ])
+}
+
+fn member<'a>(node: &'a Node, name: &str) -> Option<&'a Node> {
+    match &node.value {
+        Value::Object(members) => members.iter().find(|m| m.name == name).map(|m| &m.value),
+        _ => None,
+    }
+}
+
+fn text_member<'a>(node: Option<&'a Node>, name: &str) -> Option<&'a str> {
+    match &member(node?, name)?.value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn bool_member(node: Option<&Node>, name: &str) -> Option<bool> {
+    match member(node?, name)?.value {
+        Value::Bool(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The parameters without `session`, which the bridge reads itself.
+fn without_session(params: Option<&Node>) -> Option<Node> {
+    let node = params?;
+    match &node.value {
+        Value::Object(members) => Some(Node::made(Value::Object(
+            members
+                .iter()
+                .filter(|m| m.name != "session")
+                .cloned()
+                .collect::<Vec<Member>>(),
+        ))),
+        _ => Some(node.clone()),
+    }
+}
+
+impl Hub {
+    fn audit_event(&self, connection: u64, what: &str, detail: Option<Node>) {
+        let entry = object([
+            ("t", integer(unix_ms())),
+            ("connection", integer(connection)),
+            ("event", text(what)),
+            ("detail", detail.unwrap_or_else(null)),
+        ]);
+        self.audit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write(&entry);
+    }
+
+    fn audit_action(
+        &self,
+        connection: u64,
+        session: &str,
+        method: &str,
+        params: Option<&Node>,
+        outcome: &Result<Node, AgentError>,
+    ) {
+        let outcome = match outcome {
+            Ok(result) => object([
+                (
+                    "ok",
+                    member(result, "ok")
+                        .cloned()
+                        .unwrap_or_else(|| boolean(true)),
+                ),
+                (
+                    "status",
+                    member(result, "status").cloned().unwrap_or_else(null),
+                ),
+            ]),
+            Err(error) => object([
+                ("ok", boolean(false)),
+                ("error", integer(error.code)),
+                ("message", text(&error.message)),
+            ]),
+        };
+        let entry = object([
+            ("t", integer(unix_ms())),
+            ("connection", integer(connection)),
+            ("session", text(session)),
+            ("method", text(method)),
+            ("params", params.cloned().unwrap_or_else(null)),
+            ("outcome", outcome),
+        ]);
+        self.audit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write(&entry);
+    }
+
+    /// The session a request names, or the only one.
+    fn session(&self, params: Option<&Node>) -> Result<&SessionEntry, AgentError> {
+        match text_member(params, "session") {
+            Some(id) => self
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .ok_or_else(|| AgentError::new(codes::NO_SESSION, format!("no session {id}"))),
+            None => match self.sessions.as_slice() {
+                [only] => Ok(only),
+                [] => Err(AgentError::new(codes::NO_SESSION, "no sessions")),
+                _ => Err(AgentError::bad_params(
+                    "this client runs several sessions: name one with session",
+                )),
+            },
+        }
+    }
+
+    fn info(&self) -> Node {
+        object([
+            ("bridge_version", integer(BRIDGE_VERSION)),
+            ("vocabulary_version", integer(AGENT_VOCABULARY_VERSION)),
+            ("client_version", text(env!("CARGO_PKG_VERSION"))),
+            ("access", text(self.options.access.name())),
+            (
+                "actions_per_minute",
+                integer(self.options.actions_per_minute),
+            ),
+            ("sessions", array(self.sessions.iter().map(|s| text(&s.id)))),
+            (
+                "methods",
+                array(METHODS.iter().map(|m| {
+                    object([
+                        ("name", text(m.name)),
+                        ("access", text(m.access.name())),
+                        ("allowed", boolean(m.access <= self.options.access)),
+                        ("doc", text(m.doc)),
+                        (
+                            "params",
+                            array(m.params.iter().map(|p| {
+                                object([
+                                    ("name", text(p.name)),
+                                    ("type", text(param_type(p.kind))),
+                                    ("required", boolean(p.required)),
+                                    ("doc", text(p.doc)),
+                                ])
+                            })),
+                        ),
+                    ])
+                })),
+            ),
+        ])
+    }
+}
+
+/// A parameter kind's name in `bridge.info`.
+pub(crate) fn param_type(kind: ParamKind) -> &'static str {
+    match kind {
+        ParamKind::Id => "id",
+        ParamKind::Integer => "integer",
+        ParamKind::Number => "number",
+        ParamKind::Text => "text",
+        ParamKind::Bool => "bool",
+        ParamKind::Choice(_) => "choice",
+        ParamKind::Ids => "ids",
+        ParamKind::Purchases => "purchases",
+    }
+}
+
+fn handle(
+    hub: &Hub,
+    connection: u64,
+    writer: &Writer,
+    request: &Node,
+    authenticated: &mut bool,
+) -> Result<Node, AgentError> {
+    if text_member(Some(request), "jsonrpc") != Some("2.0") {
+        return Err(AgentError::new(codes::INVALID_REQUEST, "not JSON-RPC 2.0"));
+    }
+    let Some(method) = text_member(Some(request), "method") else {
+        return Err(AgentError::new(codes::INVALID_REQUEST, "no method"));
+    };
+    let params = member(request, "params");
+    if method == "auth" {
+        let given = text_member(params, "token").unwrap_or_default();
+        if same_token(given, &hub.options.token) {
+            *authenticated = true;
+            hub.audit_event(connection, "authenticated", None);
+            return Ok(object([
+                ("ok", boolean(true)),
+                ("access", text(hub.options.access.name())),
+            ]));
+        }
+        hub.audit_event(connection, "authentication refused", None);
+        return Err(AgentError::new(codes::NOT_AUTHENTICATED, "wrong token"));
+    }
+    if !*authenticated {
+        return Err(AgentError::new(
+            codes::NOT_AUTHENTICATED,
+            "present the token first (auth)",
+        ));
+    }
+    match method {
+        "bridge.info" => return Ok(hub.info()),
+        "sessions" => {
+            return Ok(array(hub.sessions.iter().map(|s| text(&s.id))));
+        }
+        "events.subscribe" => {
+            let session = hub.session(params)?;
+            let filter = EventFilter {
+                object_updates: bool_member(params, "object_updates").unwrap_or(false),
+            };
+            let mut subscribers = session
+                .subscribers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            subscribers.retain(|s| s.connection != connection);
+            subscribers.push(Subscriber {
+                connection,
+                writer: Arc::clone(writer),
+                filter,
+            });
+            return Ok(object([("session", text(&session.id))]));
+        }
+        "events.unsubscribe" => {
+            let session = hub.session(params)?;
+            session
+                .subscribers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|s| s.connection != connection);
+            return Ok(object([("session", text(&session.id))]));
+        }
+        _ => {}
+    }
+    let session = hub.session(params)?;
+    let rest = without_session(params);
+    let parsed = AgentRequest::parse(method, rest.as_ref());
+    let request = match parsed {
+        Ok(request) => request,
+        Err(error) => {
+            // A malformed action is still an attempt at one.
+            if ac_runtime::agent::method(method).is_some_and(|m| m.access > Access::Read) {
+                hub.audit_action(
+                    connection,
+                    &session.id,
+                    method,
+                    rest.as_ref(),
+                    &Err(error.clone()),
+                );
+            }
+            return Err(error);
+        }
+    };
+    let access = request.access();
+    let outcome = if access > hub.options.access {
+        Err(AgentError::new(
+            codes::NOT_PERMITTED,
+            format!(
+                "{method} needs access {}; this bridge allows {}",
+                access.name(),
+                hub.options.access.name()
+            ),
+        ))
+    } else if access > Access::Read
+        && !hub
+            .budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(Instant::now())
+    {
+        Err(AgentError::new(
+            codes::BUDGET_SPENT,
+            format!(
+                "the action budget ({} a minute) is spent; try again shortly",
+                hub.options.actions_per_minute
+            ),
+        ))
+    } else {
+        ask(session, request)
+    };
+    if access > Access::Read {
+        hub.audit_action(connection, &session.id, method, rest.as_ref(), &outcome);
+    }
+    outcome
+}
+
+/// Carries `request` to the session thread and waits for its answer.
+fn ask(session: &SessionEntry, request: AgentRequest) -> Result<Node, AgentError> {
+    let (reply, answer) = mpsc::channel();
+    if session
+        .commands
+        .send(SessionCommand::Agent(AgentCall { request, reply }))
+        .is_err()
+    {
+        return Err(AgentError::new(codes::NO_SESSION, "the session has ended"));
+    }
+    match answer.recv_timeout(ANSWER_PATIENCE) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => Err(AgentError::new(
+            codes::TIMED_OUT,
+            "the session did not answer in time (it may be logging in)",
+        )),
+        Err(RecvTimeoutError::Disconnected) => Err(AgentError::new(
+            codes::NO_SESSION,
+            "the session did not take the request (it is not connected)",
+        )),
+    }
+}
+
+#[cfg(test)]
+#[path = "agent_bridge_tests.rs"]
+mod tests;

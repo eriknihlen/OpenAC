@@ -311,6 +311,14 @@ pub fn run(
     }) {
         errln!("openac: Ctrl+C will not log off gracefully: {error}");
     }
+    // The agent bridge, when the environment turns it on.
+    let _agent_bridge = crate::agent_bridge::start_from_env(
+        sessions
+            .iter()
+            .map(|(id, commands)| (id.clone(), commands.clone()))
+            .collect(),
+        Some(plan.paths.logs_directory()),
+    );
     if plan.console {
         spawn_console(
             sessions.clone(),

@@ -260,6 +260,11 @@ pub fn run(
     };
     drop(password);
     let commands = handle.commands();
+    // The agent bridge, when the environment turns it on.
+    let _agent_bridge = crate::agent_bridge::start_from_env(
+        vec![(descriptor.id.clone(), commands.clone())],
+        Some(paths.logs_directory()),
+    );
     let remote = Some(crate::remote::RemoteControl::new(
         &descriptor,
         std::path::Path::new(path),

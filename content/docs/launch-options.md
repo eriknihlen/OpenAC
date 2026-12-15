@@ -22,6 +22,7 @@ Contents:
 - [Folders and files](#folders-and-files)
 - [Graphics, streaming and sound](#graphics-streaming-and-sound)
 - [Plugins](#plugins)
+- [The agent bridge](#the-agent-bridge)
 - [Diagnostics](#diagnostics)
 - [The console, chat commands and keys](#the-console-chat-commands-and-keys)
 - [The launcher](#the-launcher)
@@ -49,6 +50,7 @@ or the launcher's way of starting a client, see the next section.
 | `OPENAC_DATA_DIR` (one-session form) | `openac` | the install root | The data folder for `/log` files and journals in this form; it follows the same rules as in `openac run` (see the next section). |
 | `-h`, `--help` | `actool`, `openac` | — | Print usage. |
 | `openac peer-hub <folder>` | `openac` | — | The peer hub the sessions on this computer share for plugin peers. A session starts it when a plugin first subscribes and no hub answers, at `<folder>` (the sessions' peer folder; a named pipe for the current user on Windows, a Unix socket in the folder elsewhere). One hub per user and folder (a second exits at once); it exits 15 s after its last client leaves. Not meant to be typed. |
+| `openac agent-mcp` | `openac` | — | The [agent bridge](#the-agent-bridge) as a Model Context Protocol server on standard input and output, for an AI client to start: it connects to the running client named by `OPENAC_AGENT_BRIDGE` with `OPENAC_AGENT_TOKEN` and offers the methods that bridge allows as tools. Reads no game data and touches no folder. |
 | `openac plugin-api` | `openac` | — | Print the plugin API versions this client loads, one line of JSON: `{"schemaVersion":1,"minimum":"1.0","current":"1.17"}`. Every release carries this output as `plugin-api.json` beside `openac` (in `OpenAC.app`, under `Contents/Resources`), and the launcher installs, updates and lists plugins by the installed client's file (a client released before the file, 0.2.3 and older, by its version; one without the file whose version is not such a release has an unknown range, and the launcher installs nothing for it). A client run beside a developer-built launcher has no file unless it is written there (`openac plugin-api > plugin-api.json` in that folder). |
 
 ## The client, session-config documents
@@ -275,6 +277,44 @@ comments and trailing commas are refused:
 | `OPENAC_PLUGIN_SLOW_LOG` | `openac` (every form) | off | Diagnostic: a threshold in milliseconds of wall time (a whole number, `_` allowed: `20` or `1_000`; blank or anything else is off). Every plugin call that takes longer writes `plugin <id> slow: <entry call> took <n.n> ms (client <n.n> ms, most in <name> ×<count> (<n.n> ms)); imports: <name> ×<count>, ...` to the client log (standard error; the launcher keeps it, with standard output, in the session folder's `client.log`). The entry call is `start`, `stop`, `tick`, `event <kind>` (`chat line`, `object created`, `entity spawned`, `command`, ...) or `callback <kind>`; the time includes the client's own work on the imports the call made; `client` is that work alone (the rest is the plugin's own code) with the import it spent longest on; the imports are the last five client functions it called, the most recent last. For scale: ticks come every 15 ms; a call over 100 ms is always logged as a warning (at most once a minute per plugin and call) and goes on; only a call still running after 10 s (start and stop: 30 s) is taken as stuck and stops the plugin, its fault naming the call and its last imports; the client's time on the disk for the storage functions moves that deadline on, up to 50 s per call. This option changes no limit. It replaces `OPENAC_PLUGIN_FUEL_LOG`, which the client no longer reads. From the launcher: the launcher passes its own environment to every client it starts, so set the variable where the launcher is started, either for one run (PowerShell: `$env:OPENAC_PLUGIN_SLOW_LOG = '20'; & '<launcher folder>\openac-launcher.exe'`) or as a user variable (`setx OPENAC_PLUGIN_SLOW_LOG 20`, or Settings → System → About → Advanced system settings → Environment Variables), then quit the launcher and start it again; remove it (`reg delete HKCU\Environment /v OPENAC_PLUGIN_SLOW_LOG /f`) and restart the launcher to turn it off. |
 | chat `/plugin [list]`, `/plugin reload <id>`, `/plugin reload all`, `/plugin allow <id> <host>` | `openac` (every form; the console or a window's chat box) | — | The plugin manager. `list` (or nothing) lists the session's plugins (loaded, or failed with the reason). `reload` replaces a plugin with the copy on disk at the session's next pass (`all`: every plugin the session was asked to run), which also brings back a plugin that failed to start or stopped with a fault; the new copy's `plugin.json` and code are read and checked first, and one this client cannot run (another id, an API or client version it does not meet, code that does not load) leaves the running copy alone while chat says why. A plugin also reloads by itself when its `.wasm`, markup or `plugin.json` changes and the folder then stays quiet for a second (the folders are looked at every quarter second; the plugin's `data` and `vtank` folders and its other files never count). `allow` lets a plugin reach a host its manifest does not list, for the session; a plugin asking for one posts the command to type. Plugin verbs (`/hello`, ...) are typed the same way; the client's own commands always win over them. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (lower case read first off Windows) | `openac-launcher`, and `openac` for plugins' requests | unset: the Windows user's proxy settings, else direct | The system proxy, read as .NET's `HttpClient.DefaultProxy` reads it: a proxy `[http\|https\|socks4\|socks4a\|socks5://][user:password@]host[:port]` per scheme (`ALL_PROXY` for a missing one; port 443 for `https`, else 80), and hosts to reach directly (`.example.com` for that domain and the names under it, `example.com` for itself). The address's credentials answer the proxy's `407` (Negotiate, NTLM, Digest or Basic; `DOMAIN\user` for a domain; `http://:@host:port` for the Windows logon; NTLM and Negotiate on Windows only); `HTTP_PROXY` is ignored while `GATEWAY_INTERFACE` is set. Read once when the launcher starts, and once per session for plugins; this machine's addresses are never proxied. |
+
+## The agent bridge
+
+A local endpoint through which a program on the same computer (an AI agent,
+a test, a script) reads the client's sessions and plays them: the world as
+data, the client's own game actions, and what happens as events. Off unless
+`OPENAC_AGENT_BRIDGE` is set; every entry (`--headless`, a window,
+`--session-config`, `run --config`) starts it for its sessions.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENAC_AGENT_BRIDGE` | off | Where to listen: a port (`47800`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Any address that is not this computer's loopback is refused. |
+| `OPENAC_AGENT_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file. |
+| `OPENAC_AGENT_ACCESS` | `read` | The most a connection may do: `read` (questions only), `act` (game actions: move, use, give, drop, equip, loot, attack, cast, recall, answer, buy, sell, trade, speak) or `command` (also any chat-box line: client commands, `@` server commands, plugin verbs). |
+| `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted. |
+| `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
+
+The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
+connections. A connection first sends `auth` with `{"token": ...}` (three
+wrong tokens close it), then any method; `bridge.info` lists every method
+with its parameters and whether this bridge allows it, `sessions` the
+session ids (a request names one with `"session"` when the client runs
+several), and `events.subscribe` (`{"object_updates": true}` adds every
+object update and move) starts `event` notifications
+(`{"session", "seq", "t", "kind", "data"}`). Every action answers
+`{"ok", "status", "notice"}` with the client's own verdict (`started`,
+`sent`, `busy`, `refused`, ...); its effect arrives as events.
+
+```text
+{"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
+{"jsonrpc":"2.0","id":2,"method":"objects","params":{"class":"monster","max_distance":30}}
+{"jsonrpc":"2.0","id":3,"method":"attack","params":{"target":2148321234}}
+```
+
+`openac agent-mcp` serves the same methods as a Model Context Protocol
+server on standard input and output (method dots become underscores, plus an
+`events` tool), for AI clients that start their tools as programs; it reads
+`OPENAC_AGENT_BRIDGE` and `OPENAC_AGENT_TOKEN` to reach the running client.
 
 ## Diagnostics
 
