@@ -15,10 +15,11 @@ use ac_plugin::abi::navigation::{GoToPlace, NavigationStatus};
 use ac_plugin::abi::world::Position;
 use ac_plugin::abi::{API_CURRENT, Event};
 
+use super::agent_route_run::{RouteOutcome, RouteRun};
 use super::{PluginBinding, Ran};
 use crate::agent::{
     AGENT_OWNER, AgentError, AgentFeed, AgentReply, AgentRequest, GoToTarget, ObjectQuery,
-    SpellRef, array, boolean, codes, integer, name, null, number32, object, optional,
+    SpellRef, TravelTarget, array, boolean, codes, integer, name, null, number32, object, optional,
     position_json, text, world_object_json,
 };
 use crate::session::SessionCommand;
@@ -66,9 +67,28 @@ fn yes(taken: bool) -> Node {
     verdict(if taken { "sent" } else { "refused" }, None)
 }
 
-/// Answers `request` through `binding`.
-pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentReply {
+/// Answers `request` through `binding`; `agent` is what the session keeps
+/// for the agent (its listener, world file and route).
+pub fn serve(
+    binding: &mut PluginBinding<'_>,
+    agent: &mut AgentListener,
+    request: AgentRequest,
+) -> AgentReply {
     Ok(match request {
+        AgentRequest::Places { name, limit } => places(binding, agent, name.as_deref(), limit),
+        AgentRequest::RoutePlan(to) => {
+            let (route, _) = plan(binding, agent, &to)?;
+            match route {
+                Planned::Route(route) => crate::agent_route::route_json(&route),
+                Planned::Object(id) => object([
+                    ("seconds", null()),
+                    ("object", integer(id)),
+                    ("legs", array([])),
+                ]),
+            }
+        }
+        AgentRequest::RouteStatus => optional(agent.route.as_ref(), RouteRun::status),
+        AgentRequest::Travel { to, arrival } => return travel(binding, agent, &to, arrival),
         AgentRequest::State => state(binding),
         AgentRequest::Character => character(binding),
         AgentRequest::Objects(query) => objects(binding, &query),
@@ -196,6 +216,10 @@ pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentRep
             None,
         ),
         AgentRequest::Stop => {
+            if let Some(route) = agent.route.take() {
+                let (kind, data) = route.stopped();
+                agent.hear(AgentFeed::Derived { kind, data });
+            }
             // The walk ends, then every move as the stop key ends them; the
             // agent's hold on navigation is let go so the plugins' walks
             // are not held behind it.
@@ -255,6 +279,187 @@ pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentRep
         AgentRequest::Tell { target, text } => yes(binding.chat_tell_object(target, &text)),
         AgentRequest::Command(line) => ran(&binding.run(SessionCommand::Chat(line))),
     })
+}
+
+/// What a travel target comes to: a route through the world file, or an
+/// object in view to walk to.
+enum Planned {
+    Route(crate::agent_route::Route),
+    Object(u32),
+}
+
+/// What the planner knows of the character: where it stands, its level,
+/// its recalls, what it carries and which of the world file's spells it
+/// knows.
+fn route_context(
+    binding: &mut PluginBinding<'_>,
+    world: &crate::agent_route::WorldGraph,
+) -> crate::agent_route::RouteContext {
+    let spells = world
+        .links
+        .iter()
+        .filter_map(|l| match &l.kind {
+            crate::agent_route::LinkKind::Spell(name) => Some(name.clone()),
+            _ => None,
+        })
+        .filter(|name| {
+            binding
+                .spells_find((name.clone(), false))
+                .is_some_and(|s| binding.spells_is_known(s.spell_id))
+        })
+        .collect();
+    crate::agent_route::RouteContext {
+        from: binding.navigation_snapshot().position,
+        level: binding.character_info().map(|c| c.level),
+        recalls: binding
+            .recall_state()
+            .locations
+            .into_iter()
+            .filter(|l| l.is_known)
+            .map(|l| (l.kind, l.position))
+            .collect(),
+        items: binding.items_owned().into_iter().map(|i| i.name).collect(),
+        spells,
+    }
+}
+
+fn plan(
+    binding: &mut PluginBinding<'_>,
+    agent: &AgentListener,
+    to: &TravelTarget,
+) -> Result<(Planned, String), AgentError> {
+    let unreachable = |why: String| AgentError::new(codes::BAD_PARAMS, why);
+    if !binding.in_world() {
+        return Err(AgentError::new(
+            codes::NO_SESSION,
+            "the character is not in the world",
+        ));
+    }
+    let empty = crate::agent_route::WorldGraph::default();
+    let world = agent.world.as_deref().unwrap_or(&empty);
+    let (goal, label) = match to {
+        TravelTarget::Named(name) => match world.find(name) {
+            Ok(index) => (
+                crate::agent_route::RouteGoal::Place(index),
+                world.places[index].name.clone(),
+            ),
+            Err(why) => {
+                let here = binding.navigation_snapshot().position;
+                let seen = binding.navigation_find(&ac_plugin::abi::navigation::FindObject {
+                    name: name.clone(),
+                    near: here,
+                    maximum_distance_meters: OBJECT_IN_VIEW,
+                });
+                return match seen {
+                    Some(found) => Ok((Planned::Object(found.object_id), found.name)),
+                    None if agent.world.is_none() => Err(unreachable(format!(
+                        "no object named {name} in view, and no world file is loaded \
+                         (OPENAC_AGENT_WORLD)"
+                    ))),
+                    None => Err(unreachable(format!("{why}, and none in view"))),
+                };
+            }
+        },
+        TravelTarget::Point {
+            cell_id,
+            east_west,
+            north_south,
+            elevation,
+        } => (
+            crate::agent_route::RouteGoal::Point(crate::agent_route::position(
+                *cell_id,
+                *east_west,
+                *north_south,
+                *elevation,
+            )),
+            format!("{} {east_west} {north_south}", crate::agent::hex(*cell_id)),
+        ),
+    };
+    let context = route_context(binding, world);
+    let route = world.plan(&context, &goal).map_err(unreachable)?;
+    Ok((Planned::Route(route), label))
+}
+
+/// How far an object named as a travel target is looked for, metres.
+const OBJECT_IN_VIEW: f64 = 300.0;
+
+fn travel(
+    binding: &mut PluginBinding<'_>,
+    agent: &mut AgentListener,
+    to: &TravelTarget,
+    arrival: f32,
+) -> AgentReply {
+    let (planned, label) = plan(binding, agent, to)?;
+    if let Some(old) = agent.route.take() {
+        let (kind, data) = old.stopped();
+        agent.hear(AgentFeed::Derived { kind, data });
+    }
+    match planned {
+        Planned::Object(id) => {
+            let status = binding.navigation_go_to(AGENT_OWNER, (id, arrival));
+            let mut answer = outcome(status, None);
+            if let ac_host::json::Value::Object(members) = &mut answer.value {
+                members.push(ac_host::json::Member {
+                    name: "object".into(),
+                    value: integer(id),
+                    at: ac_host::json::Position { line: 0, column: 0 },
+                });
+            }
+            Ok(answer)
+        }
+        Planned::Route(route) => {
+            let step = agent.world.as_ref().map_or_else(
+                || crate::agent_route::Weights::default().walk_step_meters,
+                |w| w.weights.walk_step_meters,
+            );
+            let json = crate::agent_route::route_json(&route);
+            let run = RouteRun::new(route, label, arrival, step);
+            let (kind, data) = run.started();
+            agent.hear(AgentFeed::Derived { kind, data });
+            agent.route = Some(run);
+            Ok(object([
+                ("ok", boolean(true)),
+                ("status", text("started")),
+                ("notice", null()),
+                ("route", json),
+            ]))
+        }
+    }
+}
+
+fn places(
+    binding: &mut PluginBinding<'_>,
+    agent: &AgentListener,
+    name: Option<&str>,
+    limit: usize,
+) -> Node {
+    let Some(world) = agent.world.as_deref() else {
+        return array([]);
+    };
+    let here = binding
+        .in_world()
+        .then(|| binding.navigation_snapshot().position);
+    let mut found: Vec<(Option<f64>, &crate::agent_route::Place)> = world
+        .places_matching(name)
+        .into_iter()
+        .map(|p| {
+            (
+                here.as_ref()
+                    .map(|h| h.horizontal_distance_metres(&p.position)),
+                p,
+            )
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        a.0.unwrap_or(f64::INFINITY)
+            .total_cmp(&b.0.unwrap_or(f64::INFINITY))
+    });
+    array(
+        found
+            .into_iter()
+            .take(limit)
+            .map(|(distance, p)| crate::agent_route::place_json(p, distance)),
+    )
 }
 
 /// Straight-line distance from the character to an object placed in the
@@ -666,6 +871,10 @@ fn sell(binding: &mut PluginBinding<'_>, items: &[u32]) -> AgentReply {
 pub struct AgentListener {
     to: Option<std::sync::mpsc::Sender<AgentFeed>>,
     watch: super::agent_watch::AgentWatch,
+    /// The world file routes are planned through.
+    world: Option<std::sync::Arc<crate::agent_route::WorldGraph>>,
+    /// The route being taken.
+    route: Option<RouteRun>,
 }
 
 impl AgentListener {
@@ -674,9 +883,32 @@ impl AgentListener {
         self.to = to;
     }
 
-    /// Compares the session with its last reading and tells the listener
-    /// what changed (once a pass, only while someone listens).
-    pub fn observe(&mut self, binding: &mut PluginBinding<'_>, now: std::time::Duration) {
+    /// The world file routes are planned through (`None`: none).
+    pub fn set_world(&mut self, world: Option<std::sync::Arc<crate::agent_route::WorldGraph>>) {
+        self.world = world;
+    }
+
+    /// Whether a route is being taken (the session gives the agent a turn
+    /// every pass then, listened to or not).
+    #[must_use]
+    pub fn is_driving(&self) -> bool {
+        self.route.is_some()
+    }
+
+    /// The agent's turn in a pass: the route moves on, then the session is
+    /// compared with its last reading and the listener told what changed
+    /// (the comparing only while someone listens).
+    pub fn pass(&mut self, binding: &mut PluginBinding<'_>, now: std::time::Duration) {
+        if let Some(mut route) = self.route.take() {
+            let mut out = Vec::new();
+            let outcome = route.tick(binding, now, &mut out);
+            if outcome == RouteOutcome::Going {
+                self.route = Some(route);
+            }
+            for (kind, data) in out {
+                self.hear(AgentFeed::Derived { kind, data });
+            }
+        }
         if !self.is_listening() {
             self.watch.forget();
             return;

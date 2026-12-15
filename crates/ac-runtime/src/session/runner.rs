@@ -997,6 +997,7 @@ fn wait_relogin(
             }
             Ok(SessionCommand::Detach) => *window = None,
             Ok(SessionCommand::AgentListen(listener)) => agent.listen(listener),
+            Ok(SessionCommand::AgentWorld(world)) => agent.set_world(world),
             Ok(SessionCommand::Agent(call)) => {
                 let _ = call.reply.send(Err(crate::agent::AgentError::new(
                     crate::agent::codes::NO_SESSION,
@@ -1265,7 +1266,7 @@ impl Drive<'_> {
             // The plugins: typed verbs, then queued events and the tick; what
             // they changed of their UI goes to the window.
             self.run_plugins(now, clocks);
-            self.agent_pass(clocks);
+            self.agent_pass(now, clocks);
             self.present_plugin_ui();
             for line in self.state.inventory.take_probe_lines() {
                 eprintln!("{line}");
@@ -1784,6 +1785,9 @@ impl Drive<'_> {
             SessionCommand::AgentListen(listener) => {
                 self.state.plugin_services.agent.listen(listener);
             }
+            SessionCommand::AgentWorld(world) => {
+                self.state.plugin_services.agent.set_world(world);
+            }
             command => {
                 let active = self.flow.phase() == Phase::InWorld;
                 match self
@@ -2248,8 +2252,9 @@ impl Drive<'_> {
 
     /// The agent bridge's turn in a pass: what changed since the last one
     /// is told to its listener (only while one listens).
-    fn agent_pass(&mut self, clocks: Clocks) {
-        if !self.state.plugin_services.agent.is_listening() {
+    fn agent_pass(&mut self, now: Duration, clocks: Clocks) {
+        let agent = &self.state.plugin_services.agent;
+        if !agent.is_listening() && !agent.is_driving() {
             return;
         }
         let in_world = self.flow.phase() == Phase::InWorld;
@@ -2278,8 +2283,12 @@ impl Drive<'_> {
             facts,
             deferred: Vec::new(),
         };
-        listener.observe(&mut binding, clocks.session);
+        listener.pass(&mut binding, clocks.session);
+        let deferred = std::mem::take(&mut binding.deferred);
         self.state.plugin_services.agent = listener;
+        for command in deferred {
+            self.dispatch(command, now, clocks);
+        }
     }
 
     /// Answers an agent bridge request through the plugin API's functions,
@@ -2295,6 +2304,7 @@ impl Drive<'_> {
         } else {
             None
         };
+        let mut agent = std::mem::take(&mut self.state.plugin_services.agent);
         let mut binding = PluginBinding {
             state: &mut *self.state,
             events: self.events,
@@ -2309,8 +2319,9 @@ impl Drive<'_> {
             facts,
             deferred: Vec::new(),
         };
-        let reply = crate::plugins::agent::serve(&mut binding, call.request);
+        let reply = crate::plugins::agent::serve(&mut binding, &mut agent, call.request);
         let deferred = std::mem::take(&mut binding.deferred);
+        self.state.plugin_services.agent = agent;
         // The asker may have stopped waiting.
         let _ = call.reply.send(reply);
         for command in deferred {

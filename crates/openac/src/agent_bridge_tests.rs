@@ -237,6 +237,7 @@ fn bridge(
         access,
         audit: Some(audit.to_owned()),
         actions_per_minute: budget,
+        world: None,
     };
     let bridge = start(options, vec![("alpha".to_owned(), session)]).unwrap();
     (bridge, listener)
@@ -419,5 +420,56 @@ fn a_kind_list_keeps_a_subscriber_to_those_kinds() {
     assert!(line.contains(r#""kind":"vital_low""#), "{line}");
     let info = to_line(&client.call("bridge.info", "{}"));
     assert!(info.contains(r#""kind":"teleported""#), "{info}");
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn the_world_file_is_read_handed_to_the_sessions_and_read_again_on_request() {
+    let audit = audit_path("world");
+    let world = audit.with_extension("world.json");
+    std::fs::write(
+        &world,
+        r#"{"version":1,"places":[{"id":"a","name":"Somewhere","cell":"0x10100001","east_west":0,"north_south":0}]}"#,
+    )
+    .unwrap();
+    let (commands, from_bridge) = mpsc::channel::<SessionCommand>();
+    let options = BridgeOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        token: TOKEN.to_owned(),
+        access: Access::Read,
+        audit: Some(audit.clone()),
+        actions_per_minute: 10,
+        world: Some(world.clone()),
+    };
+    let bridge = start(options, vec![("alpha".to_owned(), commands)]).unwrap();
+    // The session is handed the world before it is listened to.
+    let first = from_bridge.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(&first, SessionCommand::AgentWorld(Some(w)) if w.places.len() == 1),
+        "{first:?}"
+    );
+    let mut client = Client::connect(bridge.address);
+    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let info = to_line(&client.call("bridge.info", "{}"));
+    assert!(
+        info.contains(r#""loaded":true,"places":1,"links":0"#),
+        "{info}"
+    );
+    std::fs::write(&world, "not json").unwrap();
+    let refused = to_line(&client.call("world.reload", "{}"));
+    assert!(refused.contains("not JSON"), "{refused}");
+    std::fs::write(
+        &world,
+        r#"{"places":[{"id":"a","cell":1,"east_west":0,"north_south":0},{"id":"b","cell":1,"east_west":0,"north_south":0}]}"#,
+    )
+    .unwrap();
+    let again = to_line(&client.call("world.reload", "{}"));
+    assert!(again.contains(r#""places":2"#), "{again}");
+    let handed = from_bridge
+        .try_iter()
+        .filter(|c| matches!(c, SessionCommand::AgentWorld(Some(_))))
+        .count();
+    assert_eq!(handed, 1, "the reload reached the session");
+    let _ = std::fs::remove_file(&world);
     let _ = std::fs::remove_file(&audit);
 }

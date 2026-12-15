@@ -1,7 +1,7 @@
 //! The commands a window sends its session: every [`SessionCommand`] but
 //! those that only mean something inside one process (`Attach` carries a
 //! channel; `Detach` and `Shutdown` end the window or the session;
-//! `WorldTap` and the agent bridge's `Agent` and `AgentListen` serve
+//! `WorldTap` and the agent bridge's `Agent`, `AgentListen` and `AgentWorld` serve
 //! listeners in the same process). Those
 //! have no tag: encoding one is an error, and no bytes decode to one.
 //!
@@ -526,6 +526,9 @@ macro_rules! session_command {
                 SessionCommand::Agent(_) => return Err(EncodeError::NotAWireCommand("Agent")),
                 SessionCommand::AgentListen(_) => {
                     return Err(EncodeError::NotAWireCommand("AgentListen"));
+                }
+                SessionCommand::AgentWorld(_) => {
+                    return Err(EncodeError::NotAWireCommand("AgentWorld"));
                 }
             }
             Ok(())

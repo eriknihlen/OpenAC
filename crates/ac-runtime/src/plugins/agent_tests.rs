@@ -14,7 +14,7 @@ use crate::communication::CommunicationPaths;
 use crate::session::Outbox;
 
 fn line(binding: &mut PluginBinding<'_>, request: AgentRequest) -> String {
-    to_line(&serve(binding, request).expect("answered"))
+    to_line(&serve(binding, &mut AgentListener::default(), request).expect("answered"))
 }
 
 #[test]
@@ -129,6 +129,7 @@ fn a_spell_named_that_does_not_exist_is_a_bad_request() {
     with_binding(&mut state, &mut outbox, |b| {
         let error = serve(
             b,
+            &mut AgentListener::default(),
             AgentRequest::Cast {
                 spell: crate::agent::SpellRef::Name("No Such Spell".into()),
                 target: None,
@@ -201,4 +202,63 @@ fn the_watch_forgets_a_stay_that_ended() {
             .observe(&mut binding, std::time::Duration::from_secs(1))
             .is_empty()
     );
+}
+
+#[test]
+fn travel_without_a_world_file_says_how_to_get_one() {
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let mut agent = AgentListener::default();
+        let error = serve(
+            b,
+            &mut agent,
+            AgentRequest::Travel {
+                to: crate::agent::TravelTarget::Named("Nowhere In Particular".into()),
+                arrival: 2.0,
+            },
+        )
+        .unwrap_err();
+        assert!(error.message.contains("OPENAC_AGENT_WORLD"), "{error}");
+        let places = serve(
+            b,
+            &mut agent,
+            AgentRequest::Places {
+                name: None,
+                limit: 5,
+            },
+        )
+        .unwrap();
+        assert_eq!(to_line(&places), "[]");
+        let status = serve(b, &mut agent, AgentRequest::RouteStatus).unwrap();
+        assert_eq!(to_line(&status), "null");
+        assert!(!agent.is_driving());
+    });
+}
+
+#[test]
+fn a_route_leg_that_cannot_be_taken_fails_with_the_reason_and_a_stuck_event() {
+    use crate::agent_route::{Leg, Route, position};
+    let mut state = in_world();
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let route = Route {
+            legs: vec![Leg::Item {
+                item: "A Gem Nobody Carries".into(),
+                to: position(0x1010_0001, 0.0, 0.0, 0.0),
+                place: "Somewhere".into(),
+            }],
+            seconds: 3.0,
+        };
+        let mut run = super::agent_route_run::RouteRun::new(route, "Somewhere".into(), 2.0, 120.0);
+        let mut out = Vec::new();
+        let outcome = run.tick(b, std::time::Duration::from_secs(1), &mut out);
+        assert!(
+            matches!(&outcome, super::agent_route_run::RouteOutcome::Failed(why) if why.contains("no A Gem Nobody Carries")),
+            "{outcome:?}"
+        );
+        let kinds: Vec<&str> = out.iter().map(|(k, _)| *k).collect();
+        assert_eq!(kinds, ["route", "route", "stuck"]);
+        assert!(to_line(&out[1].1).contains(r#""state":"failed""#));
+    });
 }

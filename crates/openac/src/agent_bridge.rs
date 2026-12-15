@@ -14,8 +14,8 @@
 //! The wire is one JSON object per line, both ways: requests and answers
 //! as JSON-RPC 2.0, and, after `events.subscribe`, `event` notifications.
 //! The requests a session answers are [`ac_runtime::agent::METHODS`]; the
-//! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`
-//! and `events.unsubscribe`. A request names its session with a `session`
+//! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`,
+//! `events.unsubscribe`, `events.replay` and `world.reload`. A request names its session with a `session`
 //! parameter, which may be left out when the client runs one.
 
 use std::collections::VecDeque;
@@ -49,6 +49,8 @@ pub(crate) const ACCESS_VARIABLE: &str = "OPENAC_AGENT_ACCESS";
 pub(crate) const AUDIT_VARIABLE: &str = "OPENAC_AGENT_AUDIT";
 /// How many actions all connections together may take in a minute.
 pub(crate) const BUDGET_VARIABLE: &str = "OPENAC_AGENT_ACTIONS_PER_MINUTE";
+/// The world file routes are planned through (places, portals, links).
+pub(crate) const WORLD_VARIABLE: &str = "OPENAC_AGENT_WORLD";
 
 /// The shortest token accepted: long enough that it cannot be guessed by
 /// trying.
@@ -85,6 +87,8 @@ pub(crate) struct BridgeOptions {
     pub audit: Option<PathBuf>,
     /// Actions a minute, all connections together.
     pub actions_per_minute: u32,
+    /// The world file, if one is named.
+    pub world: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for BridgeOptions {
@@ -95,6 +99,7 @@ impl std::fmt::Debug for BridgeOptions {
             .field("access", &self.access)
             .field("audit", &self.audit)
             .field("actions_per_minute", &self.actions_per_minute)
+            .field("world", &self.world)
             .finish()
     }
 }
@@ -139,12 +144,16 @@ impl BridgeOptions {
                 .filter(|v| *v > 0)
                 .ok_or_else(|| format!("{BUDGET_VARIABLE} must be a whole number above 0"))?,
         };
+        let world = read(WORLD_VARIABLE)
+            .filter(|w| !w.trim().is_empty())
+            .map(|w| PathBuf::from(w.trim()));
         Ok(Some(Self {
             address,
             token: token.trim().to_owned(),
             access,
             audit,
             actions_per_minute,
+            world,
         }))
     }
 }
@@ -281,8 +290,21 @@ struct SessionEntry {
     recent: Recent,
 }
 
+/// The world file as read, and what it holds.
+type World = Option<Arc<ac_runtime::agent_route::WorldGraph>>;
+
+/// Reads the world file at `path`; what is wrong with it, if anything.
+fn read_world(path: &std::path::Path) -> Result<Arc<ac_runtime::agent_route::WorldGraph>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("the world file {} cannot be read: {e}", path.display()))?;
+    ac_runtime::agent_route::WorldGraph::parse(&text)
+        .map(Arc::new)
+        .map_err(|e| format!("the world file {}: {e}", path.display()))
+}
+
 /// What every connection shares.
 struct Hub {
+    world: Mutex<World>,
     options: BridgeOptions,
     sessions: Vec<SessionEntry>,
     audit: Mutex<Audit>,
@@ -332,8 +354,17 @@ pub(crate) fn start(
     let listener = TcpListener::bind(options.address)
         .map_err(|error| format!("cannot listen on {}: {error}", options.address))?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
+    let world: World = match options.world.as_deref().map(read_world) {
+        None => None,
+        Some(Ok(world)) => Some(world),
+        Some(Err(error)) => {
+            errln!("agent bridge: {error}; routes plan without it");
+            None
+        }
+    };
     let mut entries = Vec::new();
     for (id, commands) in sessions {
+        let _ = commands.send(SessionCommand::AgentWorld(world.clone()));
         let subscribers: Arc<Mutex<Vec<Subscriber>>> = Arc::default();
         let (feed_to, feed) = mpsc::channel::<AgentFeed>();
         // The session keeps the listener across reconnects; a session that
@@ -355,6 +386,7 @@ pub(crate) fn start(
         });
     }
     let hub = Arc::new(Hub {
+        world: Mutex::new(world),
         audit: Mutex::new(Audit {
             path: options.audit.clone(),
             reported: false,
@@ -694,6 +726,42 @@ impl Hub {
             .write(&entry);
     }
 
+    /// The world file's path and size, or null.
+    fn world_info(&self) -> Node {
+        let world = self.world.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = |n: usize| integer(u64::try_from(n).unwrap_or(u64::MAX));
+        match (&self.options.world, world.as_ref()) {
+            (None, _) => null(),
+            (Some(path), loaded) => object([
+                ("path", text(&path.display().to_string())),
+                ("loaded", boolean(loaded.is_some())),
+                (
+                    "places",
+                    loaded.map_or_else(null, |w| count(w.places.len())),
+                ),
+                ("links", loaded.map_or_else(null, |w| count(w.links.len()))),
+            ]),
+        }
+    }
+
+    /// Reads the world file again and hands it to every session.
+    fn reload_world(&self) -> Result<Node, AgentError> {
+        let Some(path) = &self.options.world else {
+            return Err(AgentError::new(
+                codes::NOT_YET,
+                format!("no world file is named ({WORLD_VARIABLE})"),
+            ));
+        };
+        let world = read_world(path).map_err(|e| AgentError::new(codes::BAD_PARAMS, e))?;
+        for session in &self.sessions {
+            let _ = session
+                .commands
+                .send(SessionCommand::AgentWorld(Some(Arc::clone(&world))));
+        }
+        *self.world.lock().unwrap_or_else(PoisonError::into_inner) = Some(world);
+        Ok(self.world_info())
+    }
+
     /// The session a request names, or the only one.
     fn session(&self, params: Option<&Node>) -> Result<&SessionEntry, AgentError> {
         match text_member(params, "session") {
@@ -723,6 +791,7 @@ impl Hub {
                 integer(self.options.actions_per_minute),
             ),
             ("sessions", array(self.sessions.iter().map(|s| text(&s.id)))),
+            ("world", self.world_info()),
             (
                 "events",
                 array(
@@ -806,6 +875,7 @@ fn handle(
     }
     match method {
         "bridge.info" => return Ok(hub.info()),
+        "world.reload" => return hub.reload_world(),
         "sessions" => {
             return Ok(array(hub.sessions.iter().map(|s| text(&s.id))));
         }

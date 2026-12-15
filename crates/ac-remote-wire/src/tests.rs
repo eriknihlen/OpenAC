@@ -2403,6 +2403,7 @@ fn command_name(command: &SessionCommand) -> &'static str {
         C::Shutdown => "Shutdown",
         C::Agent(_) => "Agent",
         C::AgentListen(_) => "AgentListen",
+        C::AgentWorld(_) => "AgentWorld",
         C::ListObjects => "ListObjects",
         C::AnswerConfirmation { .. } => "AnswerConfirmation",
         C::AnswerOpenConfirmation { .. } => "AnswerOpenConfirmation",
@@ -2464,6 +2465,7 @@ fn in_process_commands_have_no_encoding() {
             SessionCommand::AgentListen(Some(std::sync::mpsc::channel().0)),
             "AgentListen",
         ),
+        (SessionCommand::AgentWorld(None), "AgentWorld"),
     ] {
         assert_eq!(
             encode_command(&command, &e).unwrap_err(),

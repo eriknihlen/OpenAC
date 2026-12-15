@@ -179,6 +179,25 @@ pub enum GoToTarget {
     },
 }
 
+/// Where a long-distance walk goes (the world file's routes).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TravelTarget {
+    /// A place of the world file by its id, name or alias, or else an
+    /// object of that name in view.
+    Named(String),
+    /// A point anywhere: the full cell id and map coordinates.
+    Point {
+        /// The full cell id.
+        cell_id: u32,
+        /// East (positive) or west, map units.
+        east_west: f64,
+        /// North (positive) or south, map units.
+        north_south: f64,
+        /// Height, map units.
+        elevation: f64,
+    },
+}
+
 /// A spell, by id or by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpellRef {
@@ -292,6 +311,26 @@ pub enum AgentRequest {
         spell: SpellRef,
         /// The target, if the spell takes one.
         target: Option<u32>,
+    },
+    /// The places of the world file (whose name or kind holds `name`).
+    Places {
+        /// Only those whose name, alias or kind holds this.
+        name: Option<String>,
+        /// At most this many, nearest first.
+        limit: usize,
+    },
+    /// The route the client would take to a place or point, without
+    /// taking it.
+    RoutePlan(TravelTarget),
+    /// The route being walked, if any.
+    RouteStatus,
+    /// Go anywhere: plan through the world file (walks, portals, doors,
+    /// gems, spells, recalls) and take the route leg by leg.
+    Travel {
+        /// Where to.
+        to: TravelTarget,
+        /// How close counts as there at the end, metres.
+        arrival: f32,
     },
     /// Walk to an object or a place, the client planning the path.
     GoTo {
@@ -665,9 +704,23 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "go_to",
         access: Access::Act,
-        doc: "Walk to an object or a map point; the client plans the path. Progress arrives as navigation events.",
+        doc: "Walk to an object or a map point; the client plans the path. Progress arrives as navigation events. \
+              With place (a world file place, or an object in view, by name) or route: true, it goes anywhere: \
+              walks, portals, doors, gems, spells and recalls, leg by leg; progress arrives as route events.",
         params: &[
             param("id", ParamKind::Id, false, "An object to walk to."),
+            param(
+                "place",
+                ParamKind::Text,
+                false,
+                "Or a place by name: the world file's (id, name or alias), else an object in view.",
+            ),
+            param(
+                "route",
+                ParamKind::Bool,
+                false,
+                "With cell: plan through the world file instead of one local walk.",
+            ),
             param(
                 "cell",
                 ParamKind::Id,
@@ -694,6 +747,58 @@ pub const METHODS: &[Method] = &[
                 "How close counts as there, metres; default 1.",
             ),
         ],
+    },
+    Method {
+        name: "places",
+        access: Access::Read,
+        doc: "The world file's places (towns, lifestones, vendors, NPCs, portals, dungeons), nearest first.",
+        params: &[
+            param(
+                "name",
+                ParamKind::Text,
+                false,
+                "Only those whose name, alias or kind holds this.",
+            ),
+            param(
+                "limit",
+                ParamKind::Integer,
+                false,
+                "At most this many (default 50).",
+            ),
+        ],
+    },
+    Method {
+        name: "route.plan",
+        access: Access::Read,
+        doc: "The route go_to would take to a place or point (legs and planned seconds), without taking it.",
+        params: &[
+            param("place", ParamKind::Text, false, "A place by name."),
+            param(
+                "cell",
+                ParamKind::Id,
+                false,
+                "Or a full cell id, with east_west, north_south and elevation.",
+            ),
+            param(
+                "east_west",
+                ParamKind::Number,
+                false,
+                "Map units (240 m), east positive.",
+            ),
+            param(
+                "north_south",
+                ParamKind::Number,
+                false,
+                "Map units (240 m), north positive.",
+            ),
+            param("elevation", ParamKind::Number, false, "Map units."),
+        ],
+    },
+    Method {
+        name: "route.status",
+        access: Access::Read,
+        doc: "The route being taken: its legs, the leg under way, or null.",
+        params: &[],
     },
     Method {
         name: "follow",
@@ -1068,6 +1173,31 @@ impl AgentRequest {
                 },
                 target: p.id("target")?,
             },
+            "places" => Self::Places {
+                name: p.text("name")?.filter(|n| !n.trim().is_empty()),
+                limit: match p.integer("limit")? {
+                    None => 50,
+                    Some(limit) => usize::try_from(limit)
+                        .map_err(|_| AgentError::bad_params("limit must not be negative"))?,
+                },
+            },
+            "route.plan" => Self::RoutePlan(travel_target(&p)?.ok_or_else(|| {
+                AgentError::bad_params("give place, or cell with east_west and north_south")
+            })?),
+            "route.status" => Self::RouteStatus,
+            "go_to" if p.get("place").is_some() || p.boolean("route")? == Some(true) => {
+                if p.get("id").is_some() {
+                    return Err(AgentError::bad_params(
+                        "give id, place or cell, one of them",
+                    ));
+                }
+                Self::Travel {
+                    to: travel_target(&p)?.ok_or_else(|| {
+                        AgentError::bad_params("give place, or cell with east_west and north_south")
+                    })?,
+                    arrival: p.distance("arrival", 1.0)?,
+                }
+            }
             "go_to" => {
                 let arrival = p.distance("arrival", 1.0)?;
                 let target = match (p.id("id")?, p.id("cell")?) {
@@ -1164,10 +1294,35 @@ impl AgentRequest {
             | Self::LootContents
             | Self::Vendor
             | Self::Trade
-            | Self::Contracts => Access::Read,
+            | Self::Contracts
+            | Self::Places { .. }
+            | Self::RoutePlan(_)
+            | Self::RouteStatus => Access::Read,
             Self::Command(_) => Access::Command,
             _ => Access::Act,
         }
+    }
+}
+
+/// A place (by name) or a point (cell and map coordinates), if given.
+fn travel_target(p: &Params<'_>) -> Result<Option<TravelTarget>, AgentError> {
+    match (p.text("place")?, p.id("cell")?) {
+        (Some(_), Some(_)) => Err(AgentError::bad_params("give place or cell, not both")),
+        (Some(name), None) if name.trim().is_empty() => {
+            Err(AgentError::bad_params("place is empty"))
+        }
+        (Some(name), None) => Ok(Some(TravelTarget::Named(name.trim().to_owned()))),
+        (None, Some(cell_id)) => Ok(Some(TravelTarget::Point {
+            cell_id,
+            east_west: p
+                .number("east_west")?
+                .ok_or_else(|| AgentError::bad_params("east_west is required"))?,
+            north_south: p
+                .number("north_south")?
+                .ok_or_else(|| AgentError::bad_params("north_south is required"))?,
+            elevation: p.number("elevation")?.unwrap_or(0.0),
+        })),
+        (None, None) => Ok(None),
     }
 }
 
@@ -1501,6 +1656,10 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
         "stuck",
         "A walk failed (no route, blocked, lost) or replanned three times.",
     ),
+    (
+        "route",
+        "A route moved on: started, a leg began (with the leg), arrived, failed (why) or stopped.",
+    ),
 ];
 
 /// A feed item as an event: its kind and its JSON body (without the
@@ -1666,7 +1825,7 @@ mod tests {
             let params = format!("{{{}}}", members.join(","));
             let request = parse(method.name, &params);
             // `cast` and `go_to` take one of two parameters, none required.
-            if matches!(method.name, "cast" | "go_to") {
+            if matches!(method.name, "cast" | "go_to" | "route.plan") {
                 continue;
             }
             let request = request.unwrap_or_else(|e| panic!("{}: {e}", method.name));
@@ -1789,6 +1948,31 @@ mod tests {
                 },
                 arrival: 1.0
             }
+        );
+        assert_eq!(
+            parse("go_to", r#"{"place":"Holtburg Lifestone","arrival":3}"#).unwrap(),
+            AgentRequest::Travel {
+                to: TravelTarget::Named("Holtburg Lifestone".into()),
+                arrival: 3.0
+            }
+        );
+        assert!(matches!(
+            parse(
+                "go_to",
+                r#"{"cell":1,"east_west":1,"north_south":2,"route":true}"#
+            )
+            .unwrap(),
+            AgentRequest::Travel {
+                to: TravelTarget::Point { cell_id: 1, .. },
+                ..
+            }
+        ));
+        assert!(parse("go_to", r#"{"id":5,"place":"x"}"#).is_err());
+        assert!(parse("go_to", r#"{"place":" "}"#).is_err());
+        assert!(parse("route.plan", "{}").is_err());
+        assert_eq!(
+            parse("route.plan", r#"{"place":"Town"}"#).unwrap().access(),
+            Access::Read
         );
         assert!(parse("go_to", r#"{"id":5,"cell":1}"#).is_err());
         assert!(parse("go_to", r#"{"cell":1}"#).is_err());

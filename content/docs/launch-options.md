@@ -293,6 +293,7 @@ data, the client's own game actions, and what happens as events. Off unless
 | `OPENAC_AGENT_ACCESS` | `read` | The most a connection may do: `read` (questions only), `act` (game actions: move, use, give, drop, equip, loot, attack, cast, recall, answer, buy, sell, trade, speak) or `command` (also any chat-box line: client commands, `@` server commands, plugin verbs). |
 | `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted. |
 | `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
+| `OPENAC_AGENT_WORLD` | — | A world file for routes: the places (towns, lifestones, vendors, NPCs, portals, dungeons) and the links between them (portals, doors, gems, spells) that `go_to` with a `place` plans through. Read at start and on `world.reload`; the client ships none. |
 
 The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
 connections. A connection first sends `auth` with `{"token": ...}` (three
@@ -318,6 +319,43 @@ the session compares its readings between passes and tells what changed:
 kinds under it). Each session keeps its last 2000 events: `events.replay`
 (`{"after": <seq>}`) answers those after a number, so an agent that
 reconnects misses nothing (`oldest_kept` says how far back they go).
+
+`go_to` walks to an object or a point near the character with the client's
+own planner. Given `place` (or `route: true` with a cell), it goes anywhere:
+the route is planned through the world file (`OPENAC_AGENT_WORLD`) and the
+character's recalls, gems and spells, then taken leg by leg (walks in steps
+of the file's `walk_step_meters`, portals and doors used by name, gems used,
+spells cast, recalls asked for), with `route` events as it goes and a
+`stuck` event when a leg fails. `route.plan` answers the legs without
+taking them, `route.status` the route under way, `places` the file's
+places, and `stop` ends a route. A `place` that names no place of the file
+walks to an object of that name in view.
+
+The world file is JSON:
+
+```json
+{
+  "version": 1,
+  "weights": {"walk_meters_per_second": 4, "max_walk_meters": 2500,
+              "walk_step_meters": 120, "link_seconds": 10, "recall_seconds": 30},
+  "places": [
+    {"id": "town-ls", "name": "Town Lifestone", "aliases": ["ls"], "kind": "lifestone",
+     "cell": "0x12340021", "east_west": 12.5, "north_south": -3.2, "elevation": 0.1}
+  ],
+  "links": [
+    {"from": "town-portal", "to": "hub", "kind": "portal", "object": "Portal to the Hub",
+     "seconds": 12, "two_way": true, "min_level": 1, "max_level": 275, "requires": "Key"},
+    {"from": "*", "to": "hub", "kind": "gem", "item": "Hub Portal Gem"},
+    {"from": "*", "to": "home", "kind": "spell", "spell": "Home Recall"}
+  ]
+}
+```
+
+Places are joined by walks on their own when they share a landblock or lie
+outdoors within `max_walk_meters`; a link adds what a walk cannot do (`walk`
+for a doorway or stair, `portal`/`door`/`use` with the object's name, `gem`
+with the item's, `spell` with the spell's; `*` starts a gem or spell link
+anywhere). The weights are planning estimates in seconds, not game values.
 
 ```text
 {"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}

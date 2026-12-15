@@ -194,6 +194,9 @@ pub enum SessionCommand {
     /// The agent bridge listens to what happens in the session (`None`:
     /// stops). One listener at a time; a new one replaces the last.
     AgentListen(Option<Sender<crate::agent::AgentFeed>>),
+    /// The world file the agent's routes are planned through (`None`:
+    /// none); kept across reconnects.
+    AgentWorld(Option<std::sync::Arc<crate::agent_route::WorldGraph>>),
     /// Reply with [`HostEvent::Objects`](super::HostEvent::Objects): every object the session knows.
     ListObjects,
     /// The player answered a question the client or the server asked
