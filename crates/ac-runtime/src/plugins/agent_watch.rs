@@ -56,6 +56,9 @@ pub struct AgentWatch {
     portal_from: Option<Node>,
     was_in_portal_space: bool,
     stuck_walk: Option<i64>,
+    /// The last walk an end was told for, and the walk seen when the stay
+    /// began (whose end, if any, came before the agent watched).
+    ended_walk: Option<i64>,
 }
 
 impl AgentWatch {
@@ -181,6 +184,32 @@ impl AgentWatch {
             }
         }
         let walk = binding.navigation_go_to_report();
+        let ended = matches!(
+            walk.state,
+            GoToState::Arrived
+                | GoToState::ArrivedWithoutSight
+                | GoToState::NoRoute
+                | GoToState::Blocked
+                | GoToState::Lost
+                | GoToState::Stopped
+                | GoToState::Interrupted
+        );
+        if !seeded {
+            self.ended_walk = Some(walk.sequence);
+        } else if ended && self.ended_walk != Some(walk.sequence) {
+            self.ended_walk = Some(walk.sequence);
+            out.push((
+                "walk",
+                object([
+                    ("walk", integer(walk.sequence)),
+                    ("state", name(walk.state)),
+                    ("id", integer(walk.object_id)),
+                    ("remaining", number32(walk.remaining_meters)),
+                    ("reason", optional(walk.reason.as_deref(), text)),
+                    ("owner", optional(walk.owner.as_deref(), text)),
+                ]),
+            ));
+        }
         let failed = matches!(
             walk.state,
             GoToState::NoRoute | GoToState::Blocked | GoToState::Lost

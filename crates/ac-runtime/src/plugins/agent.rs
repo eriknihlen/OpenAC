@@ -211,6 +211,10 @@ pub fn serve(
             };
             outcome(status, None)
         }
+        AgentRequest::StandOn { object, arrival } => outcome(
+            binding.navigation_stand_on(AGENT_OWNER, (object, arrival)),
+            None,
+        ),
         AgentRequest::Follow { player, distance } => outcome(
             binding.navigation_follow(AGENT_OWNER, (player, distance)),
             None,
@@ -408,12 +412,8 @@ fn travel(
             Ok(answer)
         }
         Planned::Route(route) => {
-            let step = agent.world.as_ref().map_or_else(
-                || crate::agent_route::Weights::default().walk_step_meters,
-                |w| w.weights.walk_step_meters,
-            );
             let json = crate::agent_route::route_json(&route);
-            let run = RouteRun::new(route, label, arrival, step);
+            let run = RouteRun::new(route, label, arrival);
             let (kind, data) = run.started();
             agent.hear(AgentFeed::Derived { kind, data });
             agent.route = Some(run);
