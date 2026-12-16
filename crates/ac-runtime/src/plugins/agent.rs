@@ -17,7 +17,7 @@ use ac_plugin::abi::{API_CURRENT, Event};
 
 use super::{PluginBinding, Ran};
 use crate::agent::{
-    AGENT_OWNER, AgentEar, AgentError, AgentFeed, AgentReply, AgentRequest, GoToTarget,
+    AGENT_OWNER, AgentEar, AgentError, AgentFeed, AgentReply, AgentRequest, EventKind, GoToTarget,
     ObjectQuery, SpellRef, array, boolean, codes, integer, name, null, number, number32, object,
     optional, position_json, text, world_object_json,
 };
@@ -473,6 +473,12 @@ fn state(binding: &mut PluginBinding<'_>) -> Node {
         .then(|| binding.state.communication.open_confirmation())
         .flatten();
     let cast = binding.magic_last_completion();
+    let fizzled = binding
+        .state
+        .gameplay
+        .spell_cast()
+        .last_completion()
+        .fizzled;
     let container = binding.world_open_container();
     let vendor = binding.vendor_state();
     let trade = binding.trade_state();
@@ -502,6 +508,7 @@ fn state(binding: &mut PluginBinding<'_>) -> Node {
                 ("finished", integer(cast.revision)),
                 ("spell", integer(cast.spell_id)),
                 ("target", integer(cast.target_id)),
+                ("fizzled", boolean(fizzled)),
                 ("error", integer(cast.weenie_error)),
             ]),
         ),
@@ -977,7 +984,7 @@ impl AgentListener {
 }
 
 /// What the server said of a fight or a cast, as an event.
-fn gameplay_event(event: &GameplayEvent) -> Option<(&'static str, Node)> {
+fn gameplay_event(event: &GameplayEvent) -> Option<(EventKind, Node)> {
     Some(match event {
         GameplayEvent::CombatNotice(CombatNotice::DamageDealt {
             defender_name,
@@ -987,7 +994,7 @@ fn gameplay_event(event: &GameplayEvent) -> Option<(&'static str, Node)> {
             critical,
             ..
         }) => (
-            "combat.hit",
+            EventKind::CombatHit,
             hit_json(
                 true,
                 defender_name,
@@ -1005,7 +1012,7 @@ fn gameplay_event(event: &GameplayEvent) -> Option<(&'static str, Node)> {
             critical,
             ..
         }) => (
-            "combat.hit",
+            EventKind::CombatHit,
             hit_json(
                 false,
                 attacker_name,
@@ -1016,27 +1023,34 @@ fn gameplay_event(event: &GameplayEvent) -> Option<(&'static str, Node)> {
             ),
         ),
         GameplayEvent::CombatNotice(CombatNotice::MissedOutgoing { defender_name }) => (
-            "combat.evade",
+            EventKind::CombatEvade,
             object([("dealt", boolean(true)), ("name", text(defender_name))]),
         ),
         GameplayEvent::CombatNotice(CombatNotice::EvadedIncoming { attacker_name }) => (
-            "combat.evade",
+            EventKind::CombatEvade,
             object([("dealt", boolean(false)), ("name", text(attacker_name))]),
         ),
-        GameplayEvent::AttackDone(error) => ("attack_done", object([("error", integer(*error))])),
+        GameplayEvent::AttackDone(code) => (
+            EventKind::AttackDone,
+            // 0 comes between the swings of an attack that goes on by
+            // itself; the end of it is always sent as an error, a good one
+            // too.
+            object([("ended", boolean(*code != 0)), ("code", integer(*code))]),
+        ),
         GameplayEvent::CastCompleted(c) => (
-            "cast_done",
+            EventKind::CastDone,
             object([
                 ("spell", integer(c.spell_id)),
                 (
                     "target",
                     optional((c.target_id != 0).then_some(c.target_id), integer),
                 ),
+                ("fizzled", boolean(c.fizzled)),
                 ("error", integer(c.weenie_error)),
             ]),
         ),
-        GameplayEvent::Killed(words) => ("kill", object([("text", text(words))])),
-        GameplayEvent::CreatureDied(id) => ("creature_died", object([("id", integer(*id))])),
+        GameplayEvent::Killed(words) => (EventKind::Kill, object([("text", text(words))])),
+        GameplayEvent::DeathSeen(id) => (EventKind::CreatureDied, object([("id", integer(*id))])),
         _ => return None,
     })
 }

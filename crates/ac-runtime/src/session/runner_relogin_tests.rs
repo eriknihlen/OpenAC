@@ -796,6 +796,102 @@ fn a_window_sees_the_connecting_screen_and_its_cancel_ends_the_attempt() {
     );
 }
 
+/// A game event to the character: `words` is its payload.
+fn event(event: ac_proto::GameEventType, payload: &[u32]) -> Vec<u8> {
+    let mut body = words(&[0xF7B0, PLAYER, 1, event.0]);
+    body.extend(words(payload));
+    body
+}
+
+/// A sword that lies nowhere yet.
+fn sword(guid: u32) -> Vec<u8> {
+    let mut w = Writer::new();
+    // No looks, no place, all its stamps 0.
+    for word in [0xF745, guid, 0x11, 0, 0, 0, 0, 0, 0, 0] {
+        w.u32(word);
+    }
+    w.u32(0);
+    w.string16l("Sword").unwrap();
+    w.packed_dword(350).unwrap();
+    w.packed_dword(1).unwrap();
+    w.u32(1);
+    w.u32(0);
+    w.align(4);
+    w.into_vec()
+}
+
+/// The session's loop itself hands the watch what moved, and lets it
+/// compare: an item looted is told with the corpse it was in.
+#[test]
+fn a_listener_of_a_running_session_is_told_where_an_item_came_from() {
+    use crate::agent::{AgentEar, EventFilter, feed_event, to_line};
+    use ac_proto::GameEventType;
+    const CORPSE: u32 = 0x7000_0001;
+    const SWORD: u32 = 0x8000_0001;
+    let root = fresh_root("runner-agent-items");
+    let (ports, address) = Ports::new();
+    let (looted, loot) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut connection, _) = ports.accept();
+        connection.send_selection(NAME);
+        connection.wait_for(0xF7C8);
+        connection.send(&words(&[0xF7DF]));
+        connection.wait_for(0xF657);
+        // An inventory listed, and empty.
+        connection.send(&event(GameEventType::VIEW_CONTENTS, &[PLAYER, 0]));
+        connection.send(&words(&[0xF745, PLAYER, 0x11, 0, 0, 0, 0, 0, 0, 0]));
+        loot.recv().unwrap();
+        connection.send(&sword(SWORD));
+        for container in [CORPSE, PLAYER] {
+            connection.send(&event(
+                GameEventType::INVENTORY_PUT_OBJ_IN_CONTAINER,
+                &[SWORD, container, 0, 0],
+            ));
+        }
+        connection.wait_for(0xF653);
+        connection.send(&words(&[0xF653]));
+    });
+    let timing = Timing {
+        server_silence: Duration::from_secs(20),
+        ..TIMING
+    };
+    let handle = spawn_timed(config(address, Some(probe_plugins(&root))), timing).unwrap();
+    let (feed, heard) = mpsc::channel();
+    let ear = AgentEar {
+        feed,
+        object_updates: false,
+    };
+    let commands = handle.commands();
+    commands
+        .send(SessionCommand::AgentListen(Some(ear)))
+        .unwrap();
+    let next = |wanted: &str| loop {
+        let feed = heard
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|e| panic!("{wanted}: {e}"));
+        if let Some((kind, body)) = feed_event(&feed, &EventFilter::default())
+            && kind == wanted
+        {
+            break to_line(&body);
+        }
+    };
+    next("entered_world");
+    // Anything after this pass has been compared with a first reading.
+    looted.send(()).unwrap();
+    assert_eq!(
+        next("item_gained"),
+        format!(
+            r#"{{"id":{SWORD},"name":"Sword","wcid":350,"stack":1,"from_container":{CORPSE}}}"#
+        )
+    );
+    commands.send(SessionCommand::Shutdown).unwrap();
+    let summary = Seen::default().end(&handle);
+    assert_eq!(summary.error, None);
+    server.join().unwrap();
+    handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// While the server has not answered, an agent is told so at once rather
 /// than having its request carried out whenever the world is there, and who
 /// listens is the session's to keep, not the attempt's, which may fail.

@@ -14,7 +14,7 @@
 //! there is something to tell.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use ac_core::items::ClientObjectTable;
@@ -30,7 +30,7 @@ use super::PluginBinding;
 use super::character::{ATTRIBUTES, VITALS, training};
 use super::navigation::{go_to_state, standing_at};
 use crate::agent::{
-    integer, name, number, number32, object, optional, position_json, snake_name, text,
+    EventKind, integer, name, number, number32, object, optional, position_json, snake_name, text,
 };
 use crate::world::{ItemChange, WorldChange};
 
@@ -55,6 +55,12 @@ const REFRESHED_SECONDS: f64 = 1.0;
 const PACK_NEARLY_FULL: i32 = 5;
 /// They are told so again only after this many were free.
 const PACK_ROOM_AGAIN: i32 = 10;
+/// How long the inventory's reading waits for a move the server has not
+/// answered. One it never answers must not silence the items for good; what
+/// the client shows counts after that.
+const UNANSWERED_FOR: Duration = Duration::from_secs(10);
+/// How many moves are remembered for the source of an item gained.
+const MOVES_KEPT: usize = 256;
 /// A walk is reported stuck after replanning this many times.
 const STUCK_REPLANS: i32 = 3;
 /// In the world this long without the experience total changing is
@@ -62,7 +68,7 @@ const STUCK_REPLANS: i32 = 3;
 const NO_EXPERIENCE_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// A change found: its event kind and body.
-pub type Observation = (&'static str, Node);
+pub type Observation = (EventKind, Node);
 
 /// An attribute (0), vital (1) or skill (2) by its id.
 type StatKey = (u8, u32);
@@ -74,6 +80,8 @@ struct Held {
     class: u32,
     /// How many it is (1 for what does not stack).
     count: i32,
+    /// It is of a kind that stacks: one stack is as good as another.
+    stacks: bool,
     name: String,
 }
 
@@ -101,9 +109,11 @@ pub struct AgentWatch {
     items: Option<BTreeMap<u32, Held>>,
     /// The item table's revision the items were read at, and when.
     items_read: Option<(u64, Duration)>,
+    /// Since when a reading that is due waits for the server.
+    items_waiting: Option<Duration>,
     /// Where items were before each move since the items were read: item
     /// and container (0: none), oldest first.
-    moved_from: Vec<(u32, u32)>,
+    moved_from: VecDeque<(u32, u32)>,
     /// The packs were told nearly full.
     pack_full: Option<bool>,
     enchantments: Option<BTreeMap<(u32, u32), Cast>>,
@@ -126,7 +136,10 @@ impl AgentWatch {
     pub fn note_moves(&mut self, changes: &[WorldChange]) {
         for change in changes {
             if let WorldChange::Item(ItemChange::Moved { guid, previous, .. }) = change {
-                self.moved_from.push((*guid, previous.container_id));
+                if self.moved_from.len() >= MOVES_KEPT {
+                    self.moved_from.pop_front();
+                }
+                self.moved_from.push_back((*guid, previous.container_id));
             }
         }
     }
@@ -186,9 +199,9 @@ impl AgentWatch {
                 ("fraction", number(fraction)),
             ]);
             if under > before {
-                out.push(("vital_low", body));
+                out.push((EventKind::VitalLow, body));
             } else if under == 0 {
-                out.push(("vital_recovered", body));
+                out.push((EventKind::VitalRecovered, body));
             }
         }
     }
@@ -205,7 +218,7 @@ impl AgentWatch {
             && level > before
         {
             out.push((
-                "level_up",
+                EventKind::LevelUp,
                 object([("from", integer(before)), ("to", integer(level))]),
             ));
         }
@@ -219,7 +232,7 @@ impl AgentWatch {
         };
         if total > before {
             out.push((
-                "experience_gained",
+                EventKind::ExperienceGained,
                 object([
                     ("amount", integer(total - before)),
                     ("total", integer(total)),
@@ -235,7 +248,7 @@ impl AgentWatch {
         let without = now.saturating_sub(since);
         self.experience = if without >= NO_EXPERIENCE_FOR {
             out.push((
-                "no_experience",
+                EventKind::NoExperience,
                 object([("minutes", integer(without.as_secs() / 60))]),
             ));
             Some((total, now))
@@ -254,7 +267,7 @@ impl AgentWatch {
                     && let Some(left) = &self.stood_at
                 {
                     out.push((
-                        "teleported",
+                        EventKind::Teleported,
                         object([("from", position_json(left)), ("to", position_json(&here))]),
                     ));
                 }
@@ -274,7 +287,7 @@ impl AgentWatch {
         let walk = binding.navigation_go_to_report();
         self.stuck_walk = Some(walk.sequence);
         out.push((
-            "stuck",
+            EventKind::Stuck,
             object([
                 ("walk", integer(walk.sequence)),
                 ("state", name(walk.state)),
@@ -326,7 +339,7 @@ impl AgentWatch {
             if status != status_before {
                 let told = |status: &u32| text(&snake_name(training(*status)));
                 out.push((
-                    "skill_trained",
+                    EventKind::SkillTrained,
                     object([
                         ("id", integer(id)),
                         ("name", text(&stat)),
@@ -338,7 +351,7 @@ impl AgentWatch {
             if base > base_before {
                 let kind = ["attribute", "vital", "skill"][usize::from(kind)];
                 out.push((
-                    "stat_raised",
+                    EventKind::StatRaised,
                     object([
                         ("kind", text(kind)),
                         ("id", integer(id)),
@@ -354,7 +367,9 @@ impl AgentWatch {
     /// What the character carries and wears, and the room left. Read only
     /// after something changed, once the server has listed every pack and
     /// no move waits for its answer: until then an item missing here may
-    /// well be the character's.
+    /// well be the character's. It waits [`UNANSWERED_FOR`] at most, but the
+    /// first reading always waits for the lists: what they bring later would
+    /// look gained.
     fn inventory(
         &mut self,
         binding: &PluginBinding<'_>,
@@ -366,9 +381,22 @@ impl AgentWatch {
         if self
             .items_read
             .is_some_and(|(read, when)| read == revision || now.saturating_sub(when) < SLOW_EVERY)
-            || !binding.items_inventory_complete()
         {
             return;
+        }
+        if binding.items_inventory_complete() {
+            self.items_waiting = None;
+        } else {
+            let since = *self.items_waiting.get_or_insert(now);
+            let listed = self.items.is_some()
+                || binding
+                    .state
+                    .world
+                    .player_guid()
+                    .is_some_and(|player| items.has_listed_inventory(player));
+            if !listed || now.saturating_sub(since) < UNANSWERED_FOR {
+                return;
+            }
         }
         self.items_read = Some((revision, now));
         let mut before = self.items.take();
@@ -387,6 +415,7 @@ impl AgentWatch {
                 return;
             }
             let count = item.stack_size.max(1);
+            let stacks = item.stack_size_max > 1;
             let mut name = String::new();
             if let Some(known) = known {
                 if known.class == 0 {
@@ -394,6 +423,7 @@ impl AgentWatch {
                     *known = Held {
                         class,
                         count,
+                        stacks,
                         name: item.name.clone(),
                     };
                 }
@@ -402,7 +432,13 @@ impl AgentWatch {
             if name.is_empty() {
                 name.clone_from(&item.name);
             }
-            held.insert(id, Held { class, count, name });
+            let now = Held {
+                class,
+                count,
+                stacks,
+                name,
+            };
+            held.insert(id, now);
         });
         let moved_from = std::mem::take(&mut self.moved_from);
         if let Some(before) = &before {
@@ -434,7 +470,7 @@ impl AgentWatch {
         self.pack_full = Some(full);
         if full && full_before == Some(false) {
             out.push((
-                "pack_nearly_full",
+                EventKind::PackNearlyFull,
                 object([("free", integer(free)), ("capacity", integer(capacity))]),
             ));
         }
@@ -481,15 +517,15 @@ impl AgentWatch {
             let mut warned = false;
             if let Some(before) = &before {
                 match before.get(&(spell, caster)) {
-                    None => out.push(("enchantment_gained", body(spell, caster, ends))),
+                    None => out.push((EventKind::EnchantmentGained, body(spell, caster, ends))),
                     Some(cast) if ends > cast.ends + REFRESHED_SECONDS => {
-                        out.push(("enchantment_refreshed", body(spell, caster, ends)));
+                        out.push((EventKind::EnchantmentRefreshed, body(spell, caster, ends)));
                     }
                     Some(cast) => warned = cast.warned,
                 }
                 if !warned && lasts > EXPIRING_SECONDS && ends - now <= EXPIRING_SECONDS {
                     warned = true;
-                    out.push(("enchantment_expiring", body(spell, caster, ends)));
+                    out.push((EventKind::EnchantmentExpiring, body(spell, caster, ends)));
                 }
             }
             casts.insert((spell, caster), Cast { ends, warned });
@@ -497,7 +533,7 @@ impl AgentWatch {
         for &(spell, caster) in before.iter().flat_map(BTreeMap::keys) {
             if !casts.contains_key(&(spell, caster)) {
                 out.push((
-                    "enchantment_lost",
+                    EventKind::EnchantmentLost,
                     object([
                         ("spell", integer(spell)),
                         (
@@ -537,7 +573,7 @@ impl AgentWatch {
                 .into_iter()
                 .find(|c| c.contract_id == id);
             out.push((
-                "contract_changed",
+                EventKind::ContractChanged,
                 object([
                     ("id", integer(id)),
                     ("name", text(&communication.contract_name(id))),
@@ -564,69 +600,87 @@ fn low_marks(before: usize, fraction: f64) -> usize {
         .count()
 }
 
-/// Tells what the character has more or fewer of. Counted by item class,
-/// as splitting a stack and joining two make and end objects while the
-/// character has as many as before.
+/// Tells what the character has more or fewer of. An item that does not
+/// stack is itself and no other, so those are told by their ids. Stacks are
+/// counted by item class, as splitting one and joining two make and end
+/// objects while the character has as many as before.
 fn count_changes(
     before: &BTreeMap<u32, Held>,
     held: &BTreeMap<u32, Held>,
     source: impl Fn(u32) -> Option<u32>,
     out: &mut Vec<Observation>,
 ) {
+    let members = |id: u32, item: &Held| {
+        vec![
+            ("id", integer(id)),
+            ("name", text(&item.name)),
+            ("wcid", integer(item.class)),
+            ("stack", integer(item.count)),
+        ]
+    };
+    let lost = |id, item: &Held| (EventKind::ItemLost, object(members(id, item)));
+    let gained = |id, item: &Held| {
+        let from = ("from_container", optional(source(id), integer));
+        let members = members(id, item).into_iter().chain([from]);
+        (EventKind::ItemGained, object(members))
+    };
+    let single = |(_, item): &(&u32, &Held)| !item.stacks;
+    for (id, item) in before.iter().filter(single) {
+        if !held.contains_key(id) {
+            out.push(lost(*id, item));
+        }
+    }
+    for (id, item) in held.iter().filter(single) {
+        if !before.contains_key(id) {
+            out.push(gained(*id, item));
+        }
+    }
+
     let mut totals: BTreeMap<u32, (i64, i64)> = BTreeMap::new();
-    for item in before.values() {
+    for item in before.values().filter(|item| item.stacks) {
         totals.entry(item.class).or_default().0 += i64::from(item.count);
     }
-    for item in held.values() {
+    for item in held.values().filter(|item| item.stacks) {
         totals.entry(item.class).or_default().1 += i64::from(item.count);
     }
     for (class, (from, to)) in totals {
         if from == to {
             continue;
         }
-        let (here, gone) = if to > from {
-            (held, before)
-        } else {
-            (before, held)
-        };
-        // The objects that came (or went), as far as they account for the
-        // difference: one split off a stack came too, but made nothing
+        let more = to > from;
+        let (here, gone) = if more { (held, before) } else { (before, held) };
+        // The stacks that came (or went), as far as they account for the
+        // difference: one split off another came too, but made nothing
         // more. One known to come from elsewhere is surely none of those.
-        let mut objects: Vec<(u32, &Held, Option<u32>)> = here
+        let mut stacks: Vec<(u32, &Held)> = here
             .iter()
-            .filter(|(id, item)| item.class == class && !gone.contains_key(*id))
-            .map(|(id, item)| (*id, item, source(*id).filter(|_| to > from)))
+            .filter(|(id, item)| item.stacks && item.class == class && !gone.contains_key(*id))
+            .map(|(id, item)| (*id, item))
             .collect();
-        objects.sort_by_key(|(_, item, source)| (Reverse(source.is_some()), Reverse(item.count)));
+        stacks.sort_by_key(|(id, item)| {
+            (Reverse(more && source(*id).is_some()), Reverse(item.count))
+        });
         let mut left = (to - from).abs();
-        for (id, item, source) in objects {
+        for (id, item) in stacks {
             let count = i64::from(item.count);
-            if count > left {
-                continue;
-            }
-            left -= count;
-            let mut members = vec![
-                ("id", integer(id)),
-                ("name", text(&item.name)),
-                ("wcid", integer(class)),
-                ("stack", integer(item.count)),
-            ];
-            if to > from {
-                members.push(("from_container", optional(source, integer)));
-                out.push(("item_gained", object(members)));
-            } else {
-                out.push(("item_lost", object(members)));
+            if count <= left {
+                left -= count;
+                out.push(if more {
+                    gained(id, item)
+                } else {
+                    lost(id, item)
+                });
             }
         }
         if left > 0 {
             // The rest came to stacks the character had, or left them.
-            let from = if to > from { to - left } else { to + left };
+            let from = if more { to - left } else { to + left };
             let name = here
                 .values()
                 .find(|item| item.class == class)
                 .map_or("", |item| &item.name);
             out.push((
-                "item_count_changed",
+                EventKind::ItemCountChanged,
                 object([
                     ("name", text(name)),
                     ("wcid", integer(class)),
@@ -657,4 +711,28 @@ fn room(items: &ClientObjectTable, player: u32) -> Option<(i32, i32)> {
         sum.1 += capacity;
     }
     Some(sum)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_moves_remembered_are_the_last_few() {
+        let mut watch = AgentWatch::default();
+        let moves: Vec<WorldChange> = (1..=10_000)
+            .map(|guid| {
+                let placed = ac_core::items::ClientObjectPlacement::in_container;
+                WorldChange::Item(ItemChange::Moved {
+                    guid,
+                    previous: placed(7, 0),
+                    current: placed(8, 0),
+                    origin: ac_core::items::MoveOrigin::AuthoritativeResponse,
+                })
+            })
+            .collect();
+        watch.note_moves(&moves);
+        assert_eq!(watch.moved_from.len(), MOVES_KEPT);
+        assert_eq!(watch.moved_from.back(), Some(&(10_000, 7)));
+    }
 }

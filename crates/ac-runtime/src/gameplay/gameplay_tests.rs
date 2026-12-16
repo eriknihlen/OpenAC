@@ -258,6 +258,7 @@ fn a_cast_goes_out_counts_busy_and_its_use_done_is_reported() {
                 spell_id: 2,
                 target_id: PLAYER,
                 weenie_error: 0,
+                fizzled: false,
             }))
     );
 }
