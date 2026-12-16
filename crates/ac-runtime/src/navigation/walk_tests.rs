@@ -8,6 +8,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use ac_core::items::PublicWeenieFlags;
 use ac_physics::content::publish_landblock;
 use ac_physics::{CollisionWorld, PhysicsEngine};
 use ac_proto::{
@@ -84,6 +85,15 @@ impl Session {
     /// A character standing in a cell, at a point in its landblock-local
     /// metres.
     pub fn in_cell(cell_id: u32, origin: Vector3) -> Self {
+        Self::in_cell_as(cell_id, origin, None)
+    }
+
+    /// The same, with what the server tells of the character's own object.
+    fn in_cell_as(
+        cell_id: u32,
+        origin: Vector3,
+        weenie: Option<ac_proto::PublicWeenieDesc>,
+    ) -> Self {
         let mut state = SessionState::new(CommunicationPaths::default());
         state.install_content(content());
         state.world.set_player(PLAYER);
@@ -106,7 +116,7 @@ impl Session {
             guid: PLAYER,
             model: ModelData::default(),
             physics,
-            weenie: None,
+            weenie,
         }));
         let mut session = Self {
             state,
@@ -465,4 +475,121 @@ fn with_a_window_the_grid_around_the_character_and_the_walks_route_are_drawn() {
     session.state.set_window_attached(false, &mut Outbox::new());
     session.frames(1);
     assert!(session.state.navigation.view().lines.is_empty());
+}
+
+/// How many of one other object, standing three metres from the character, a
+/// walk plans around, and the object it blames for a stop there. `own` and
+/// `other` are the two objects' public weenie flags.
+fn crowd_and_blocker(own: PublicWeenieFlags, other: PublicWeenieFlags) -> (usize, Option<u32>) {
+    use ac_nav::walk::NavGoalSource;
+
+    let weenie = |name: &str, flags: PublicWeenieFlags| ac_proto::PublicWeenieDesc {
+        name: name.into(),
+        item_type: ac_core::items::ItemType::CREATURE.bits(),
+        object_description_flags: flags.bits(),
+        ..ac_proto::PublicWeenieDesc::default()
+    };
+    let spot = |x: f32, y: f32| Vector3 {
+        x,
+        y,
+        z: ground_z(x, y),
+    };
+    let mut session = Session::in_cell_as(
+        outdoor_cell(60.0, 150.0),
+        spot(60.0, 150.0),
+        Some(weenie("Walker", own)),
+    );
+    let mut physics = crate::world::tests::physics(
+        PhysicsTimestamps {
+            instance: 1,
+            position: 1,
+            ..PhysicsTimestamps::default()
+        },
+        Some(Position {
+            cell_id: outdoor_cell(63.0, 150.0),
+            origin: spot(63.0, 150.0),
+            orientation: Quaternion::IDENTITY,
+        }),
+    );
+    physics.setup_id = Some(HUMAN_SETUP);
+    physics.motion_table_id = Some(HUMAN_MOTION);
+    physics.state = 0x0000_0408;
+    let create = Inbound::CreateObject(Box::new(CreateObject {
+        guid: OTHER,
+        model: ModelData::default(),
+        physics,
+        weenie: Some(weenie("Other", other)),
+    }));
+    let clocks = session.clocks();
+    session
+        .state
+        .apply(&create, &mut session.outbox, true, clocks);
+    session.frames(2);
+
+    let local = session.state.world.object(OTHER).unwrap().key().local_id;
+    assert!(
+        !session
+            .state
+            .movement
+            .engine()
+            .shadows
+            .capture_entries_for(local)
+            .is_empty(),
+        "the other object has collision"
+    );
+    let here = session.position();
+    let parts = session.state.movement.navigation_parts();
+    let goals = super::sources::Goals {
+        engine: parts.engine,
+        residency: parts.residency,
+        world: &session.state.world,
+        controller: parts.controller,
+        bodies: &parts.remote_positions,
+    };
+    (
+        goals.find_crowd(here, 10.0, 0).len(),
+        goals
+            .try_find_blocker(here + Vec3::new(2.5, 0.0, 0.0), 1.0)
+            .map(|b| b.object_id),
+    )
+}
+
+const OTHER: u32 = 0x5000_000B;
+
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_walk_takes_no_account_of_a_player_the_character_passes_through() {
+    let player = PublicWeenieFlags::PLAYER;
+    let pk = player | PublicWeenieFlags::PLAYER_KILLER;
+    let pk_lite = player | PublicWeenieFlags::PLAYER_KILLER_LITE;
+    for (own, other) in [(player, player), (pk, player), (player, pk), (pk, pk_lite)] {
+        assert_eq!(
+            crowd_and_blocker(own, other),
+            (0, None),
+            "{own:?} walking past {other:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_walk_goes_around_creatures_and_players_the_character_collides_with() {
+    let player = PublicWeenieFlags::PLAYER;
+    let pk = player | PublicWeenieFlags::PLAYER_KILLER;
+    let pk_lite = player | PublicWeenieFlags::PLAYER_KILLER_LITE;
+    // Cannot be walked through.
+    let impenetrable = player | PublicWeenieFlags::FREE_PLAYER_KILLER;
+    for (own, other) in [
+        (player, PublicWeenieFlags::ATTACKABLE),
+        (player, impenetrable),
+        (impenetrable, player),
+        (pk, pk),
+        (pk_lite, pk_lite),
+    ] {
+        assert_eq!(
+            crowd_and_blocker(own, other),
+            (1, Some(OTHER)),
+            "{own:?} walking past {other:?}"
+        );
+    }
 }
