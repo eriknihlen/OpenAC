@@ -15,9 +15,9 @@ use ac_plugin::abi::trade::{
 use ac_plugin::abi::world::ItemProperties;
 
 use super::world::properties_of;
-use super::{PluginBinding, Ran};
+use super::{ItemRan, PluginBinding};
 use crate::inventory::{ItemCommand, ObjectRef, TradeHappening};
-use crate::session::{HostEvent, SessionCommand, SessionState};
+use crate::session::SessionState;
 
 /// What the trade and vendor events were last reported from.
 #[derive(Debug, Default)]
@@ -208,10 +208,12 @@ fn follow_trade(
 impl PluginBinding<'_> {
     fn trade_command(&mut self, command: ItemCommand) -> TradeResult {
         let answer = |status, notice| TradeResult { status, notice };
-        match self.run(SessionCommand::Item(command)) {
-            Ran::NoConnection => answer(TradeStatus::Unavailable, None),
-            Ran::Refused(why) => answer(TradeStatus::Refused, Some(why)),
-            Ran::Done => answer(TradeStatus::Sent, None),
+        match self.run_item_command(command) {
+            ItemRan::NoConnection => answer(TradeStatus::Unavailable, None),
+            ItemRan::Started => answer(TradeStatus::Sent, None),
+            ItemRan::Waiting(why) | ItemRan::Refused(why) => {
+                answer(TradeStatus::Refused, Some(why))
+            }
         }
     }
 
@@ -493,41 +495,30 @@ impl PluginBinding<'_> {
         Self::vendor_answer(VendorStatus::Sent)
     }
 
-    /// Runs a purchase or a sale. It went out only when the session's shop
-    /// request is now in flight: one the client would not make (no room for
-    /// it) says why on the screen and will get no answer, so it is refused
-    /// with those words, nothing is pending and the list stays.
+    /// Runs a purchase or a sale. One the client would not make (no room
+    /// for it) is refused in the words on the screen: no answer will come
+    /// for it, so nothing is pending and the list stays.
     fn vendor_transaction(
         &mut self,
         kind: VendorTransactionKind,
         command: ItemCommand,
     ) -> VendorResult {
-        let mark = self.state.queued_host_events().len();
-        let ran = self.run(SessionCommand::Item(command));
-        if ran == Ran::NoConnection {
-            return Self::vendor_answer(VendorStatus::Unavailable);
-        }
-        let request = self.state.inventory.transactions().pending();
-        if request.is_some_and(|r| r.kind == InventoryRequestKind::Shop) {
-            let watch = &mut self.state.plugin_services.trade;
-            watch.pending = Some(kind);
-            match kind {
-                VendorTransactionKind::Buy => watch.buy_list.clear(),
-                VendorTransactionKind::Sell => watch.sell_list.clear(),
+        match self.run_item_command(command) {
+            ItemRan::NoConnection => Self::vendor_answer(VendorStatus::Unavailable),
+            ItemRan::Started => {
+                let watch = &mut self.state.plugin_services.trade;
+                watch.pending = Some(kind);
+                match kind {
+                    VendorTransactionKind::Buy => watch.buy_list.clear(),
+                    VendorTransactionKind::Sell => watch.sell_list.clear(),
+                }
+                Self::vendor_answer(VendorStatus::Sent)
             }
-            return Self::vendor_answer(VendorStatus::Sent);
-        }
-        let raised = self.state.queued_host_events().get(mark..).unwrap_or(&[]);
-        let notice = match ran {
-            Ran::Refused(why) => Some(why),
-            _ => raised.iter().find_map(|event| match event {
-                HostEvent::InterfaceText(text) => Some(text.clone()),
-                _ => None,
-            }),
-        };
-        VendorResult {
-            status: VendorStatus::Refused,
-            notice,
+            ItemRan::Waiting(_) => Self::vendor_answer(VendorStatus::Busy),
+            ItemRan::Refused(why) => VendorResult {
+                status: VendorStatus::Refused,
+                notice: Some(why),
+            },
         }
     }
 

@@ -25,6 +25,7 @@ use ac_plugin::abi::{CharacterInfo, Import, LogLevel, calls, serve_at};
 use ac_plugin::{Caller, PluginEngine, PluginReport, PluginSessionOptions, SessionApi};
 
 use crate::communication::{ChatLine, HeldText};
+use crate::inventory::{BackpackPlacement, ItemCommand, REQUEST_NOT_SENT};
 use crate::session::{Clocks, HostEvent, Outbox, SessionCommand, SessionState};
 
 mod character;
@@ -337,6 +338,30 @@ impl<'a> PluginBinding<'a> {
         refusal.map_or(Ran::Done, Ran::Refused)
     }
 
+    /// Runs an item request now, as [`Self::run`] runs a command, and says
+    /// what became of it. A pickup with no room for it is the client's own
+    /// to handle (it says so on the screen), but nothing is under way for a
+    /// plugin to wait on, so it is refused here.
+    fn run_item_command(&mut self, command: ItemCommand) -> ItemRan {
+        let Some(link) = self.link.as_mut() else {
+            return ItemRan::NoConnection;
+        };
+        let ready = self.state.inventory.is_ready(true);
+        let _ = self.state.inventory.take_backpack_placement();
+        let answer = self
+            .state
+            .item_command(command, link.outbox, link.active, link.clocks);
+        let placement = self.state.inventory.take_backpack_placement();
+        if answer.taken && placement != Some(BackpackPlacement::NoRoom) {
+            return ItemRan::Started;
+        }
+        let why = answer.said.unwrap_or_else(|| REQUEST_NOT_SENT.to_owned());
+        if !ready || placement == Some(BackpackPlacement::AlreadyPending) {
+            return ItemRan::Waiting(why);
+        }
+        ItemRan::Refused(why)
+    }
+
     /// Runs a typed line (or another session command) now, between plugin
     /// calls, as the runner would; what only the runner can do is deferred.
     pub fn run_now(&mut self, command: SessionCommand) {
@@ -365,6 +390,22 @@ enum Ran {
     Refused(String),
     /// It ran.
     Done,
+}
+
+/// How an item request the binding ran went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ItemRan {
+    /// No connection: nothing ran.
+    NoConnection,
+    /// It went out, or the client took it and goes on with it: a walk there
+    /// first, or a question the player answers.
+    Started,
+    /// Nothing was sent, because an item request, use or wield is still
+    /// under way, and why. That passes: the same request can go out later.
+    Waiting(String),
+    /// Nothing was sent, and why: the words the player is shown, or the
+    /// client's own.
+    Refused(String),
 }
 
 /// Routes one import to its handler: `Variant => |request| reply`. An
