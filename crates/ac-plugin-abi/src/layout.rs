@@ -222,8 +222,46 @@ mod tests {
     /// last cleared it, an enchantment's whole duration and caster:
     /// `since`-marked variants and fields) again, and API 1.17 (an
     /// object's icon underlay on the world-object record: a
-    /// `since`-marked field) again.
-    const PUBLISHED: u64 = 0xfb8f_c7b3_46fd_1185;
+    /// `since`-marked field) again, and API 1.18 (a spend priced by ranks:
+    /// two imports) again.
+    const PUBLISHED: u64 = 0x9ba3_767c_c78a_43d8;
+
+    /// The fingerprint API 1.17 was published with.
+    const PUBLISHED_1_17: u64 = 0xfb8f_c7b3_46fd_1185;
+
+    /// API 1.17 is published: it keeps the fingerprint it was published
+    /// with, whatever later versions add.
+    #[test]
+    fn api_1_17_keeps_its_published_fingerprint() {
+        let v1_17 = fingerprint_at(ApiVersion::new(1, 17));
+        assert_eq!(
+            v1_17, PUBLISHED_1_17,
+            "API 1.17's layout changed (fingerprint {v1_17:016x}, published {PUBLISHED_1_17:016x}): \
+             mark what was added `since` the version that adds it"
+        );
+    }
+
+    /// The imports API 1.18 added: a spend priced by ranks, and its price.
+    const API_1_18_IMPORTS: [Import; 2] =
+        [Import::CharacterAdvancePrice, Import::CharacterAdvanceRanks];
+
+    /// API 1.18 added only imports, marked `since`: a plugin built for API
+    /// 1.17 keeps 1.18's core shape, lacks the imports, and has every other
+    /// import as it is now.
+    #[test]
+    fn api_1_17_plugins_keep_their_core_and_import_shapes() {
+        let v1_17 = ApiVersion::new(1, 17);
+        assert_eq!(core_shape(v1_17), CORE_SHAPE);
+        let section = PluginLayout::parse(&section_at(v1_17)).unwrap();
+        for import in Import::ALL {
+            let new = API_1_18_IMPORTS.contains(import);
+            assert_eq!(import.since() == ApiVersion::new(1, 18), new, "{import:?}");
+            assert_eq!(import.shape_at(v1_17), import.shape(), "{import:?}");
+            let expected = (!new).then(|| import.shape());
+            assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
+        }
+        assert_ne!(section_at(v1_17), LAYOUT_SECTION_BYTES);
+    }
 
     /// The fingerprint API 1.16 was published with.
     const PUBLISHED_1_16: u64 = 0xe2d0_8037_f975_8273;
@@ -275,10 +313,12 @@ mod tests {
         }
         let section = PluginLayout::parse(&section_at(v1_16)).unwrap();
         for import in Import::ALL {
-            assert!(import.since().is_at_most(v1_16), "{import:?}");
+            // API 1.18 added imports a plugin built for 1.16 lacks.
+            let had = import.since().is_at_most(v1_16);
+            assert_eq!(had, !API_1_18_IMPORTS.contains(import), "{import:?}");
             assert_eq!(
                 section.import_shape(import.name()),
-                Some(shape_before_1_17(*import)),
+                had.then(|| shape_before_1_17(*import)),
                 "{import:?}"
             );
             assert_eq!(
@@ -356,6 +396,8 @@ mod tests {
         for import in Import::ALL {
             let new = API_1_16_IMPORTS.contains(import);
             assert_eq!(import.since() == ApiVersion::new(1, 16), new, "{import:?}");
+            // Imports added after 1.16 are missing from 1.15 too.
+            let new = new || API_1_18_IMPORTS.contains(import);
             let expected = (!new).then(|| shape_before_1_16(*import));
             assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
             if !new {

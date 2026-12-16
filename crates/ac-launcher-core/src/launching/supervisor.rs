@@ -66,6 +66,14 @@ pub trait ProcessSupervisor: Send + Sync {
     fn state(&self) -> LauncherSessionState;
     /// The exit code, once exited.
     fn exit_code(&self) -> Option<i32>;
+    /// The signal that killed the process (Unix), once exited.
+    fn exit_signal(&self) -> Option<i32> {
+        None
+    }
+    /// The system's id for the process, once started.
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
     /// Whether the owned process has started and has not actually exited
     /// (it can outlive a failed start until a kill takes effect).
     fn has_live_process(&self) -> bool {
@@ -257,6 +265,14 @@ impl ProcessSupervisor for LauncherProcessSupervisor {
 
     fn exit_code(&self) -> Option<i32> {
         self.lock().exit_code
+    }
+
+    fn exit_signal(&self) -> Option<i32> {
+        self.lock().process.as_ref()?.exit_signal()
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        self.lock().process.as_ref()?.process_id()
     }
 
     fn has_live_process(&self) -> bool {

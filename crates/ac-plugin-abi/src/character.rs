@@ -221,6 +221,77 @@ wire_record! {
 }
 
 wire_enum! {
+    /// The verdict on a spend priced by ranks
+    /// ([`crate::Import::CharacterAdvancePrice`],
+    /// [`crate::Import::CharacterAdvanceRanks`]; API 1.18): the checks the
+    /// character window makes before it lights a raise button.
+    pub enum RankAdvancementStatus: "rank advancement status" {
+        /// Not in the world, or the game files hold no experience table
+        /// to price a raise with.
+        Unavailable = 0,
+        /// The id names no such stat the character has.
+        UnknownStat = 1,
+        /// Training a skill that is trained already, or that the skill
+        /// table gives no training cost.
+        NotTrainable = 2,
+        /// Raising a skill that is not trained.
+        NotTrained = 3,
+        /// A raise of no ranks.
+        NoRanks = 4,
+        /// The stat is at the top of its curve.
+        AtMaximum = 5,
+        /// The server has not answered the last spend sent this way (by
+        /// any plugin or the console): nothing is priced or sent until it
+        /// has.
+        AwaitingAnswer = 6,
+        /// Not enough unassigned experience.
+        NotEnoughExperience = 7,
+        /// Not enough skill credits.
+        NotEnoughCredits = 8,
+        /// Priced only: the spend would go out.
+        Affordable = 9,
+        /// Sent to the server.
+        Sent = 10,
+        /// The client declined to send it.
+        Refused = 11,
+    }
+}
+
+wire_record! {
+    /// Spend on one stat by ranks, priced by the client (API 1.18).
+    pub struct RankAdvancement {
+        /// What kind of stat: [`AdvancementKind::TrainSkill`] trains an
+        /// untrained skill with credits (`ranks` is not read).
+        pub kind: AdvancementKind,
+        /// The stat id: an attribute 1..=6, a vital by its maximum's id
+        /// (1 health, 3 stamina, 5 mana), a skill id.
+        pub stat_id: u32,
+        /// How many ranks to raise (a raise past the top of the curve
+        /// stops there).
+        pub ranks: u32,
+    }
+}
+
+wire_record! {
+    /// The answer to a [`RankAdvancement`] (API 1.18).
+    pub struct RankAdvancementResult {
+        /// The verdict.
+        pub status: RankAdvancementStatus,
+        /// What it spends (or would): experience, or credits for training;
+        /// also given with `NotEnoughExperience` and `NotEnoughCredits`, 0
+        /// otherwise.
+        pub cost: u64,
+        /// The ranks a raise buys (fewer than asked near the top of the
+        /// curve); 0 for training and when nothing is bought.
+        pub ranks: u32,
+        /// The stat's name, when it was found.
+        pub name: Option<String>,
+        /// Why not, or what was sent, in words.
+        pub notice: Option<String>,
+    }
+}
+
+wire_enum! {
     /// The answer to a character option change.
     pub enum OptionStatus: "option status" {
         /// Not in the world.

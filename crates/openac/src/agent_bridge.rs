@@ -18,21 +18,21 @@
 //! and `events.unsubscribe`. A request names its session with a `session`
 //! parameter, which may be left out when the client runs one.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ac_host::json::{Member, Node, Value};
 use ac_runtime::agent::{
-    AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentError, AgentFeed, AgentRequest, EVENT_KINDS,
-    EventFilter, METHODS, ParamKind, array, boolean, codes, feed_event, integer, null, object,
-    text, to_line,
+    AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentEar, AgentError, AgentFeed, AgentRequest,
+    EVENT_KINDS, EventFilter, METHODS, ParamKind, array, boolean, codes, feed_event, integer, null,
+    object, text, to_line,
 };
 use ac_runtime::session::SessionCommand;
 
@@ -42,7 +42,7 @@ use crate::stdio::errln;
 /// 127.0.0.1) to listen on.
 pub(crate) const BRIDGE_VARIABLE: &str = "OPENAC_AGENT_BRIDGE";
 /// The token every connection presents first.
-pub(crate) const TOKEN_VARIABLE: &str = "OPENAC_AGENT_TOKEN";
+pub(crate) const TOKEN_VARIABLE: &str = ac_runtime::agent::TOKEN_VARIABLE;
 /// The most a connection may do: `read`, `act` or `command`.
 pub(crate) const ACCESS_VARIABLE: &str = "OPENAC_AGENT_ACCESS";
 /// Where the audit lines go.
@@ -59,8 +59,17 @@ const DEFAULT_BUDGET: u32 = 120;
 const MAX_CONNECTIONS: usize = 4;
 /// The longest request line read, bytes.
 const MAX_LINE: usize = 64 * 1024;
-/// How long a request waits for its session's answer.
+/// How long a request waits for its session to take it up.
 const ANSWER_PATIENCE: Duration = Duration::from_secs(5);
+/// How long more it waits once the session has taken it up.
+const TAKEN_PATIENCE: Duration = Duration::from_secs(3);
+/// How long a connection has to present the token.
+const AUTH_PATIENCE: Duration = Duration::from_secs(5);
+/// Lines waiting to be read by a connection before it is closed: one that
+/// has stopped reading must not hold up the session or the others.
+const MAX_UNREAD: usize = 4096;
+/// How long one write may wait for a connection that does not read.
+const WRITE_PATIENCE: Duration = Duration::from_secs(10);
 /// Wrong tokens before a connection is closed.
 const MAX_AUTH_FAILURES: u32 = 3;
 /// The bridge's own protocol version, beside the request vocabulary's.
@@ -253,32 +262,125 @@ fn unix_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// A connection's writing half, shared by its answers and its events.
-type Writer = Arc<Mutex<TcpStream>>;
-
-fn send_line(writer: &Writer, node: &Node) -> bool {
+fn line_of(node: &Node) -> String {
     let mut line = to_line(node);
     line.push('\n');
-    let mut stream = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    stream.write_all(line.as_bytes()).is_ok()
+    line
+}
+
+/// A connection's writing half, shared by its answers and its events. Lines
+/// wait in a queue its own thread writes out, so nobody who sends one ever
+/// waits for the program at the other end to read.
+struct Outlet {
+    lines: SyncSender<String>,
+    stream: TcpStream,
+}
+
+impl Outlet {
+    fn new(stream: TcpStream, connection: u64) -> std::io::Result<Arc<Self>> {
+        stream.set_write_timeout(Some(WRITE_PATIENCE))?;
+        let mut writer = stream.try_clone()?;
+        let (lines, queued) = mpsc::sync_channel::<String>(MAX_UNREAD);
+        std::thread::Builder::new()
+            .name(format!("agent-writer-{connection}"))
+            .spawn(move || {
+                for line in queued {
+                    if writer.write_all(line.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+                // All said, or nobody reads: the other end sees it close.
+                let _ = writer.shutdown(Shutdown::Both);
+            })?;
+        Ok(Arc::new(Self { lines, stream }))
+    }
+
+    /// Queues `node`. False when the connection has gone, or has left so
+    /// much unread that it is closed.
+    fn send(&self, node: &Node) -> bool {
+        let queued = self.lines.try_send(line_of(node)).is_ok();
+        if !queued {
+            let _ = self.stream.shutdown(Shutdown::Both);
+        }
+        queued
+    }
 }
 
 /// Someone listening to a session's events.
 struct Subscriber {
     connection: u64,
-    writer: Writer,
+    outlet: Arc<Outlet>,
     filter: EventFilter,
 }
 
 /// What happened in a session lately: (sequence number, time, item).
 type Recent = Arc<Mutex<VecDeque<(u64, i64, AgentFeed)>>>;
 
+/// Who listens to a session, and what the session has been asked to tell.
+struct Audience {
+    commands: Sender<SessionCommand>,
+    feed: Sender<AgentFeed>,
+    heard: Mutex<Heard>,
+}
+
+#[derive(Default)]
+struct Heard {
+    subscribers: Vec<Subscriber>,
+    /// What the session tells now: none yet, or whether object updates are
+    /// in.
+    asked: Option<bool>,
+}
+
+impl Audience {
+    /// Changes who listens, then asks the session for what they want.
+    fn change(&self, change: impl FnOnce(&mut Vec<Subscriber>)) {
+        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut heard.subscribers);
+        // Asked from the start: what happens while nobody listens is kept
+        // for a replay. Object updates only while someone wants them.
+        let wanted = Some(heard.subscribers.iter().any(|s| s.filter.object_updates));
+        if wanted != heard.asked {
+            heard.asked = wanted;
+            // A session that has ended simply never feeds it.
+            let _ = self
+                .commands
+                .send(SessionCommand::AgentListen(wanted.map(|object_updates| {
+                    AgentEar {
+                        feed: self.feed.clone(),
+                        object_updates,
+                    }
+                })));
+        }
+    }
+
+    fn leave(&self, connection: u64) {
+        self.change(|subscribers| subscribers.retain(|s| s.connection != connection));
+    }
+}
+
 /// One session the bridge reaches.
 struct SessionEntry {
     id: String,
     commands: Sender<SessionCommand>,
-    subscribers: Arc<Mutex<Vec<Subscriber>>>,
     recent: Recent,
+    audience: Arc<Audience>,
+    /// The connections that have acted in it.
+    actors: Mutex<HashSet<u64>>,
+}
+
+impl SessionEntry {
+    /// `connection` has gone. When nobody who acted here is left, what the
+    /// agent had under way ends: nobody is there to stop it. True when the
+    /// session was told so.
+    fn left_by(&self, connection: u64) -> bool {
+        self.audience.leave(connection);
+        let mut actors = self.actors.lock().unwrap_or_else(PoisonError::into_inner);
+        if !actors.remove(&connection) || !actors.is_empty() {
+            return false;
+        }
+        let (call, _) = AgentCall::new(AgentRequest::LetGo);
+        self.commands.send(SessionCommand::Agent(call)).is_ok()
+    }
 }
 
 /// What every connection shares.
@@ -334,12 +436,14 @@ pub(crate) fn start(
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
     for (id, commands) in sessions {
-        let subscribers: Arc<Mutex<Vec<Subscriber>>> = Arc::default();
         let (feed_to, feed) = mpsc::channel::<AgentFeed>();
-        // The session keeps the listener across reconnects; a session that
-        // has already ended simply never feeds it.
-        let _ = commands.send(SessionCommand::AgentListen(Some(feed_to)));
-        let fan_out = Arc::clone(&subscribers);
+        let audience = Arc::new(Audience {
+            commands: commands.clone(),
+            feed: feed_to,
+            heard: Mutex::default(),
+        });
+        audience.change(|_| ());
+        let fan_out = Arc::clone(&audience);
         let recent: Recent = Arc::default();
         let kept = Arc::clone(&recent);
         let session_id = id.clone();
@@ -350,8 +454,9 @@ pub(crate) fn start(
         entries.push(SessionEntry {
             id,
             commands,
-            subscribers,
             recent,
+            audience,
+            actors: Mutex::default(),
         });
     }
     let hub = Arc::new(Hub {
@@ -386,7 +491,7 @@ pub(crate) fn start(
 fn fan_out_events(
     session: &str,
     feed: &mpsc::Receiver<AgentFeed>,
-    subscribers: &Mutex<Vec<Subscriber>>,
+    audience: &Audience,
     recent: &Mutex<VecDeque<(u64, i64, AgentFeed)>>,
 ) {
     // Every feed item takes a number, so numbers rise with gaps where a
@@ -400,14 +505,14 @@ fn fan_out_events(
             }
             recent.push_back((sequence, t, item.clone()));
         }
-        let mut subscribers = subscribers.lock().unwrap_or_else(PoisonError::into_inner);
-        if subscribers.is_empty() {
-            continue;
-        }
         // Each filter's form of the event, made once.
         let mut made: Vec<(EventFilter, Option<Node>)> = Vec::new();
         let mut gone = Vec::new();
-        for (index, subscriber) in subscribers.iter().enumerate() {
+        let heard = audience
+            .heard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for subscriber in &heard.subscribers {
             let line = if let Some((_, line)) = made.iter().find(|(f, _)| *f == subscriber.filter) {
                 line.clone()
             } else {
@@ -417,13 +522,14 @@ fn fan_out_events(
                 line
             };
             if let Some(line) = line
-                && !send_line(&subscriber.writer, &line)
+                && !subscriber.outlet.send(&line)
             {
-                gone.push(index);
+                gone.push(subscriber.connection);
             }
         }
-        for index in gone.into_iter().rev() {
-            subscribers.remove(index);
+        drop(heard);
+        for connection in gone {
+            audience.leave(connection);
         }
     }
 }
@@ -503,16 +609,13 @@ fn accept(listener: &TcpListener, hub: &Arc<Hub>) {
         let _ = stream.set_nodelay(true);
         if hub.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             hub.connections.fetch_sub(1, Ordering::SeqCst);
-            if let Ok(clone) = stream.try_clone() {
-                let writer = Arc::new(Mutex::new(clone));
-                send_line(
-                    &writer,
-                    &error_answer(
-                        &null(),
-                        &AgentError::new(codes::INVALID_REQUEST, "too many connections"),
-                    ),
-                );
-            }
+            let refusal = error_answer(
+                &null(),
+                &AgentError::new(codes::INVALID_REQUEST, "too many connections"),
+            );
+            // A new connection's empty buffer takes one line at once.
+            let _ = stream.set_write_timeout(Some(WRITE_PATIENCE));
+            let _ = (&stream).write_all(line_of(&refusal).as_bytes());
             continue;
         }
         let connection = hub.next_connection.fetch_add(1, Ordering::SeqCst);
@@ -523,11 +626,9 @@ fn accept(listener: &TcpListener, hub: &Arc<Hub>) {
                 let hub = shared;
                 serve_connection(stream, connection, &hub);
                 for session in &hub.sessions {
-                    session
-                        .subscribers
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .retain(|s| s.connection != connection);
+                    if session.left_by(connection) {
+                        hub.audit_event(connection, "let go", Some(text(&session.id)));
+                    }
                 }
                 hub.audit_event(connection, "disconnected", None);
                 hub.connections.fetch_sub(1, Ordering::SeqCst);
@@ -539,51 +640,95 @@ fn accept(listener: &TcpListener, hub: &Arc<Hub>) {
     }
 }
 
-/// Reads one line of at most [`MAX_LINE`] bytes; `None` at the end or past
-/// the limit.
-fn read_line(reader: &mut BufReader<TcpStream>) -> Option<String> {
+/// Reads one line of at most [`MAX_LINE`] bytes; `None` at the end, past
+/// the limit, or when it is not there whole by `deadline`.
+fn read_line(reader: &mut BufReader<TcpStream>, deadline: Option<Instant>) -> Option<String> {
     let mut bytes = Vec::new();
-    let read = reader
-        .by_ref()
-        .take(u64::try_from(MAX_LINE).unwrap_or(u64::MAX) + 1)
-        .read_until(b'\n', &mut bytes)
-        .ok()?;
-    if read == 0 || bytes.len() > MAX_LINE {
+    loop {
+        if let Some(deadline) = deadline {
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())?;
+            reader.get_ref().set_read_timeout(Some(left)).ok()?;
+        }
+        let ready = match reader.fill_buf() {
+            Ok(ready) => ready,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        let end = ready.iter().position(|b| *b == b'\n');
+        let taken = end.map_or(ready.len(), |end| end + 1);
+        let last = end.is_some() || ready.is_empty();
+        bytes.extend_from_slice(&ready[..taken]);
+        reader.consume(taken);
+        if bytes.len() > MAX_LINE {
+            return None;
+        }
+        if last {
+            break;
+        }
+    }
+    if bytes.is_empty() {
         return None;
     }
     String::from_utf8(bytes).ok()
 }
 
 fn serve_connection(stream: TcpStream, connection: u64, hub: &Hub) {
-    let Ok(write_half) = stream.try_clone() else {
+    let Ok(outlet) = stream
+        .try_clone()
+        .and_then(|write_half| Outlet::new(write_half, connection))
+    else {
         return;
     };
-    let writer: Writer = Arc::new(Mutex::new(write_half));
     let peer = stream.peer_addr().ok();
     hub.audit_event(connection, "connected", peer.map(|p| text(&p.to_string())));
     let mut reader = BufReader::new(stream);
     let mut authenticated = false;
     let mut failures = 0;
-    while let Some(line) = read_line(&mut reader) {
+    // Until the token is there a connection holds one of the few places for
+    // a short while only, and a line that is no request ends it: whoever
+    // sends one does not speak this protocol (a web page, say).
+    let mut deadline = Some(Instant::now() + AUTH_PATIENCE);
+    while let Some(line) = read_line(&mut reader, deadline) {
         if line.trim().is_empty() {
             continue;
         }
         let (id, answer) = match ac_host::json::parse(line.as_bytes()) {
-            Err(_) => (null(), Err(AgentError::new(codes::PARSE_ERROR, "not JSON"))),
+            Err(_) => (
+                Some(null()),
+                Err(AgentError::new(codes::PARSE_ERROR, "not JSON")),
+            ),
             Ok(request) => {
-                let id = member(&request, "id").cloned().unwrap_or_else(null);
-                let answer = handle(hub, connection, &writer, &request, &mut authenticated);
-                if matches!(&answer, Err(e) if e.code == codes::NOT_AUTHENTICATED) {
-                    failures += 1;
-                }
+                let answer = handle(hub, connection, &outlet, &request, &mut authenticated);
+                let id = match &answer {
+                    // Not a request: it has no id to go by.
+                    Err(e) if e.code == codes::INVALID_REQUEST => {
+                        Some(member(&request, "id").cloned().unwrap_or_else(null))
+                    }
+                    _ => member(&request, "id").cloned(),
+                };
                 (id, answer)
             }
         };
-        let line = match answer {
-            Ok(result) => object([("jsonrpc", text("2.0")), ("id", id), ("result", result)]),
-            Err(error) => error_answer(&id, &error),
-        };
-        if !send_line(&writer, &line) || failures >= MAX_AUTH_FAILURES {
+        if authenticated {
+            if deadline.take().is_some() && reader.get_ref().set_read_timeout(None).is_err() {
+                break;
+            }
+        } else {
+            failures += match &answer {
+                Err(e) if e.code == codes::NOT_AUTHENTICATED => 1,
+                _ => MAX_AUTH_FAILURES,
+            };
+        }
+        // A request without an id asks for no answer.
+        let sent = id.is_none_or(|id| {
+            outlet.send(&match answer {
+                Ok(result) => object([("jsonrpc", text("2.0")), ("id", id), ("result", result)]),
+                Err(error) => error_answer(&id, &error),
+            })
+        });
+        if !sent || failures >= MAX_AUTH_FAILURES {
             break;
         }
     }
@@ -774,7 +919,7 @@ pub(crate) fn param_type(kind: ParamKind) -> &'static str {
 fn handle(
     hub: &Hub,
     connection: u64,
-    writer: &Writer,
+    outlet: &Arc<Outlet>,
     request: &Node,
     authenticated: &mut bool,
 ) -> Result<Node, AgentError> {
@@ -837,25 +982,19 @@ fn handle(
         "events.subscribe" => {
             let session = hub.session(params)?;
             let filter = event_filter(params)?;
-            let mut subscribers = session
-                .subscribers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            subscribers.retain(|s| s.connection != connection);
-            subscribers.push(Subscriber {
-                connection,
-                writer: Arc::clone(writer),
-                filter,
+            session.audience.change(|subscribers| {
+                subscribers.retain(|s| s.connection != connection);
+                subscribers.push(Subscriber {
+                    connection,
+                    outlet: Arc::clone(outlet),
+                    filter,
+                });
             });
             return Ok(object([("session", text(&session.id))]));
         }
         "events.unsubscribe" => {
             let session = hub.session(params)?;
-            session
-                .subscribers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .retain(|s| s.connection != connection);
+            session.audience.leave(connection);
             return Ok(object([("session", text(&session.id))]));
         }
         _ => {}
@@ -890,6 +1029,7 @@ fn handle(
             ),
         ))
     } else if access > Access::Read
+        && !request.only_stops()
         && !hub
             .budget
             .lock()
@@ -904,7 +1044,14 @@ fn handle(
             ),
         ))
     } else {
-        ask(session, request)
+        if access > Access::Read {
+            session
+                .actors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(connection);
+        }
+        ask(session, request, ANSWER_PATIENCE)
     };
     if access > Access::Read {
         hub.audit_action(connection, &session.id, method, rest.as_ref(), &outcome);
@@ -912,21 +1059,34 @@ fn handle(
     outcome
 }
 
-/// Carries `request` to the session thread and waits for its answer.
-fn ask(session: &SessionEntry, request: AgentRequest) -> Result<Node, AgentError> {
-    let (reply, answer) = mpsc::channel();
-    if session
-        .commands
-        .send(SessionCommand::Agent(AgentCall { request, reply }))
-        .is_err()
-    {
+/// Carries `request` to the session thread and waits for its answer. A
+/// request the session has not taken up within `patience` is taken back: it
+/// will not be carried out later, so asking again cannot do it twice.
+fn ask(
+    session: &SessionEntry,
+    request: AgentRequest,
+    patience: Duration,
+) -> Result<Node, AgentError> {
+    let (call, asker) = AgentCall::new(request);
+    if session.commands.send(SessionCommand::Agent(call)).is_err() {
         return Err(AgentError::new(codes::NO_SESSION, "the session has ended"));
     }
-    match answer.recv_timeout(ANSWER_PATIENCE) {
+    let mut answer = asker.answer.recv_timeout(patience);
+    if matches!(answer, Err(RecvTimeoutError::Timeout)) {
+        if asker.give_up() {
+            return Err(AgentError::new(
+                codes::TIMED_OUT,
+                "the session did not take the request in time; nothing was done",
+            ));
+        }
+        answer = asker.answer.recv_timeout(TAKEN_PATIENCE);
+    }
+    match answer {
         Ok(answer) => answer,
         Err(RecvTimeoutError::Timeout) => Err(AgentError::new(
             codes::TIMED_OUT,
-            "the session did not answer in time (it may be logging in)",
+            "the session took the request but has not answered; it may still be done: read the \
+             state before asking again",
         )),
         Err(RecvTimeoutError::Disconnected) => Err(AgentError::new(
             codes::NO_SESSION,

@@ -90,12 +90,17 @@ pub fn describe_status(snapshot: &LauncherSessionSnapshot) -> String {
             format!("{message}.")
         };
     }
+    let killed = snapshot
+        .ending
+        .as_ref()
+        .filter(|ending| ending.signal.is_some())
+        .map(|ending| format!("The client was {}", ending.describe()));
     let detail = match snapshot.exit_reason.as_deref() {
         Some("connection-error") => "Could not reach the server",
         Some("credential-error") => "The account or password was rejected",
         Some("configuration-error") => "The session configuration was rejected",
         Some("usage-error") => "The client rejected how it was started",
-        None | Some("") => "Closed unexpectedly",
+        None | Some("") => killed.as_deref().unwrap_or("Closed unexpectedly"),
         Some(_) => "Stopped unexpectedly",
     };
     format!("{detail} — the server may hold this account for a short while.")

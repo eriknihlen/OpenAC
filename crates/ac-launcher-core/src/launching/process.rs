@@ -8,7 +8,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,14 @@ pub trait ChildProcess: Send + Sync {
     fn has_exited(&self) -> bool;
     /// Its exit code, once ended.
     fn exit_code(&self) -> Option<i32>;
+    /// The signal that killed it (Unix), once ended.
+    fn exit_signal(&self) -> Option<i32> {
+        None
+    }
+    /// The system's id for it, once started.
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
     /// Writes to its standard input.
     fn write_input(&self, bytes: &[u8]) -> io::Result<()>;
     /// Closes its standard input.
@@ -98,6 +106,7 @@ impl ChildProcessFactory for SystemChildProcessFactory {
 struct ExitState {
     exited: bool,
     code: Option<i32>,
+    signal: Option<i32>,
 }
 
 /// A real process on `std::process`.
@@ -269,17 +278,19 @@ impl ChildProcess for SystemChildProcess {
         std::thread::Builder::new()
             .name("launcher-exit-watcher".into())
             .spawn(move || {
-                let code = loop {
+                let status = loop {
                     match child_slot.try_wait() {
-                        Some(code) => break code,
+                        Some(status) => break status,
                         None => std::thread::sleep(EXIT_POLL),
                     }
                 };
+                let code = status.and_then(|status| status.code());
                 {
                     let (state, signal) = &*exit;
                     let mut state = lock(state);
                     state.exited = true;
                     state.code = code;
+                    state.signal = status.and_then(killing_signal);
                     signal.notify_all();
                 }
                 on_exit(code);
@@ -297,6 +308,14 @@ impl ChildProcess for SystemChildProcess {
 
     fn exit_code(&self) -> Option<i32> {
         lock(&self.exit.0).code
+    }
+
+    fn exit_signal(&self) -> Option<i32> {
+        lock(&self.exit.0).signal
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        *lock(&self.pid)
     }
 
     fn write_input(&self, bytes: &[u8]) -> io::Result<()> {
@@ -370,16 +389,26 @@ impl ChildProcess for SystemChildProcess {
 struct ChildSlot(Arc<Mutex<Option<Child>>>);
 
 impl ChildSlot {
-    /// `Some(code)` once the child ended (`Some(None)` when it ended
-    /// without a code or cannot be asked); `None` while it runs.
-    fn try_wait(&self) -> Option<Option<i32>> {
+    /// `Some(status)` once the child ended (`Some(None)` when it cannot be
+    /// asked); `None` while it runs.
+    fn try_wait(&self) -> Option<Option<ExitStatus>> {
         let mut guard = lock(&self.0);
         match guard.as_mut().map(Child::try_wait) {
-            Some(Ok(Some(status))) => Some(status.code()),
+            Some(Ok(Some(status))) => Some(Some(status)),
             Some(Ok(None)) => None,
             Some(Err(_)) | None => Some(None),
         }
     }
+}
+
+#[cfg(unix)]
+fn killing_signal(status: ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(&status)
+}
+
+#[cfg(not(unix))]
+fn killing_signal(_status: ExitStatus) -> Option<i32> {
+    None
 }
 
 #[cfg(unix)]

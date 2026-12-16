@@ -235,6 +235,13 @@ impl OpenWindow {
                     .map_err(|error| say(options.log.as_ref(), &format!("window icon: {error}")))
                     .ok()
             }));
+        // The desktop finds the launcher's icon by this name (its desktop
+        // entry): the X11 window class and the Wayland app id in one.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let attributes = {
+            let id = ac_host_core::desktop_entry::LAUNCHER.id;
+            winit::platform::wayland::WindowAttributesExtWayland::with_name(attributes, id, id)
+        };
         let window = Arc::new(event_loop.create_window(attributes)?);
         let gpu = Gpu::new(instance, &window, options.log.clone())?;
         let state = egui_winit::State::new(

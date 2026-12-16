@@ -402,6 +402,18 @@ macro_rules! import_table {
             CharacterAdvance = character_advance($crate::character::AdvancementRequest)
                 -> $crate::character::AdvancementResult,
                 permission: None, window: false, since: (1, 0);
+            /// Price a spend by ranks as the character window does (the
+            /// experience table's curves, the skill table's training cost)
+            /// and check the character can pay, sending nothing. Refused
+            /// while the last spend sent this way is unanswered.
+            CharacterAdvancePrice = character_advance_price($crate::character::RankAdvancement)
+                -> $crate::character::RankAdvancementResult,
+                permission: None, window: false, since: (1, 18);
+            /// Price and check a spend by ranks as
+            /// `character_advance_price` does, then send it.
+            CharacterAdvanceRanks = character_advance_ranks($crate::character::RankAdvancement)
+                -> $crate::character::RankAdvancementResult,
+                permission: None, window: false, since: (1, 18);
             /// Every character option by name, with its value.
             CharacterOptions = character_options(()) -> Vec<(String, bool)>,
                 permission: None, window: false, since: (1, 0);

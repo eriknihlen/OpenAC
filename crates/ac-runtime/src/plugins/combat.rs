@@ -318,6 +318,8 @@ impl PluginBinding<'_> {
             };
         }
         self.state.plugin_services.armed_attack_target = target;
+        // Whoever asked last owns the swing; the agent says so itself.
+        self.state.plugin_services.agent.attacking = false;
         CombatResult::of(CombatStatus::Started)
     }
 

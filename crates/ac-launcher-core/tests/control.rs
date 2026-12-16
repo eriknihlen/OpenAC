@@ -63,6 +63,7 @@ fn spy() -> Arc<OwnerSpy> {
             exit_code: None,
             error: None,
             created_at: UNIX_EPOCH,
+            ending: None,
             exit_reason: None,
             exited_gracefully: false,
             server_message: None,

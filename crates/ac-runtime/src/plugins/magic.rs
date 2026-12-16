@@ -292,7 +292,7 @@ impl PluginBinding<'_> {
     }
 
     /// Every spell in the spell table.
-    fn spells_all(&self) -> Vec<SpellInfo> {
+    pub(super) fn spells_all(&self) -> Vec<SpellInfo> {
         let Some(book) = self.spellbook() else {
             return Vec::new();
         };

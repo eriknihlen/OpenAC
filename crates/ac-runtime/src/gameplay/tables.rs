@@ -138,6 +138,9 @@ pub struct GameTables {
     /// The experience table's level curve: the total experience each level
     /// starts at, by level (`None` when the dats hold no table).
     experience_levels: Option<Arc<[u64]>>,
+    /// The experience table's rank curves (what raising an attribute, a
+    /// vital or a skill costs), `None` when the dats hold no table.
+    experience_curves: Option<Arc<crate::character::advancement::ExperienceCurves>>,
 }
 
 impl GameTables {
@@ -171,6 +174,7 @@ impl GameTables {
             chat_poses: Arc::default(),
             creature_names: Arc::default(),
             experience_levels: None,
+            experience_curves: None,
         }
     }
 
@@ -179,6 +183,29 @@ impl GameTables {
     pub fn with_experience_levels(mut self, levels: Vec<u64>) -> Self {
         self.experience_levels = Some(levels.into());
         self
+    }
+
+    /// The same tables with this skill table (tests, tools).
+    #[must_use]
+    pub fn with_skills(mut self, skills: HashMap<u32, SkillBase>) -> Self {
+        self.skills = skills;
+        self
+    }
+
+    /// The same tables with these rank curves (tests, tools).
+    #[must_use]
+    pub fn with_experience_curves(
+        mut self,
+        curves: crate::character::advancement::ExperienceCurves,
+    ) -> Self {
+        self.experience_curves = Some(Arc::new(curves));
+        self
+    }
+
+    /// The experience table's rank curves, `None` when the dats hold none.
+    #[must_use]
+    pub fn experience_curves(&self) -> Option<&crate::character::advancement::ExperienceCurves> {
+        self.experience_curves.as_deref()
     }
 
     /// The experience table's level curve, `None` when the dats hold none.
@@ -383,9 +410,11 @@ impl GameTables {
             .get::<ChatPoseTable>(CHAT_POSE_TABLE_ID)?
             .map(|table| ChatPoseCatalog::from_table(&table))
             .unwrap_or_default();
-        let experience_levels = dats
-            .get::<ExperienceTable>(EXPERIENCE_TABLE_ID)?
-            .map(|table| Arc::from(table.levels));
+        let experience = dats.get::<ExperienceTable>(EXPERIENCE_TABLE_ID)?;
+        let experience_curves = experience
+            .as_ref()
+            .map(|table| Arc::new(crate::character::advancement::ExperienceCurves::from(table)));
+        let experience_levels = experience.map(|table| Arc::from(table.levels));
 
         Ok(Self {
             spells: Arc::new(SpellTable::create(metadata)?),
@@ -415,6 +444,7 @@ impl GameTables {
                     })
             })),
             experience_levels,
+            experience_curves,
         })
     }
 

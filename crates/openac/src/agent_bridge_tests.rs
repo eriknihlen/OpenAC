@@ -136,15 +136,15 @@ fn the_budget_refills_as_the_minute_passes() {
 }
 
 /// A stand-in session: answers every call with what it was asked, and
-/// hands the test the bridge's event listener.
-fn stand_in_session() -> (Sender<SessionCommand>, Receiver<Sender<AgentFeed>>) {
+/// hands the test the bridge's event listener once it asks for one.
+fn stand_in_session() -> (Sender<SessionCommand>, Receiver<Option<AgentEar>>) {
     let (commands, from_bridge) = mpsc::channel::<SessionCommand>();
     let (listener_to, listener) = mpsc::channel();
     std::thread::spawn(move || {
         for command in from_bridge {
             match command {
-                SessionCommand::AgentListen(Some(feed)) => {
-                    let _ = listener_to.send(feed);
+                SessionCommand::AgentListen(ear) => {
+                    let _ = listener_to.send(ear);
                 }
                 SessionCommand::Agent(call) => {
                     let answer = match call.request {
@@ -229,7 +229,7 @@ fn bridge(
     access: Access,
     budget: u32,
     audit: &std::path::Path,
-) -> (Bridge, Receiver<Sender<AgentFeed>>) {
+) -> (Bridge, Receiver<Option<AgentEar>>) {
     let (session, listener) = stand_in_session();
     let options = BridgeOptions {
         address: "127.0.0.1:0".parse().unwrap(),
@@ -344,12 +344,14 @@ fn info_lists_the_methods_and_what_is_allowed() {
 fn subscribers_hear_the_sessions_events() {
     let audit = audit_path("events");
     let (bridge, listener) = bridge(Access::Read, 10, &audit);
-    let feed = listener.recv_timeout(Duration::from_secs(5)).unwrap();
     let mut client = Client::connect(bridge.address);
     client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let ear = heard(&listener).expect("the session is asked to tell");
     let answer = client.call("events.subscribe", "{}");
     assert!(member(&answer, "result").is_some(), "{}", to_line(&answer));
-    feed.send(AgentFeed::Status("You are too encumbered.".into()))
+    assert!(!ear.object_updates);
+    ear.feed
+        .send(AgentFeed::Status("You are too encumbered.".into()))
         .unwrap();
     let event = client.line();
     let line = to_line(&event);
@@ -360,11 +362,174 @@ fn subscribers_hear_the_sessions_events() {
     let _ = std::fs::remove_file(&audit);
 }
 
+fn heard(listener: &Receiver<Option<AgentEar>>) -> Option<AgentEar> {
+    listener.recv_timeout(Duration::from_secs(5)).unwrap()
+}
+
+fn authenticated(address: SocketAddr) -> Client {
+    let mut client = Client::connect(address);
+    let answer = client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    assert!(member(&answer, "result").is_some(), "{}", to_line(&answer));
+    client
+}
+
+#[test]
+fn the_session_tells_only_what_someone_listens_to() {
+    let audit = audit_path("audience");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    // Asked from the start, so what happens while nobody listens is kept.
+    assert!(!heard(&listener).unwrap().object_updates);
+    let mut quiet = authenticated(bridge.address);
+    let mut busy = authenticated(bridge.address);
+    quiet.call("events.subscribe", "{}");
+    busy.call("events.subscribe", r#"{"object_updates":true}"#);
+    assert!(heard(&listener).unwrap().object_updates);
+    // The one that wanted every move leaves, then the last.
+    drop(busy);
+    assert!(!heard(&listener).unwrap().object_updates);
+    quiet.call("events.unsubscribe", "{}");
+    assert!(listener.try_recv().is_err(), "it still tells");
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn a_listener_that_stops_reading_holds_up_nobody() {
+    let audit = audit_path("stalled");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let mut stalled = authenticated(bridge.address);
+    stalled.call("events.subscribe", "{}");
+    let ear = heard(&listener).unwrap();
+    let mut reading = authenticated(bridge.address);
+    reading.call("events.subscribe", "{}");
+    // Far more than the socket and the queue hold for the one that does not
+    // read; the other is handed every one of them all the same.
+    let words = "x".repeat(4096);
+    for n in 0..12_000 {
+        ear.feed
+            .send(AgentFeed::Status(format!("{n} {words}")))
+            .unwrap();
+        let event = to_line(&reading.line());
+        assert!(event.contains(&format!("\"{n} x")), "{n}");
+    }
+    let state = reading.call("state", "{}");
+    assert!(member(&state, "result").is_some());
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn what_is_not_the_protocol_ends_the_connection_before_the_token() {
+    let audit = audit_path("http");
+    let (bridge, _listener) = bridge(Access::Read, 10, &audit);
+    // What a web page could make a browser send: the body never counts.
+    let mut page = Client::connect(bridge.address);
+    write!(
+        page.writer,
+        "POST / HTTP/1.1\r\nHost: localhost\r\n\r\n\
+         {{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth\",\"params\":{{\"token\":\"{TOKEN}\"}}}}\n"
+    )
+    .unwrap();
+    assert_eq!(error_code(&page.line()), Some(codes::PARSE_ERROR));
+    let mut rest = String::new();
+    assert_eq!(page.reader.read_line(&mut rest).unwrap_or(0), 0, "{rest}");
+    // One that says nothing gives its place back.
+    let mut silent = Client::connect(bridge.address);
+    let waited = Instant::now();
+    assert_eq!(silent.reader.read_line(&mut rest).unwrap_or(0), 0, "{rest}");
+    assert!(waited.elapsed() >= AUTH_PATIENCE - Duration::from_millis(500));
+    // One that presented the token may stay silent longer.
+    let mut patient = authenticated(bridge.address);
+    std::thread::sleep(AUTH_PATIENCE + Duration::from_millis(500));
+    assert!(member(&patient.call("state", "{}"), "result").is_some());
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn a_spent_budget_still_lets_the_agent_stop() {
+    let audit = audit_path("stop");
+    let (bridge, _listener) = bridge(Access::Act, 1, &audit);
+    let mut client = authenticated(bridge.address);
+    assert!(member(&client.call("attack", r#"{"target":5}"#), "result").is_some());
+    let again = client.call("attack", r#"{"target":6}"#);
+    assert_eq!(error_code(&again), Some(codes::BUDGET_SPENT));
+    for stop in ["attack.stop", "stop"] {
+        let answer = client.call(stop, "{}");
+        assert!(member(&answer, "result").is_some(), "{}", to_line(&answer));
+    }
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// A session entry whose commands the test reads itself.
+fn entry() -> (SessionEntry, Receiver<SessionCommand>) {
+    let (commands, read) = mpsc::channel();
+    let entry = SessionEntry {
+        id: "alpha".into(),
+        commands: commands.clone(),
+        audience: Arc::new(Audience {
+            commands,
+            feed: mpsc::channel().0,
+            heard: Mutex::default(),
+        }),
+        recent: Recent::default(),
+        actors: Mutex::default(),
+    };
+    (entry, read)
+}
+
+#[test]
+fn a_request_that_timed_out_is_never_carried_out() {
+    let (entry, commands) = entry();
+    let give = AgentRequest::Give {
+        item: 5,
+        target: 6,
+        amount: 0,
+    };
+    let error = ask(&entry, give, Duration::from_millis(20)).unwrap_err();
+    assert_eq!(error.code, codes::TIMED_OUT);
+    assert!(error.message.contains("nothing was done"), "{error}");
+    let Ok(SessionCommand::Agent(call)) = commands.try_recv() else {
+        panic!("the request was sent");
+    };
+    assert!(!call.take(), "the session must leave it");
+}
+
+#[test]
+fn the_last_agent_to_leave_ends_what_it_had_under_way() {
+    let (entry, commands) = entry();
+    entry.actors.lock().unwrap().extend([1, 2]);
+    assert!(!entry.left_by(3), "one that only read");
+    assert!(!entry.left_by(1), "another that acts is still there");
+    assert!(commands.try_recv().is_err());
+    assert!(entry.left_by(2));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(SessionCommand::Agent(call)) if call.request == AgentRequest::LetGo
+    ));
+}
+
+#[test]
+fn a_request_without_an_id_is_not_answered() {
+    let audit = audit_path("notification");
+    let (bridge, _listener) = bridge(Access::Read, 10, &audit);
+    let mut client = authenticated(bridge.address);
+    writeln!(client.writer, r#"{{"jsonrpc":"2.0","method":"state"}}"#).unwrap();
+    // The next line is the answer to the next request.
+    writeln!(
+        client.writer,
+        r#"{{"jsonrpc":"2.0","id":77,"method":"sessions"}}"#
+    )
+    .unwrap();
+    assert_eq!(
+        member(&client.line(), "id").map(to_line).as_deref(),
+        Some("77")
+    );
+    let _ = std::fs::remove_file(&audit);
+}
+
 #[test]
 fn a_reconnecting_agent_replays_what_it_missed_and_filters_by_kind() {
     let audit = audit_path("replay");
     let (bridge, listener) = bridge(Access::Read, 10, &audit);
-    let feed = listener.recv_timeout(Duration::from_secs(5)).unwrap();
+    let feed = heard(&listener).unwrap().feed;
     // Nobody listens yet: the events are kept all the same.
     feed.send(AgentFeed::Status("first".into())).unwrap();
     feed.send(AgentFeed::Derived {
@@ -405,7 +570,7 @@ fn a_reconnecting_agent_replays_what_it_missed_and_filters_by_kind() {
 fn a_kind_list_keeps_a_subscriber_to_those_kinds() {
     let audit = audit_path("kinds");
     let (bridge, listener) = bridge(Access::Read, 10, &audit);
-    let feed = listener.recv_timeout(Duration::from_secs(5)).unwrap();
+    let feed = heard(&listener).unwrap().feed;
     let mut client = Client::connect(bridge.address);
     client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
     client.call("events.subscribe", r#"{"kinds":["vital_low"]}"#);
