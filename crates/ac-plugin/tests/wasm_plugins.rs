@@ -664,7 +664,7 @@ fn hello_runs_its_verb_chat_tick_and_window_events() {
     assert_eq!(
         api.messages("openac.hello"),
         vec![
-            "hello openac.hello enabled on API 1.18 (client 0.1.0), window attached: false",
+            "hello openac.hello enabled on API 1.19 (client 0.1.0), window attached: false",
             "plugin loaded: openac.hello (Hello)",
         ]
     );
@@ -875,15 +875,15 @@ fn an_api_version_this_client_does_not_support_is_refused() {
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.18""#,
         r#""apiVersion": "1.19""#,
+        r#""apiVersion": "1.20""#,
     );
     let mut api = FakeSession::default();
     let mut plugins = session(&[&root.0], None);
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.probe").unwrap(),
-        "plugin 'openac.probe' declares apiVersion 1.19, but this build supports 1.0..1.18"
+        "plugin 'openac.probe' declares apiVersion 1.20, but this build supports 1.0..1.19"
     );
 }
 
@@ -932,7 +932,7 @@ fn a_status_notice_reaches_only_plugins_built_for_api_1_1() {
 
     let root = Root::new("status-1-0");
     let folder = install(&root.0, "hello");
-    edit_manifest(&folder, r#""apiVersion": "1.18""#, r#""apiVersion": "1.0""#);
+    edit_manifest(&folder, r#""apiVersion": "1.19""#, r#""apiVersion": "1.0""#);
     let wasm = folder.join("hello.wasm");
     let layout = section_at(ApiVersion::new(1, 0));
     let built = std::fs::read(&wasm).unwrap();
@@ -1046,7 +1046,7 @@ fn load_probe_built_for(tag: &str, version: &str, layout: &[u8]) -> (Vec<String>
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.18""#,
+        r#""apiVersion": "1.19""#,
         &format!(r#""apiVersion": "{version}""#),
     );
     let wasm = folder.join("probe.wasm");
@@ -1202,6 +1202,16 @@ fn a_plugin_built_for_api_1_16_still_loads() {
 fn a_plugin_built_for_api_1_17_still_loads() {
     let v1_17 = ApiVersion::new(1, 17);
     let (loaded, error) = load_probe_built_for("probe-1-17", "1.17", &section_at(v1_17));
+    assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
+}
+
+/// API 1.19 added only a field at the end of the record of an ended
+/// inventory request (marked `since`): `probe` as an API 1.18 SDK built it
+/// still loads.
+#[test]
+fn a_plugin_built_for_api_1_18_still_loads() {
+    let v1_18 = ApiVersion::new(1, 18);
+    let (loaded, error) = load_probe_built_for("probe-1-18", "1.18", &section_at(v1_18));
     assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
 }
 
@@ -1919,7 +1929,7 @@ fn an_import_this_client_does_not_have_is_named_at_load() {
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.future").unwrap(),
-        "imports openac.teleport_anywhere, which API 1.18 of this client does not have (the plugin was \
+        "imports openac.teleport_anywhere, which API 1.19 of this client does not have (the plugin was \
          built for API 1.0)"
     );
 }
@@ -3220,7 +3230,7 @@ fn a_new_copy_this_client_cannot_run_leaves_the_running_copy_alone() {
             "requires openAC 9.0.0 or newer (this is 0.1.20)",
         ),
         (
-            r#""apiVersion": "1.18""#,
+            r#""apiVersion": "1.19""#,
             r#""apiVersion": "99.0""#,
             "needs plugin API version 99.0",
         ),
