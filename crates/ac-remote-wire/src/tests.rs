@@ -2454,14 +2454,16 @@ fn in_process_commands_have_no_encoding() {
         (SessionCommand::Detach, "Detach"),
         (SessionCommand::Shutdown, "Shutdown"),
         (
-            SessionCommand::Agent(ac_runtime::agent::AgentCall {
-                request: ac_runtime::agent::AgentRequest::State,
-                reply: std::sync::mpsc::channel().0,
-            }),
+            SessionCommand::Agent(
+                ac_runtime::agent::AgentCall::new(ac_runtime::agent::AgentRequest::State).0,
+            ),
             "Agent",
         ),
         (
-            SessionCommand::AgentListen(Some(std::sync::mpsc::channel().0)),
+            SessionCommand::AgentListen(Some(ac_runtime::agent::AgentEar {
+                feed: std::sync::mpsc::channel().0,
+                object_updates: false,
+            })),
             "AgentListen",
         ),
     ] {

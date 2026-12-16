@@ -17,18 +17,25 @@
 //! [`Access`] each request needs.
 
 use std::fmt::{self, Debug, Write as _};
-use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use ac_host::json::{Member, Node, Value, write_string};
 use ac_plugin_abi::Event;
 use ac_plugin_abi::combat::{AttackHeight, CombatMode};
 use ac_plugin_abi::magic::SpellList;
 use ac_plugin_abi::social::RecallKind;
+use ac_plugin_abi::trade::{TradeEvent, VendorEvent};
 use ac_plugin_abi::world::{ObjectChangeKind, Position, WorldObject};
 
 /// The navigation owner the agent's walks and moves are held under, beside
 /// the plugins' own (a plugin id is a reverse domain name of its author's).
 pub const AGENT_OWNER: &str = "openac.agent";
+
+/// The environment variable that holds the agent bridge's token; a process
+/// the client starts does not inherit it.
+pub const TOKEN_VARIABLE: &str = "OPENAC_AGENT_TOKEN";
 
 /// The version of the request and event vocabulary below. A change that
 /// renames or removes a method, a parameter or a member raises it; adding
@@ -132,12 +139,73 @@ impl fmt::Display for AgentError {
 pub type AgentReply = Result<Node, AgentError>;
 
 /// A request on its way to the session thread, with where its answer goes.
+///
+/// The session and the asker settle who has it: the session
+/// [takes](Self::take) it before carrying it out, and an asker that stops
+/// waiting [gives it up](CallHandle::give_up) first. Only one of them can
+/// win, so a request the asker was told came to nothing is never carried out
+/// later.
 #[derive(Debug, Clone)]
 pub struct AgentCall {
     /// What is asked.
     pub request: AgentRequest,
     /// Where the answer goes (the asker may have stopped waiting).
     pub reply: Sender<AgentReply>,
+    fate: Arc<AtomicU8>,
+}
+
+const WAITING: u8 = 0;
+const TAKEN: u8 = 1;
+const GIVEN_UP: u8 = 2;
+
+impl AgentCall {
+    /// `request` as a call, with the asker's end of it.
+    #[must_use]
+    pub fn new(request: AgentRequest) -> (Self, CallHandle) {
+        let (reply, answer) = mpsc::channel();
+        let fate = Arc::new(AtomicU8::new(WAITING));
+        let handle = CallHandle {
+            answer,
+            fate: Arc::clone(&fate),
+        };
+        (
+            Self {
+                request,
+                reply,
+                fate,
+            },
+            handle,
+        )
+    }
+
+    /// The session is about to carry it out. False when the asker has given
+    /// it up: it must not be carried out any more.
+    #[must_use]
+    pub fn take(&self) -> bool {
+        self.fate
+            .compare_exchange(WAITING, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+/// The asker's end of an [`AgentCall`].
+#[derive(Debug)]
+pub struct CallHandle {
+    /// Where the answer arrives.
+    pub answer: Receiver<AgentReply>,
+    fate: Arc<AtomicU8>,
+}
+
+impl CallHandle {
+    /// The asker stops waiting. True when the request will now never be
+    /// carried out; false when the session already has it (its answer may
+    /// still come).
+    #[must_use]
+    pub fn give_up(&self) -> bool {
+        self.fate
+            .compare_exchange(WAITING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
 }
 
 /// What happens in the session, for an agent listening to it.
@@ -149,6 +217,16 @@ pub enum AgentFeed {
     Chat(Box<ac_plugin_abi::ChatLine>),
     /// A notice on the status line.
     Status(String),
+}
+
+/// A listener to the session: where what happens goes.
+#[derive(Debug, Clone)]
+pub struct AgentEar {
+    /// Where it goes.
+    pub feed: Sender<AgentFeed>,
+    /// Also objects changing description or place (many a second in a
+    /// crowd).
+    pub object_updates: bool,
 }
 
 /// A place to walk to: an object, or a point on the map.
@@ -165,7 +243,7 @@ pub enum GoToTarget {
         east_west: f64,
         /// North (positive) or south, map units.
         north_south: f64,
-        /// Height, map units.
+        /// Height, map units; not a number for the ground there.
         elevation: f64,
     },
 }
@@ -175,7 +253,8 @@ pub enum GoToTarget {
 pub enum SpellRef {
     /// Its id.
     Id(u32),
-    /// Its name: exact ignoring case, else the first that contains it.
+    /// Its name: exact ignoring case, else the first that contains it; the
+    /// spells the character knows before the others.
     Name(String),
 }
 
@@ -206,7 +285,14 @@ pub enum AgentRequest {
     /// What the character carries and wears.
     Inventory,
     /// One of the known-spell lists.
-    Spells(SpellList),
+    Spells {
+        /// Which.
+        list: SpellList,
+        /// Only those whose name contains this, ignoring case.
+        name: Option<String>,
+        /// At most this many.
+        limit: usize,
+    },
     /// The creatures worth attacking within a distance (metres).
     Hostiles(f32),
     /// The corpses within a distance (metres).
@@ -266,7 +352,8 @@ pub enum AgentRequest {
     LootClose(u32),
     /// Enter a combat mode.
     CombatMode(CombatMode),
-    /// Start attacking a creature (the attack repeats until stopped).
+    /// Swing or shoot at a creature (again and again, until stopped, when
+    /// the character's auto-repeat option is on).
     Attack {
         /// The creature.
         target: u32,
@@ -277,7 +364,8 @@ pub enum AgentRequest {
     },
     /// Stop attacking.
     StopAttack,
-    /// Cast a spell, on a target or (none) as the spell aims itself.
+    /// Cast a spell, on a target or (none) on the selected object, as the
+    /// cast key does; a self spell needs neither.
     Cast {
         /// The spell.
         spell: SpellRef,
@@ -337,6 +425,11 @@ pub enum AgentRequest {
     },
     /// Type a line into the chat box, as the player would.
     Command(String),
+
+    /// The agent has gone: the attack it began and its walk or follow end,
+    /// so the character does not go on by itself with nobody there to stop
+    /// it. The host's own; no method asks for it.
+    LetGo,
 }
 
 /// What a parameter holds.
@@ -463,13 +556,27 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "spells",
         access: Access::Read,
-        doc: "One of the known-spell lists.",
-        params: &[param(
-            "list",
-            ParamKind::Choice(SPELL_LISTS),
-            false,
-            "Default self_buffs.",
-        )],
+        doc: "One of the known-spell lists. A character can know a thousand spells: narrow it by name.",
+        params: &[
+            param(
+                "list",
+                ParamKind::Choice(SPELL_LISTS),
+                false,
+                "Default self_buffs.",
+            ),
+            param(
+                "name",
+                ParamKind::Text,
+                false,
+                "Only names containing this, ignoring case.",
+            ),
+            param(
+                "limit",
+                ParamKind::Integer,
+                false,
+                "At most this many; default 100.",
+            ),
+        ],
     },
     Method {
         name: "hostiles",
@@ -535,7 +642,7 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "pickup",
         access: Access::Act,
-        doc: "Pick an item up from the ground or the open container.",
+        doc: "Pick an item up from the ground (walking to it) or from the open container.",
         params: &[
             param("id", ParamKind::Id, true, "The item."),
             param(
@@ -604,7 +711,9 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "combat.mode",
         access: Access::Act,
-        doc: "Enter a combat mode.",
+        doc: "Enter a combat mode. It must suit what is wielded: melee for a melee weapon or bare \
+              hands, missile for a bow or the like, magic for a wand, staff or orb; else the server \
+              puts the character back in peace.",
         params: &[param(
             "mode",
             ParamKind::Choice(COMBAT_MODES),
@@ -615,7 +724,9 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "attack",
         access: Access::Act,
-        doc: "Attack a creature; the attack repeats until attack.stop.",
+        doc: "Swing or shoot at a creature (combat.mode melee or missile first). It repeats until \
+              attack.stop when the character's auto-repeat option is on, else it is one swing; \
+              state.combat says which (attacking) and counts the swings finished.",
         params: &[
             param("target", ParamKind::Id, true, "The creature."),
             param(
@@ -641,16 +752,22 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "cast",
         access: Access::Act,
-        doc: "Cast a known spell, by id or name, on a target if it takes one.",
+        doc: "Cast a known spell, by id or name (combat.mode magic first). state.last_cast counts it \
+              once the server is done with it; a fizzle or a resist is told as chat.",
         params: &[
             param("spell", ParamKind::Id, false, "The spell id."),
             param(
                 "name",
                 ParamKind::Text,
                 false,
-                "Or its name (exact, else the first containing it).",
+                "Or its name (exact, else the first known spell containing it).",
             ),
-            param("target", ParamKind::Id, false, "The target."),
+            param(
+                "target",
+                ParamKind::Id,
+                false,
+                "The target; left out, the selected object (a self spell needs none).",
+            ),
         ],
     },
     Method {
@@ -677,7 +794,12 @@ pub const METHODS: &[Method] = &[
                 false,
                 "Map units (240 m), north positive.",
             ),
-            param("elevation", ParamKind::Number, false, "Map units (240 m)."),
+            param(
+                "elevation",
+                ParamKind::Number,
+                false,
+                "Map units (240 m); left out, the ground there.",
+            ),
             param(
                 "arrival",
                 ParamKind::Number,
@@ -911,6 +1033,13 @@ impl<'a> Params<'a> {
         }
     }
 
+    /// How many of a list at most.
+    fn limit(&self) -> Result<usize, AgentError> {
+        self.integer("limit")?.map_or(Ok(100), |limit| {
+            usize::try_from(limit).map_err(|_| AgentError::bad_params("limit must not be negative"))
+        })
+    }
+
     fn distance(&self, name: &str, default: f32) -> Result<f32, AgentError> {
         #[allow(clippy::cast_possible_truncation)]
         let value = self.number(name)?.map_or(default, |v| v as f32);
@@ -987,18 +1116,17 @@ impl AgentRequest {
                 max_distance: p.distance("max_distance", 60.0)?,
                 class: p.text("class")?.map(|c| c.trim().to_ascii_lowercase()),
                 name: p.text("name")?,
-                limit: match p.integer("limit")? {
-                    None => 100,
-                    Some(limit) => usize::try_from(limit)
-                        .map_err(|_| AgentError::bad_params("limit must not be negative"))?,
-                },
+                limit: p.limit()?,
             }),
             "object" => Self::Object(p.required_id("id")?),
             "inventory" => Self::Inventory,
-            "spells" => Self::Spells(
-                p.choice("list", SpellList::ALL)?
+            "spells" => Self::Spells {
+                list: p
+                    .choice("list", SpellList::ALL)?
                     .unwrap_or(SpellList::SelfBuffs),
-            ),
+                name: p.text("name")?,
+                limit: p.limit()?,
+            },
             "hostiles" => Self::Hostiles(p.distance("max_distance", 40.0)?),
             "corpses" => Self::Corpses(p.distance("max_distance", 40.0)?),
             "loot.contents" => Self::LootContents,
@@ -1071,7 +1199,8 @@ impl AgentRequest {
                         north_south: p
                             .number("north_south")?
                             .ok_or_else(|| AgentError::bad_params("north_south is required"))?,
-                        elevation: p.number("elevation")?.unwrap_or(0.0),
+                        // Not a number: the walk ends on the ground there.
+                        elevation: p.number("elevation")?.unwrap_or(f64::NAN),
                     },
                     _ => return Err(AgentError::bad_params("give id or cell, not both")),
                 };
@@ -1140,6 +1269,17 @@ impl AgentRequest {
         })
     }
 
+    /// Whether it only ends what is under way. Such a request is never
+    /// refused for the action budget: an agent that has spent it must still
+    /// be able to stop.
+    #[must_use]
+    pub fn only_stops(&self) -> bool {
+        matches!(
+            self,
+            Self::Stop | Self::StopAttack | Self::TradeDecline | Self::TradeEnd | Self::LetGo
+        )
+    }
+
     /// What the request needs.
     #[must_use]
     pub fn access(&self) -> Access {
@@ -1149,7 +1289,7 @@ impl AgentRequest {
             | Self::Objects(_)
             | Self::Object(_)
             | Self::Inventory
-            | Self::Spells(_)
+            | Self::Spells { .. }
             | Self::Hostiles(_)
             | Self::Corpses(_)
             | Self::LootContents
@@ -1380,6 +1520,85 @@ pub struct EventFilter {
     pub object_updates: bool,
 }
 
+/// Whether agents are told of `event` at all; what they are not told is not
+/// worth handing on. Objects changing description or place count only when
+/// `object_updates` asks for them.
+#[must_use]
+pub fn tells(event: &Event, object_updates: bool) -> bool {
+    match event {
+        Event::ObjectChanged(change) => {
+            object_updates
+                || !matches!(
+                    change.kind,
+                    ObjectChangeKind::Updated | ObjectChangeKind::Moved
+                )
+        }
+        Event::LoginComplete
+        | Event::Logoff
+        | Event::LocalPlayerDied(_)
+        | Event::PortalTransition(_)
+        | Event::ConfirmationRequested(_)
+        | Event::ContainerOpened(_)
+        | Event::ContainerClosed(_)
+        | Event::SelectionChanged(_)
+        | Event::ActivationCompleted(_)
+        | Event::ItemUseCompleted(_)
+        | Event::EquipmentPlacement(_)
+        | Event::Trade(_)
+        | Event::Vendor(_)
+        | Event::NavigationChanged(_)
+        | Event::ExperienceChanged(_) => true,
+        _ => false,
+    }
+}
+
+fn trade_event(event: &TradeEvent) -> Node {
+    let change = |name: &str, more: Vec<(&'static str, Node)>| {
+        object(std::iter::once(("change", text(name))).chain(more))
+    };
+    match event {
+        TradeEvent::Opened((me, partner)) => change(
+            "opened",
+            vec![("me", integer(*me)), ("partner", integer(*partner))],
+        ),
+        TradeEvent::Closed => change("closed", vec![]),
+        TradeEvent::PartnerAccepted(by) => change("partner_accepted", vec![("by", integer(*by))]),
+        TradeEvent::ItemAdded((item, mine)) => change(
+            "item_added",
+            vec![("item", integer(*item)), ("mine", boolean(*mine))],
+        ),
+        TradeEvent::Reset(by) => change("reset", vec![("by", integer(*by))]),
+        TradeEvent::ItemRemoved((item, mine)) => change(
+            "item_removed",
+            vec![("item", integer(*item)), ("mine", boolean(*mine))],
+        ),
+        TradeEvent::AcceptanceWithdrawn(by) => {
+            change("acceptance_withdrawn", vec![("by", integer(*by))])
+        }
+        TradeEvent::AcceptancesCleared => change("acceptances_cleared", vec![]),
+        TradeEvent::ItemRefused((item, error)) => change(
+            "item_refused",
+            vec![("item", integer(*item)), ("error", integer(*error))],
+        ),
+        TradeEvent::Completed => change("completed", vec![]),
+        TradeEvent::OwnAccepted(by) => change("own_accepted", vec![("by", integer(*by))]),
+        TradeEvent::CloseReason(code) => change("close_reason", vec![("code", integer(*code))]),
+    }
+}
+
+fn vendor_event(event: &VendorEvent) -> Node {
+    match event {
+        VendorEvent::Opened(id) => object([("change", text("opened")), ("id", integer(*id))]),
+        VendorEvent::Closed => object([("change", text("closed"))]),
+        VendorEvent::TransactionCompleted(t) => object([
+            ("change", text("transaction_completed")),
+            ("transaction", name(t.kind)),
+            ("success", boolean(t.success)),
+            ("notice", optional(t.notice.as_deref(), text)),
+        ]),
+    }
+}
+
 /// A feed item as an event: its kind and its JSON body (without the
 /// envelope the bridge adds), or none for what agents are not told (the
 /// plugins' own window, verb, network and interface traffic).
@@ -1480,8 +1699,8 @@ fn plugin_event(event: &Event, filter: &EventFilter) -> Option<(&'static str, No
                 ("removed", boolean(e.is_removal)),
             ]),
         ),
-        Event::Trade(t) => ("trade", object([("change", text(&format!("{t:?}")))])),
-        Event::Vendor(v) => ("vendor", object([("change", text(&format!("{v:?}")))])),
+        Event::Trade(t) => ("trade", trade_event(t)),
+        Event::Vendor(v) => ("vendor", vendor_event(v)),
         Event::NavigationChanged(r) => (
             "navigation",
             object([
@@ -1652,7 +1871,7 @@ mod tests {
         assert_eq!(
             parse(
                 "go_to",
-                r#"{"cell":2847146009,"east_west":12.5,"north_south":-3.25}"#
+                r#"{"cell":2847146009,"east_west":12.5,"north_south":-3.25,"elevation":0.5}"#
             )
             .unwrap(),
             AgentRequest::GoTo {
@@ -1660,10 +1879,22 @@ mod tests {
                     cell_id: 2_847_146_009,
                     east_west: 12.5,
                     north_south: -3.25,
-                    elevation: 0.0
+                    elevation: 0.5
                 },
                 arrival: 1.0
             }
+        );
+        // No height given: not height zero, but the ground there.
+        let ground = parse("go_to", r#"{"cell":1,"east_west":1,"north_south":1}"#).unwrap();
+        assert!(
+            matches!(
+                ground,
+                AgentRequest::GoTo {
+                    target: GoToTarget::Place { elevation, .. },
+                    ..
+                } if elevation.is_nan()
+            ),
+            "{ground:?}"
         );
         assert!(parse("go_to", r#"{"id":5,"cell":1}"#).is_err());
         assert!(parse("go_to", r#"{"cell":1}"#).is_err());
@@ -1699,6 +1930,40 @@ mod tests {
         );
         // What is written reads back.
         assert!(ac_host::json::parse(to_line(&node).as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_call_is_carried_out_or_given_up_never_both() {
+        let (call, asker) = AgentCall::new(AgentRequest::State);
+        assert!(asker.give_up());
+        assert!(!call.take(), "given up: the session leaves it");
+        let (call, asker) = AgentCall::new(AgentRequest::State);
+        assert!(call.take());
+        assert!(!asker.give_up(), "the session has it");
+    }
+
+    #[test]
+    fn stopping_is_not_an_action_to_ration() {
+        for method in ["stop", "attack.stop", "trade.decline", "trade.end"] {
+            assert!(parse(method, "{}").unwrap().only_stops(), "{method}");
+        }
+        assert!(!parse("attack", r#"{"target":1}"#).unwrap().only_stops());
+    }
+
+    #[test]
+    fn trade_and_vendor_events_are_data() {
+        let told = |event| {
+            let feed = AgentFeed::Plugin(Box::new(event));
+            to_line(&feed_event(&feed, &EventFilter::default()).unwrap().1)
+        };
+        assert_eq!(
+            told(Event::Trade(TradeEvent::ItemAdded((7, true)))),
+            r#"{"change":"item_added","item":7,"mine":true}"#
+        );
+        assert_eq!(
+            told(Event::Vendor(VendorEvent::Opened(9))),
+            r#"{"change":"opened","id":9}"#
+        );
     }
 
     #[test]
@@ -1742,5 +2007,23 @@ mod tests {
         assert_eq!(feed_event(&died, &quiet).map(|(k, _)| k), Some("died"));
         let attached = AgentFeed::Plugin(Box::new(Event::WindowAttached(true)));
         assert!(feed_event(&attached, &quiet).is_none());
+        // What is handed on is what becomes an event.
+        for feed in [
+            change(ObjectChangeKind::Moved),
+            change(ObjectChangeKind::Created),
+            died,
+            attached,
+        ] {
+            let AgentFeed::Plugin(event) = &feed else {
+                unreachable!()
+            };
+            for filter in [&quiet, &busy] {
+                assert_eq!(
+                    tells(event, filter.object_updates),
+                    feed_event(&feed, filter).is_some(),
+                    "{event:?}"
+                );
+            }
+        }
     }
 }

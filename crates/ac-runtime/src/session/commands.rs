@@ -193,7 +193,7 @@ pub enum SessionCommand {
     Agent(crate::agent::AgentCall),
     /// The agent bridge listens to what happens in the session (`None`:
     /// stops). One listener at a time; a new one replaces the last.
-    AgentListen(Option<Sender<crate::agent::AgentFeed>>),
+    AgentListen(Option<crate::agent::AgentEar>),
     /// Reply with [`HostEvent::Objects`](super::HostEvent::Objects): every object the session knows.
     ListObjects,
     /// The player answered a question the client or the server asked

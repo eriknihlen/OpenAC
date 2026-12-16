@@ -182,6 +182,8 @@ pub fn start_installed_hub(directory: std::path::PathBuf) -> StartHub {
         command
             .arg("peer-hub")
             .arg(&directory)
+            // The hub outlives this client and has no use for its secret.
+            .env_remove(crate::agent::TOKEN_VARIABLE)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());

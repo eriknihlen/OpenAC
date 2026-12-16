@@ -291,19 +291,35 @@ data, the client's own game actions, and what happens as events. Off unless
 | `OPENAC_AGENT_BRIDGE` | off | Where to listen: a port (`47800`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Any address that is not this computer's loopback is refused. |
 | `OPENAC_AGENT_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file. |
 | `OPENAC_AGENT_ACCESS` | `read` | The most a connection may do: `read` (questions only), `act` (game actions: move, use, give, drop, equip, loot, attack, cast, recall, answer, buy, sell, trade, speak) or `command` (also any chat-box line: client commands, `@` server commands, plugin verbs). |
-| `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted. |
+| `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted, and what only stops something (`stop`, `attack.stop`, `trade.decline`, `trade.end`) is never refused for it. |
 | `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
 
 The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
 connections. A connection first sends `auth` with `{"token": ...}` (three
-wrong tokens close it), then any method; `bridge.info` lists every method
+wrong tokens close it, and so does a line that is no request, or no token
+within 5 seconds), then any method; `bridge.info` lists every method
 with its parameters and whether this bridge allows it, `sessions` the
 session ids (a request names one with `"session"` when the client runs
 several), and `events.subscribe` (`{"object_updates": true}` adds every
 object update and move) starts `event` notifications
 (`{"session", "seq", "t", "kind", "data"}`). Every action answers
 `{"ok", "status", "notice"}` with the client's own verdict (`started`,
-`sent`, `busy`, `refused`, ...); its effect arrives as events.
+`sent`, `busy`, `refused`, ...) and why when it was not taken; its effect
+arrives as events and shows in `state`.
+
+A request the session does not take up within 5 seconds is answered with
+error `-32005` and "nothing was done", and is never carried out later. While
+the session is connecting, requests are refused at once (`-32004`). A
+connection that leaves 4096 lines unread, or reads nothing for 10 seconds
+while one is being written, is closed. When the last connection
+that acted in a session closes, the attack it began and its walk or follow
+end.
+
+`attack` swings or shoots once the power bar reaches `power`, and goes on by
+itself while the character's auto-repeat attack option is on.
+`go_to` with a `cell` and no `elevation` walks to the ground there. `state`
+shows the open question, the server's (with its `context`) or the client's
+own (`context` null); `answer` without `context` answers it.
 
 ```text
 {"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
@@ -315,6 +331,10 @@ object update and move) starts `event` notifications
 server on standard input and output (method dots become underscores, plus an
 `events` tool), for AI clients that start their tools as programs; it reads
 `OPENAC_AGENT_BRIDGE` and `OPENAC_AGENT_TOKEN` to reach the running client.
+The client may start after it, and end and start again: the adapter connects
+at the next tool call. `events` keeps the latest 1000 events, and the latest
+1000 of objects appearing and leaving apart from them (asked for with
+`"kinds": ["object"]`).
 
 ## Diagnostics
 
