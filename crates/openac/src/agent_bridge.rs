@@ -349,6 +349,11 @@ struct Recent {
     newest: u64,
     objects: Ring,
     others: Ring,
+    /// Object updates are told (and kept) now.
+    updates: bool,
+    /// The newest number before they were told again: one up to here knows
+    /// nothing of the updates since.
+    updates_untold: u64,
 }
 
 /// What a replay found.
@@ -361,6 +366,17 @@ struct Replay {
 }
 
 impl Recent {
+    /// Object updates are told from now on, or no more. Being told again
+    /// takes a number, which no event gets: one who knows of it has been
+    /// told of every update since.
+    fn tell_updates(&mut self, told: bool) {
+        if told && !self.updates {
+            self.updates_untold = self.newest;
+            self.newest += 1;
+        }
+        self.updates = told;
+    }
+
     /// Numbers and keeps an event of `kind`.
     fn keep(&mut self, t: i64, kind: &'static str, item: AgentFeed) -> u64 {
         self.newest += 1;
@@ -398,7 +414,14 @@ impl Recent {
         found.sort_unstable_by_key(|kept| kept.sequence);
         let more = found.len() > limit;
         found.truncate(limit);
+        // Object updates come only while someone asks for them.
+        let untold = if self.updates {
+            self.updates_untold
+        } else {
+            self.newest
+        };
         let missed = other_run
+            || (filter.wants_object_updates() && after <= untold)
             || rings
                 .iter()
                 .flat_map(|ring| &ring.gone)
@@ -444,18 +467,24 @@ impl Audience {
         self.heard.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Changes who listens, then asks the session for what they want. It is
-    /// asked from the start, so that what happens while nobody listens is
-    /// kept; object updates come only while someone wants them.
+    /// Changes who listens, then asks the session for what they want.
     fn change(&self, change: impl FnOnce(&mut Heard)) {
         let mut heard = self.heard();
         change(&mut heard);
+        self.ask(&mut heard);
+    }
+
+    /// Asks the session to tell what the listeners want, unless it does. It
+    /// is asked from the start, so that what happens while nobody listens is
+    /// kept; object updates come only while someone wants them.
+    fn ask(&self, heard: &mut Heard) {
         let object_updates = heard
             .subscribers
             .iter()
             .any(|s| s.filter.wants_object_updates());
         if heard.asked != Some(object_updates) {
             heard.asked = Some(object_updates);
+            heard.recent.tell_updates(object_updates);
             // A session that has ended simply never feeds it.
             let _ = self
                 .commands
@@ -474,35 +503,35 @@ impl Audience {
     /// is answered with what it missed since `after`. The answer to request
     /// `id` goes out here, before any event that follows it.
     fn subscribe(&self, subscriber: Subscriber, after: Option<u64>, id: Option<&Node>) {
-        self.change(|heard| {
-            let replay = after.map_or(
-                Replay {
-                    events: Vec::new(),
-                    missed: false,
-                    more: false,
-                },
-                |after| {
-                    heard
-                        .recent
-                        .replay(&self.session, after, usize::MAX, &subscriber.filter)
-                },
-            );
-            let result = object([
-                ("session", text(&self.session)),
-                ("epoch", integer(epoch())),
-                ("newest", integer(heard.recent.newest)),
-                ("missed", boolean(replay.missed)),
-                ("events", array(replay.events)),
-            ]);
-            // A request without an id asks for no answer.
-            let told = id.is_none_or(|id| subscriber.outlet.send(&result_answer(id, result)));
-            heard
-                .subscribers
-                .retain(|s| s.connection != subscriber.connection);
-            if told {
-                heard.subscribers.push(subscriber);
-            }
-        });
+        let mut heard = self.heard();
+        let replay = after.map_or(
+            Replay {
+                events: Vec::new(),
+                missed: false,
+                more: false,
+            },
+            |after| {
+                heard
+                    .recent
+                    .replay(&self.session, after, usize::MAX, &subscriber.filter)
+            },
+        );
+        let (connection, outlet) = (subscriber.connection, Arc::clone(&subscriber.outlet));
+        heard.subscribers.retain(|s| s.connection != connection);
+        heard.subscribers.push(subscriber);
+        self.ask(&mut heard);
+        let result = object([
+            ("session", text(&self.session)),
+            ("epoch", integer(epoch())),
+            ("newest", integer(heard.recent.newest)),
+            ("missed", boolean(replay.missed)),
+            ("events", array(replay.events)),
+        ]);
+        // A request without an id asks for no answer.
+        if id.is_some_and(|id| !outlet.send(&result_answer(id, result))) {
+            heard.subscribers.retain(|s| s.connection != connection);
+            self.ask(&mut heard);
+        }
     }
 }
 

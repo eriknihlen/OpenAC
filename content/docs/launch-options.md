@@ -336,10 +336,14 @@ finished uses), an agent is told:
 - **Fights,** from what the server says: `combat.hit` (`dealt` true for the
   character's own; the other's `name`, `damage`, `damage_type`, `critical`,
   and `damage_fraction`, the part of the full health of the one hit that it
-  took), `combat.evade`, `attack_done` and `cast_done` (`error` 0: it was
-  carried out), `kill` (the server's words to the killer) and `creature_died`
-  (any creature in view). Hits are melee and missile ones; the server words a
-  spell's damage in chat only.
+  took), `combat.evade`, `kill` (the server's words to the killer) and
+  `creature_died` (any creature seen dying; a corpse already there is none).
+  Hits are melee and missile ones; the server words a spell's damage in chat
+  only. The blow that kills may bring no `combat.hit`, only the `kill`.
+  `attack_done` has `ended` false between the swings of an attack that goes
+  on by itself, and true when the attack is over, whether it went well or was
+  cut short; `code` is the server's own number. `cast_done` has `fizzled`,
+  and `error`: the spell was cast when that is 0 and it did not fizzle.
 - **The character:** `level_up`, `experience_gained`, `no_experience` (ten
   minutes without), `stat_raised`, `skill_trained`, `vital_low` (below half,
   and below a quarter) and `vital_recovered` (60% or more again).
@@ -356,15 +360,16 @@ finished uses), an agent is told:
 
 Events are kept from the start, whether or not anyone listens: the last 2000
 of objects (`object` and the kinds under it), and the last 2000 of everything
-else. Object updates are kept only while someone asks for them.
+else. Object updates are told and kept only while someone asks for them; who
+comes back for them after a time when nobody did is told `missed`.
 
 - `events.subscribe` with `{"after": <seq>}` answers with the events since
   that number and goes on with those that follow, none lost and none twice.
   This is how an agent reconnects.
 - `events.replay` (`after`, `limit`, `kinds`, `object_updates`) answers those
   after a number without subscribing; `more` true: ask again after the last.
-- `missed` true in either answer means that something asked for is no longer
-  kept, so read the state anew.
+- `missed` true in either answer means that something asked for is not or no
+  longer kept, so read the state anew.
 - Both answers and `bridge.info` carry `epoch`, which is another number each
   time the client starts, and `newest`, the number of the last event
   (`bridge.info`: by session). Numbers from another `epoch` mean nothing.
@@ -383,7 +388,9 @@ The client may start after it, and end and start again: the adapter connects
 at the next tool call. `events` takes the same kinds. It keeps the latest 1000
 events, and the latest 1000 of objects apart from them (asked for with
 `"kinds": ["object"]`); object updates are heard from the first time they are
-named.
+named. When the connection is lost and the same client goes on running, the
+adapter takes up the events where it left them; a `bridge.reconnected` event
+and `missed` say when some are gone.
 
 ## Diagnostics
 
