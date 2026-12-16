@@ -728,6 +728,9 @@ pub struct ItemCompletions {
     pub request_kind: Option<ac_core::items::InventoryRequestKind>,
     /// Its item.
     pub request_item: u32,
+    /// The server refused it. A refusal can come without an error code (a
+    /// refused purchase or sale does), so the code alone does not tell.
+    pub request_failed: bool,
     /// The server's error for it (0 for none).
     pub request_error: u32,
 }
@@ -1640,18 +1643,19 @@ impl Inventory {
                 _ => {}
             }
             let answered = match event {
-                TransactionEvent::RequestCompleted(request) => Some((request, 0)),
+                TransactionEvent::RequestCompleted(request) => Some((request, false, 0)),
                 TransactionEvent::RequestFailed {
                     request,
                     weenie_error,
-                } => Some((request, weenie_error)),
+                } => Some((request, true, weenie_error)),
                 _ => None,
             };
-            if let Some((request, error)) = answered {
+            if let Some((request, failed, error)) = answered {
                 let c = &mut self.completions;
                 c.request_revision += 1;
                 c.request_kind = Some(request.kind);
                 c.request_item = request.item_id;
+                c.request_failed = failed;
                 c.request_error = error;
             }
             if let TransactionEvent::RequestFailed {
