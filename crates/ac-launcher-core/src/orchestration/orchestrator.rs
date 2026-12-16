@@ -14,8 +14,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use ac_host_core::PathSet;
+use ac_host_core::local_time::LocalZone;
 
 use super::capabilities::{LauncherCapability, LauncherPlatformCapabilities};
+use super::ending::{self, LauncherSessionEnding, exit_code_text};
 use super::executables::LauncherExecutableSet;
 use super::exit_reason::{ClientExit, describe_client_exit};
 use super::snapshot::{
@@ -231,7 +233,11 @@ struct Activity {
     created_at: SystemTime,
     state: LauncherActivityState,
     status: String,
+    /// The code the client reported, which decides whether it ended
+    /// gracefully; the process's own until (and unless) it reports one.
     exit_code: Option<i32>,
+    /// How the process ended, once it was seen to end.
+    ending: Option<LauncherSessionEnding>,
     error: Option<String>,
     plugin_notice: Option<String>,
     output_log_path: Option<PathBuf>,
@@ -244,6 +250,9 @@ struct Activity {
     account_in_use: bool,
     /// The player stopped it, and how that went.
     stop: Option<LauncherSessionStop>,
+    /// The launch was cancelled (not by a Stop) after the process may have
+    /// started, and the launcher ends it.
+    start_cancelled: bool,
     /// When its last status line was read (launcher clock).
     last_progress_at: Option<SystemTime>,
     /// Its client writes heartbeats; only such a client is judged
@@ -296,6 +305,18 @@ impl Activity {
         self.host_reported_exit && self.exit_code == Some(0)
     }
 
+    /// The launcher is ending the process: a Stop or a cancelled launch.
+    fn is_being_stopped(&self) -> bool {
+        self.stop.is_some() || self.start_cancelled
+    }
+
+    fn set_cancelled(&mut self, now: SystemTime) {
+        self.set_state(LauncherActivityState::Cancelled, now);
+        self.status = "Operation cancelled.".into();
+        self.error = None;
+        self.error_is_exit_reason = false;
+    }
+
     fn set_state(&mut self, state: LauncherActivityState, now: SystemTime) {
         self.state = state;
         if self.is_terminal() && self.terminal_at.is_none() {
@@ -314,6 +335,7 @@ impl Activity {
             state: self.state,
             status: self.status.clone(),
             exit_code: self.exit_code,
+            ending: self.ending.clone(),
             error: self.error.clone(),
             created_at: self.created_at,
             exit_reason: self.exit_reason.clone(),
@@ -350,6 +372,47 @@ struct StartRequest {
 impl StartRequest {
     fn is_probe(&self) -> bool {
         self.character.is_none()
+    }
+}
+
+/// A client's process that ended, as the look for its cause needs it.
+struct EndedProcess {
+    serial: u64,
+    session_id: String,
+    client_log: PathBuf,
+    process_id: Option<u32>,
+    created_at: SystemTime,
+    ended_at: SystemTime,
+    /// The launcher was stopping it.
+    stopped: bool,
+    ending: LauncherSessionEnding,
+}
+
+impl EndedProcess {
+    /// Writes the note next to the client log. The note is a convenience: a
+    /// folder that cannot be written to does not fail the session.
+    fn write_note(&self) {
+        let path = self
+            .client_log
+            .with_file_name(ac_host_core::paths::SESSION_EXIT_NOTE_FILE_NAME);
+        let _ = ending::write_note(
+            &path,
+            &self.ending,
+            self.process_id,
+            self.ended_at,
+            &LocalZone::system(),
+        );
+    }
+
+    /// May take some seconds.
+    fn find_hints(&mut self) {
+        let log = ending::log_hint(&self.client_log, &self.session_id);
+        let journal = self
+            .ending
+            .signal
+            .zip(self.process_id)
+            .and_then(|(signal, id)| ending::journal_hint(signal, id, self.created_at));
+        self.ending.hints = log.into_iter().chain(journal).collect();
     }
 }
 
@@ -440,24 +503,44 @@ fn read_exit_failure(activity: &Activity) -> String {
                 Update the client to match your game files before trying again."
             .to_owned();
     }
-    describe_client_exit(ClientExit {
+    let ending = activity.ending.as_ref();
+    let text = describe_client_exit(ClientExit {
         code: activity.exit_code,
+        signal: ending.and_then(|ending| ending.signal),
         reported_reason: activity
             .exit_reason
             .as_deref()
             .filter(|_| activity.host_reported_exit),
         server_message: activity.server_message.as_deref(),
-    })
+    });
+    match ending {
+        Some(ending) => ending.with_hints(text),
+        None => text,
+    }
 }
 
 /// Words the activity's exit failure again from what is known now: a
 /// failed exit gets its reason unless an error of another kind is already
-/// shown; a graceful one keeps its error as it is.
+/// shown; a graceful one keeps its error as it is, unless that was worded
+/// before the client's own report was read.
 fn word_exit_failure(activity: &mut Activity) {
     // A process the player's Stop ended without its own report (killed
-    // after the timeout) did not fail.
-    let stopped = activity.stop.is_some() && !activity.host_reported_exit;
-    let failed = activity.exit_code.is_some_and(|code| code != 0) && !stopped;
+    // after the timeout) did not fail, nor did a cancelled launch.
+    let stopped =
+        activity.start_cancelled || activity.stop.is_some() && !activity.host_reported_exit;
+    let killed = activity
+        .ending
+        .as_ref()
+        .is_some_and(|ending| ending.signal.is_some());
+    // A client that logged out cleanly did not fail, whatever ended its
+    // process afterwards.
+    let graceful = activity.exited_gracefully();
+    if graceful && activity.error_is_exit_reason {
+        activity.error = None;
+        activity.error_is_exit_reason = false;
+    }
+    let failed =
+        (killed || activity.exit_code.is_some_and(|code| code != 0)) && !stopped && !graceful;
     if failed && (activity.error.is_none() || activity.error_is_exit_reason) {
         activity.error = Some(read_exit_failure(activity));
         activity.error_is_exit_reason = true;
@@ -1785,6 +1868,7 @@ impl Inner {
             state: LauncherActivityState::Starting,
             status: status.to_owned(),
             exit_code: None,
+            ending: None,
             error: None,
             plugin_notice: None,
             output_log_path: None,
@@ -1793,6 +1877,7 @@ impl Inner {
             account_in_use: false,
             error_is_exit_reason: false,
             stop: None,
+            start_cancelled: false,
             last_progress_at: None,
             heartbeats_seen: false,
             not_responding: false,
@@ -1916,15 +2001,19 @@ impl Inner {
         let result = match outcome {
             Ok(()) => Ok(()),
             Err(StartFailure::Cancelled) => {
+                // Known before the process is stopped, so that its end is
+                // not taken for the client's failure. A Stop keeps its own
+                // way to end.
+                inner.with_activity(request.serial, |activity| {
+                    activity.start_cancelled = activity.stop.is_none();
+                });
                 if let Some(supervisor) = &supervisor {
                     try_stop(supervisor.as_ref());
                 }
                 let now = (inner.clock)();
                 inner.with_activity(request.serial, |activity| {
-                    if !activity.is_terminal() {
-                        activity.set_state(LauncherActivityState::Cancelled, now);
-                        activity.status = "Operation cancelled.".into();
-                        activity.error = None;
+                    if activity.start_cancelled || !activity.is_terminal() {
+                        activity.set_cancelled(now);
                     }
                 });
                 inner.raise_state_changed();
@@ -2066,8 +2155,9 @@ impl Inner {
         check(&request.cancellation)
     }
 
-    fn apply_supervisor_state(&self, serial: u64, process_state: LauncherSessionState) {
+    fn apply_supervisor_state(self: &Arc<Self>, serial: u64, process_state: LauncherSessionState) {
         let now = (self.clock)();
+        let mut ended = None;
         let applied = self.with_activity(serial, |activity| match process_state {
             LauncherSessionState::Starting => {
                 if activity.state == LauncherActivityState::Starting {
@@ -2090,8 +2180,38 @@ impl Inner {
                         .as_ref()
                         .and_then(|supervisor| supervisor.exit_code());
                 }
+                let supervisor = activity.supervisor.as_ref();
+                let mut ending = LauncherSessionEnding {
+                    code: supervisor.and_then(|supervisor| supervisor.exit_code()),
+                    signal: supervisor.and_then(|supervisor| supervisor.exit_signal()),
+                    hints: Vec::new(),
+                };
+                if activity.is_being_stopped() && ending.is_abnormal() {
+                    // Most likely the launcher's own kill after the timeout,
+                    // which ends a process with a signal, or on Windows with
+                    // exit code 1: neither is an exit of the client's own.
+                    ending
+                        .hints
+                        .push("The launcher was stopping the client.".to_owned());
+                }
+                activity.ending = Some(ending.clone());
+                ended = activity
+                    .output_log_path
+                    .clone()
+                    .map(|client_log| EndedProcess {
+                        serial,
+                        session_id: activity.session_id.clone(),
+                        client_log,
+                        process_id: supervisor.and_then(|supervisor| supervisor.process_id()),
+                        created_at: activity.created_at,
+                        ended_at: now,
+                        stopped: activity.is_being_stopped(),
+                        ending,
+                    });
                 word_exit_failure(activity);
-                if !activity.is_terminal() {
+                if activity.start_cancelled {
+                    activity.set_cancelled(now);
+                } else if !activity.is_terminal() {
                     activity.set_state(LauncherActivityState::Exited, now);
                     activity.status = activity.host_terminal_status.clone().unwrap_or_else(|| {
                         match activity.exit_code {
@@ -2099,8 +2219,15 @@ impl Inner {
                                 FORCED_STOP.to_owned()
                             }
                             _ if activity.stop.is_some() => "Stopped.".to_owned(),
-                            Some(code) => format!("Host process exited with code {code}."),
-                            None => "Host process exited.".to_owned(),
+                            Some(code) => {
+                                format!("Host process exited with code {}.", exit_code_text(code))
+                            }
+                            None => match &activity.ending {
+                                Some(ending) if ending.signal.is_some() => {
+                                    format!("Host process was {}.", ending.describe())
+                                }
+                                _ => "Host process exited.".to_owned(),
+                            },
                         }
                     });
                 } else if activity.state == LauncherActivityState::Exited
@@ -2116,6 +2243,39 @@ impl Inner {
         };
         drop(lease);
         self.raise_state_changed();
+        if let Some(ended) = ended {
+            self.note_ending(ended);
+        }
+    }
+
+    /// Keeps how the process ended in the session's folder and, when it did
+    /// not end by itself, looks for the cause on a thread of its own.
+    fn note_ending(self: &Arc<Self>, mut ended: EndedProcess) {
+        ended.write_note();
+        if ended.stopped || !ended.ending.is_abnormal() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        // Without a thread the ending is still told, only not its cause.
+        let _ = std::thread::Builder::new()
+            .name("launcher-exit-cause".into())
+            .spawn(move || {
+                ended.find_hints();
+                if ended.ending.hints.is_empty() {
+                    return;
+                }
+                ended.write_note();
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let told = inner.with_activity(ended.serial, |activity| {
+                    activity.ending = Some(ended.ending);
+                    word_exit_failure(activity);
+                });
+                if told.is_some() {
+                    inner.raise_state_changed();
+                }
+            });
     }
 
     /// Marks the clients in the world that have gone silent for
@@ -2201,7 +2361,11 @@ impl Inner {
                     server_message,
                     account_in_use,
                 } => {
-                    activity.exit_code.get_or_insert(code);
+                    // The client's (first) report decides, whether or not
+                    // its process was seen to end before it was read.
+                    if !activity.host_reported_exit {
+                        activity.exit_code = Some(code);
+                    }
                     activity.host_reported_exit = true;
                     let status = format!("Exited: {reason} (code {code}).");
                     activity.exit_reason.get_or_insert(reason);
