@@ -316,8 +316,10 @@ the session compares its readings between passes and tells what changed:
 `stat_raised`, `skill_trained`, `vital_low` (below half, then a quarter) and
 `vital_recovered`, `item_gained` (with the open container it came from) and
 `item_lost`, `enchantment_gained`, `enchantment_expiring` (a minute left) and
-`enchantment_lost`, `contract_changed`, `teleported` (from, to) and `stuck`
-(a walk with no route, blocked, lost, or replanned three times).
+`enchantment_lost`, `contract_changed`, `teleported` (from, to), `walk`
+(any walk ended: arrived, no route, blocked, lost or stopped, with its
+owner) and `stuck` (a walk with no route, blocked, lost, or replanned three
+times).
 `bridge.info` lists every kind. `events.subscribe` and `events.replay` take
 `{"kinds": ["vital_low", "object"]}` to hear only those (a name takes the
 kinds under it). Each session keeps its last 2000 events: `events.replay`
@@ -325,11 +327,13 @@ kinds under it). Each session keeps its last 2000 events: `events.replay`
 reconnects misses nothing (`oldest_kept` says how far back they go).
 
 `go_to` walks to an object or a point near the character with the client's
-own planner. Given `place` (or `route: true` with a cell), it goes anywhere:
+own walker (what `/nav go to` does), `stand_on` onto the top of an object
+(`/nav stand on`), `follow` after a player (`/nav follow`). Given `place` (or `route: true` with a cell), it goes anywhere:
 the route is planned through the world file (`OPENAC_AGENT_WORLD`) and the
-character's recalls, gems and spells, then taken leg by leg (walks in steps
-of the file's `walk_step_meters`, portals and doors used by name, gems used,
-spells cast, recalls asked for), with `route` events as it goes and a
+character's recalls, gems and spells, then taken leg by leg (each walk handed whole
+to the client's own walker, the one `/nav go to` uses, which opens doors and
+walks a far goal in stages; portals and doors used by name, gems used, spells
+cast, recalls asked for), with `route` events as it goes and a
 `stuck` event when a leg fails. `route.plan` answers the legs without
 taking them, `route.status` the route under way, `places` the file's
 places, and `stop` ends a route. A `place` that names no place of the file
@@ -341,7 +345,7 @@ The world file is JSON:
 {
   "version": 1,
   "weights": {"walk_meters_per_second": 4, "max_walk_meters": 2500,
-              "walk_step_meters": 120, "link_seconds": 10, "recall_seconds": 30},
+              "link_seconds": 10, "recall_seconds": 30},
   "places": [
     {"id": "town-ls", "name": "Town Lifestone", "aliases": ["ls"], "kind": "lifestone",
      "cell": "0x12340021", "east_west": 12.5, "north_south": -3.2, "elevation": 0.1}

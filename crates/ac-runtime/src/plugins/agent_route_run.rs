@@ -1,9 +1,14 @@
 //! Taking a planned route leg by leg on the session thread, through the
-//! plugin API's own functions: walks with the client's local planner
-//! (held under the agent's navigation owner), portals and doors used as a
-//! plugin uses them, gems applied, spells cast, recalls asked for. Each
-//! pass looks at how the leg is going and moves on, retries, or gives up
-//! with the reason.
+//! plugin API's own functions: walks with the client's own walker
+//! (`ac-nav`, held under the agent's navigation owner), portals and doors
+//! used as a plugin uses them, gems applied, spells cast, recalls asked
+//! for. Each pass looks at how the leg is going and moves on, retries, or
+//! gives up with the reason.
+//!
+//! A walk leg is handed to the walker whole: the walker plans over the
+//! ground loaded around the character and walks a far goal in stages on
+//! its own, so this file only watches it and asks again when it gave up
+//! after getting nearer.
 
 use std::time::Duration;
 
@@ -13,19 +18,22 @@ use ac_plugin::abi::world::Position;
 use super::PluginBinding;
 use super::agent_watch::Observation;
 use crate::agent::{AGENT_OWNER, array, boolean, integer, number, object, optional, text};
-use crate::agent_route::{Leg, Route, leg_json, walk_steps};
+use crate::agent_route::{Leg, Route, leg_json};
 
-/// How close counts as there at a walk step on the way, metres.
+/// How close counts as there at the end of a walk leg on the way, metres.
 const STEP_ARRIVAL: f32 = 5.0;
 /// How close the character walks to an object it then uses, metres.
 const USE_ARRIVAL: f32 = 2.0;
 /// How far from where it stands an object to use is looked for, metres.
 const FIND_WITHIN: f64 = 60.0;
-/// How often a failed walk step is tried again before the route gives up
-/// (or, outdoors on the way, skips to the next step).
+/// How often a walk that failed without getting nearer is asked again
+/// before the route gives up.
 const WALK_RETRIES: u32 = 2;
-/// The longest a walk step, an approach or a teleport is waited for.
+/// The longest an approach or a teleport is waited for, and the longest a
+/// walk is waited for without getting nearer.
 const STEP_PATIENCE: Duration = Duration::from_secs(120);
+/// How much nearer a walk must get to count as going, metres.
+const WALK_PROGRESS: f32 = 1.0;
 /// How long after using a door (no teleport) before the next leg.
 const DOOR_SETTLE: Duration = Duration::from_secs(2);
 
@@ -34,11 +42,14 @@ const DOOR_SETTLE: Duration = Duration::from_secs(2);
 enum Step {
     /// Not begun.
     Begin,
-    /// Walking to `points[index]` (walk number `walk`).
+    /// Walking to `to` (walk number `walk`). `nearest` is the least
+    /// distance left the walker has reported on this leg, `asked_at` what
+    /// it was when this request was made (infinite for the first), metres.
     Walking {
-        points: Vec<Position>,
-        index: usize,
+        to: Position,
         walk: i64,
+        nearest: f32,
+        asked_at: f32,
     },
     /// Walking to an object to use it.
     Approaching { object: u32, walk: i64 },
@@ -67,8 +78,6 @@ pub struct RouteRun {
     goal: String,
     /// How close counts as there at the end, metres.
     arrival: f32,
-    /// The longest walk step, metres.
-    step_meters: f64,
     leg: usize,
     step: Step,
     retries: u32,
@@ -88,12 +97,11 @@ impl RouteRun {
 
     /// A route to start taking.
     #[must_use]
-    pub fn new(route: Route, goal: String, arrival: f32, step_meters: f64) -> Self {
+    pub fn new(route: Route, goal: String, arrival: f32) -> Self {
         Self {
             route,
             goal,
             arrival,
-            step_meters,
             leg: 0,
             step: Step::Begin,
             retries: 0,
@@ -177,10 +185,11 @@ impl RouteRun {
                 Err("the leg took too long".to_owned())
             }
             Step::Walking {
-                points,
-                index,
+                to,
                 walk,
-            } => self.walking(binding, &leg, last, points, index, walk, now),
+                nearest,
+                asked_at,
+            } => self.walking(binding, last, &to, walk, (nearest, asked_at), now),
             Step::Approaching { object, walk } => self.approaching(binding, &leg, object, walk),
             Step::Teleporting { entered } => {
                 let snapshot = binding.navigation_snapshot();
@@ -232,13 +241,12 @@ impl RouteRun {
         let here = binding.navigation_snapshot().position;
         match leg {
             Leg::Walk { to, .. } => {
-                let points = walk_steps(&here, to, self.step_meters);
-                let arrival = self.walk_arrival(points.len() == 1, last);
-                let walk = start_walk(binding, &points[0], arrival)?;
+                let walk = start_walk(binding, to, self.walk_arrival(last))?;
                 self.step = Step::Walking {
-                    points,
-                    index: 0,
+                    to: to.clone(),
                     walk,
+                    nearest: f32::INFINITY,
+                    asked_at: f32::INFINITY,
                 };
                 Ok(false)
             }
@@ -302,29 +310,30 @@ impl RouteRun {
         }
     }
 
-    /// How close counts as there for a walk step: the route's own arrival
+    /// How close counts as there for a walk leg: the route's own arrival
     /// at its very end, near enough to use an object before a use leg,
     /// otherwise roughly there.
-    fn walk_arrival(&self, final_point: bool, last_leg: bool) -> f32 {
-        if final_point && last_leg {
+    fn walk_arrival(&self, last_leg: bool) -> f32 {
+        if last_leg {
             self.arrival
-        } else if final_point && matches!(self.route.legs.get(self.leg + 1), Some(Leg::Use { .. }))
-        {
+        } else if matches!(self.route.legs.get(self.leg + 1), Some(Leg::Use { .. })) {
             USE_ARRIVAL * 2.0
         } else {
             STEP_ARRIVAL
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// A walk leg under way. The walker owns the way there; this only
+    /// keeps the patience going while it gets nearer, and asks it again
+    /// when it gave up having got nearer (a far goal may take more stages
+    /// than one request walks) or, a few times, when it did not.
     fn walking(
         &mut self,
         binding: &mut PluginBinding<'_>,
-        _leg: &Leg,
         last: bool,
-        points: Vec<Position>,
-        index: usize,
+        to: &Position,
         walk: i64,
+        (nearest, asked_at): (f32, f32),
         now: Duration,
     ) -> Result<bool, String> {
         let report = binding.navigation_go_to_report();
@@ -334,45 +343,45 @@ impl RouteRun {
                 _ => "the walk was replaced".to_owned(),
             });
         }
-        let next = |this: &mut Self, binding: &mut PluginBinding<'_>, index: usize| {
-            let arrival = this.walk_arrival(index + 1 == points.len(), last);
-            let walk = start_walk(binding, &points[index], arrival)?;
-            this.since = now;
-            this.step = Step::Walking {
-                points: points.clone(),
-                index,
-                walk,
-            };
-            Ok(false)
-        };
+        let remaining = report.remaining_meters;
+        let mut nearest = nearest;
+        if remaining.is_finite() && remaining + WALK_PROGRESS <= nearest {
+            nearest = remaining;
+            self.since = now;
+        }
         match report.state {
-            GoToState::Arrived | GoToState::ArrivedWithoutSight => {
-                if index + 1 == points.len() {
-                    Ok(true)
-                } else {
-                    self.retries = 0;
-                    next(self, binding, index + 1)
-                }
-            }
+            GoToState::Arrived | GoToState::ArrivedWithoutSight => Ok(true),
             GoToState::NoRoute | GoToState::Blocked | GoToState::Lost => {
-                if self.retries < WALK_RETRIES {
-                    self.retries += 1;
-                    next(self, binding, index)
-                } else if index + 1 < points.len() {
-                    // A step on the way that cannot be reached (water, a
-                    // cliff): the next one may be.
+                if asked_at.is_finite() && nearest + WALK_PROGRESS <= asked_at {
+                    // Nearer than at the start: ask again from here.
                     self.retries = 0;
-                    next(self, binding, index + 1)
+                } else if self.retries < WALK_RETRIES {
+                    self.retries += 1;
                 } else {
-                    Err(format!(
+                    return Err(format!(
                         "the walk failed ({}){}",
                         crate::agent::snake_name(report.state),
                         report.reason.map(|r| format!(": {r}")).unwrap_or_default()
-                    ))
+                    ));
                 }
+                let walk = start_walk(binding, to, self.walk_arrival(last))?;
+                self.since = now;
+                self.step = Step::Walking {
+                    to: to.clone(),
+                    walk,
+                    nearest,
+                    asked_at: nearest,
+                };
+                Ok(false)
             }
             GoToState::Stopped | GoToState::Interrupted => Err("the walk was stopped".to_owned()),
             GoToState::None | GoToState::Planning | GoToState::Walking | GoToState::Waiting => {
+                self.step = Step::Walking {
+                    to: to.clone(),
+                    walk,
+                    nearest,
+                    asked_at,
+                };
                 Ok(false)
             }
         }
@@ -462,11 +471,12 @@ mod tests {
             }],
             seconds: 5.0,
         };
-        let mut run = RouteRun::new(route, "there".into(), 2.0, 100.0);
+        let mut run = RouteRun::new(route, "there".into(), 2.0);
         run.step = Step::Walking {
-            points: vec![to],
-            index: 0,
+            to,
             walk: 7,
+            nearest: 40.0,
+            asked_at: f32::INFINITY,
         };
         run.since = Duration::from_secs(1);
         run.resume(Duration::from_secs(500));
