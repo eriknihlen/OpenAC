@@ -38,6 +38,7 @@ use ac_core::physics::{PhysicsState, PositionDisposition};
 use ac_motion::motion_command::{CROUCH, READY, SITTING, SLEEPING};
 use ac_motion::move_to_math::get_heading;
 use ac_physics::collision_flags::resolve_mover_pvp_state;
+use ac_physics::content::is_fixed_geometry;
 use ac_physics::movement::{
     InterpreterHost, MovementEnv, MovementInput, MovementManagerHost, PlayerMovementController,
     PlayerMovementOptions, PlayerState, TargetMessage, TargetOps, jump_refusal_text,
@@ -50,8 +51,8 @@ use ac_proto::movement_out::MotionTimestamps;
 use ac_proto::{Inbound, Position};
 
 pub use ac_nav::motor::{
-    MoveChannel, MoveChannelSnapshot, MoveDirection, MovePace, MoveRequest, MoveUnit,
-    ScriptedMoveSnapshot, ScriptedMoveState, ScriptedMovement,
+    MoveBlock, MoveChannel, MoveChannelSnapshot, MoveDirection, MoveObstacle, MovePace,
+    MoveRequest, MoveUnit, ScriptedMoveSnapshot, ScriptedMoveState, ScriptedMovement,
 };
 pub use content::{WorldContent, WorldContentError};
 use input::ScriptedInput;
@@ -206,6 +207,8 @@ pub enum MovementEvent {
         covered: f32,
         /// Seconds it took.
         elapsed_seconds: f32,
+        /// On a blocked move, what the client knows of why.
+        block: Option<MoveBlock>,
     },
     /// A command could not be carried out.
     Refused(String),
@@ -218,6 +221,58 @@ pub enum MovementEvent {
         /// Dropped.
         dropped: Vec<u32>,
     },
+}
+
+/// What a collision id a body ran into stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StruckId {
+    /// Something that is part of the world.
+    Geometry,
+    /// The object the server knows by this id, which may have left since.
+    Object(u32),
+    /// Nothing the client knows.
+    Unknown,
+}
+
+/// Tells what a body ran into from the id its collision is registered
+/// under. An object that left in the meantime is still the object, never a
+/// wall.
+pub(crate) fn struck_id(world: &World, entity_id: u32) -> StruckId {
+    if is_fixed_geometry(entity_id) {
+        return StruckId::Geometry;
+    }
+    world
+        .guid_of_local_id(entity_id)
+        .map_or(StruckId::Unknown, StruckId::Object)
+}
+
+/// What the client knows of why a blocked move was, with the object it ran
+/// into named; none for a move that was not blocked.
+pub(crate) fn move_block(world: &World, progress: &MoveChannelSnapshot) -> Option<MoveBlock> {
+    if progress.state != ScriptedMoveState::Blocked {
+        return None;
+    }
+    let obstacle = if progress.request.channel() == MoveChannel::Turn {
+        Some(MoveObstacle::Unknown)
+    } else {
+        progress
+            .hindrance
+            .contact
+            .map(|contact| match struck_id(world, contact.entity_id) {
+                StruckId::Geometry => MoveObstacle::Geometry {
+                    cell_id: contact.cell_id,
+                },
+                StruckId::Object(guid) => MoveObstacle::Object {
+                    guid,
+                    name: log_name(world, guid),
+                },
+                StruckId::Unknown => MoveObstacle::Unknown,
+            })
+    };
+    Some(MoveBlock {
+        obstacle,
+        server_corrections: progress.hindrance.server_corrections,
+    })
 }
 
 /// What a walk reads and moves of the movement owner for one tick.
@@ -508,7 +563,7 @@ fn own_order(
 }
 
 /// An object's name for the position log (empty when none is known).
-fn log_name(world: &World, guid: u32) -> String {
+pub(crate) fn log_name(world: &World, guid: u32) -> String {
     world
         .item(guid)
         .map(|i| i.name.clone())
@@ -2967,6 +3022,7 @@ impl Movement {
         };
         let mut env = MovementEnv::new(&mut self.engine, &view);
         let c = &mut player.controller;
+        self.input.note_server_correction();
         if placed.is_committed() {
             commit_placement(c.body_mut(), &placed, orientation);
         } else {
@@ -3272,16 +3328,16 @@ impl Movement {
         }
     }
 
-    fn capture_input(&mut self) -> MovementInput {
+    fn capture_input(&mut self, world: &World) -> MovementInput {
         let frame = self.key_input();
         let before = self.input.snapshot();
         let controller = self.player.as_mut().map(|p| &mut p.controller);
         let scripted = self.input.capture(&frame, controller);
-        self.report_moves(&before);
+        self.report_moves(world, &before);
         scripted.unwrap_or(frame)
     }
 
-    fn report_moves(&mut self, before: &ScriptedMoveSnapshot) {
+    fn report_moves(&mut self, world: &World, before: &ScriptedMoveSnapshot) {
         let after = self.input.snapshot();
         for channel in [MoveChannel::Travel, MoveChannel::Strafe, MoveChannel::Turn] {
             let (b, a) = (before.channel(channel), after.channel(channel));
@@ -3291,6 +3347,7 @@ impl Movement {
                     state: a.state,
                     covered: a.covered,
                     elapsed_seconds: a.elapsed_seconds,
+                    block: move_block(world, &a),
                 });
             }
         }
@@ -3330,7 +3387,7 @@ impl Movement {
                     self.send_movement_now(world, outbox);
                 }
             }
-            let input = self.capture_input();
+            let input = self.capture_input(world);
             let view = self.bodies_view();
             let guid = self.player.as_ref().map_or(0, |p| p.guid);
             let stamps = Self::timestamps(world, guid);
