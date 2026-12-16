@@ -8,7 +8,9 @@
 //! count of frames carrying the player's own movement, which ends a walk.
 
 use ac_motion::move_to_math::{heading_from_yaw, yaw_from_heading};
-use ac_nav::motor::{ScriptedMoveSample, ScriptedMoveSnapshot, ScriptedMovement};
+use ac_nav::motor::{
+    MoveContact, MoveHindrance, ScriptedMoveSample, ScriptedMoveSnapshot, ScriptedMovement,
+};
 use ac_physics::Vec3;
 use ac_physics::movement::{MovementInput, PlayerMovementController, PlayerState};
 
@@ -23,6 +25,8 @@ pub struct ScriptedInput {
     /// under way began.
     start: Option<(u32, Vec3)>,
     player_movement_input_frames: i64,
+    /// Server placements of the body not yet told to the moves.
+    server_corrections: u32,
 }
 
 /// Whether a frame's input is the player's own, asking the character to
@@ -80,6 +84,11 @@ impl ScriptedInput {
         self.player_movement_input_frames
     }
 
+    /// The server put the body somewhere, whatever it was doing.
+    pub fn note_server_correction(&mut self) {
+        self.server_corrections = self.server_corrections.saturating_add(1);
+    }
+
     /// Every move and the jump end as lost (the character left the world or
     /// entered portal space).
     pub fn lose(&mut self) {
@@ -100,6 +109,7 @@ impl ScriptedInput {
         if manual {
             self.player_movement_input_frames += 1;
         }
+        let server_corrections = std::mem::take(&mut self.server_corrections);
         if !self.scripted.is_active() {
             self.start = None;
             return None;
@@ -122,6 +132,13 @@ impl ScriptedInput {
                     time_seconds: f64::from(controller.sim_time_seconds()),
                     in_portal_space: controller.state == PlayerState::PortalSpace,
                     manual_movement_held: manual,
+                    hindrance: MoveHindrance {
+                        contact: controller.take_blocking_contact().map(|c| MoveContact {
+                            entity_id: c.object_id,
+                            cell_id: c.cell_id,
+                        }),
+                        server_corrections,
+                    },
                 });
                 if let Some(landed) = output.heading {
                     controller.set_yaw(yaw_from_heading(landed));

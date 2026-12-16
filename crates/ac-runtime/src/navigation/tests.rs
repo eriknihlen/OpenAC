@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use ac_nav::automation::{MapPosition, NavCommandStatus};
 use ac_nav::motor::{
-    MoveChannel, MoveChannelSnapshot, MoveDirection, MovePace, MoveRequest, MoveUnit,
-    ScriptedMoveSnapshot, ScriptedMoveState,
+    MoveBlock, MoveChannel, MoveChannelSnapshot, MoveDirection, MoveObstacle, MovePace,
+    MoveRequest, MoveUnit, ScriptedMoveSnapshot, ScriptedMoveState,
 };
 use ac_nav::walk::{WalkReport, WalkState};
 
@@ -28,6 +28,8 @@ struct Recording {
     named: HashMap<String, u32>,
     report: WalkReport,
     move_report: ScriptedMoveSnapshot,
+    /// What is known of why a blocked move was.
+    block: MoveBlock,
     selected: Option<u32>,
     narrated: bool,
     can_narrate: bool,
@@ -56,6 +58,9 @@ impl Recording {
             replans: 0,
             reason: "planning".to_owned(),
             blocked_by_object_id: 0,
+            blocked_by_object_struck: false,
+            blocked_by_cell_id: 0,
+            server_corrections: 0,
         };
         NavCommandStatus::Accepted
     }
@@ -98,6 +103,7 @@ impl NavigationSurface for Recording {
             request,
             covered: 0.0,
             elapsed_seconds: 0.0,
+            hindrance: ac_nav::motor::MoveHindrance::default(),
         };
         match request.channel() {
             MoveChannel::Travel => self.move_report.travel = progress,
@@ -122,6 +128,10 @@ impl NavigationSurface for Recording {
 
     fn move_report(&self) -> ScriptedMoveSnapshot {
         self.move_report
+    }
+
+    fn move_block(&self, progress: &MoveChannelSnapshot) -> Option<MoveBlock> {
+        (progress.state == ScriptedMoveState::Blocked).then(|| self.block.clone())
     }
 
     fn selected(&self) -> Option<u32> {
@@ -348,6 +358,9 @@ fn walks_and_moves_are_quiet_in_chat_unless_debug_is_on() {
         replans: 0,
         reason: "stopped".into(),
         blocked_by_object_id: 0,
+        blocked_by_object_struck: false,
+        blocked_by_cell_id: 0,
+        server_corrections: 0,
     };
     harness.tick();
     assert!(harness.said.is_empty());
@@ -462,6 +475,9 @@ fn a_walk_says_once_how_it_ended_and_not_about_a_walk_that_replaced_it() {
         replans: 0,
         reason: "arrived".into(),
         blocked_by_object_id: 0,
+        blocked_by_object_struck: false,
+        blocked_by_cell_id: 0,
+        server_corrections: 0,
     };
     harness.tick();
     harness.tick();
@@ -479,6 +495,9 @@ fn a_walk_says_once_how_it_ended_and_not_about_a_walk_that_replaced_it() {
         replans: 0,
         reason: "a newer request replaced it".into(),
         blocked_by_object_id: 0,
+        blocked_by_object_struck: false,
+        blocked_by_cell_id: 0,
+        server_corrections: 0,
     };
     harness.said.clear();
     harness.tick();
@@ -534,6 +553,14 @@ fn a_move_says_how_it_ended_once_it_has() {
         request: MoveRequest::new(MoveDirection::Backward, MovePace::Walk, 3.0),
         covered: 1.5,
         elapsed_seconds: 1.6,
+        hindrance: ac_nav::motor::MoveHindrance::default(),
+    };
+    harness.navigation.block = MoveBlock {
+        obstacle: Some(MoveObstacle::Object {
+            guid: 0x7000_0077,
+            name: "Drudge".to_owned(),
+        }),
+        server_corrections: 0,
     };
     harness.tick();
     harness.tick();
@@ -541,6 +568,14 @@ fn a_move_says_how_it_ended_once_it_has() {
         panic!("one line: {:?}", harness.said);
     };
     assert!(said.contains("blocked"));
+    assert!(said.ends_with(", against Drudge (0x70000077)"), "{said}");
+    harness.said.clear();
+    harness.handle("/motor status");
+    assert!(
+        harness.said[0].contains("against Drudge (0x70000077); strafe none"),
+        "{:?}",
+        harness.said
+    );
 }
 
 #[test]

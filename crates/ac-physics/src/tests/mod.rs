@@ -1,7 +1,7 @@
 //! Ported OpenAC physics tests (slice 2). Each module names its source
 //! file; golden values come from those tests.
 
-mod support;
+pub(crate) mod support;
 
 mod apparatus_replays;
 mod body_tests;

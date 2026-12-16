@@ -1195,8 +1195,9 @@ fn a_plugin_built_for_api_1_16_still_loads() {
     assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
 }
 
-/// API 1.18 added only imports (a spend priced by ranks): `probe` as an
-/// API 1.17 SDK built it still loads.
+/// API 1.18 added imports (a spend priced by ranks) and fields at the end of
+/// the walk report (marked `since`): `probe` as an API 1.17 SDK built it
+/// still loads.
 #[test]
 fn a_plugin_built_for_api_1_17_still_loads() {
     let v1_17 = ApiVersion::new(1, 17);

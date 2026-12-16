@@ -50,6 +50,13 @@ pub struct CollisionInfo {
     /// See [`Self::collision_normal_valid`].
     pub collision_normal: Vec3,
 
+    /// The object whose surface set [`Self::collision_normal`]; 0 when the
+    /// environment (terrain, cells, buildings) did.
+    pub collision_normal_object_id: u32,
+    /// The object being tested, which a normal recorded now belongs to; 0
+    /// while the environment is. Only recorded from, never decided on.
+    pub tested_object_id: u32,
+
     /// The body hit the environment (terrain, cells, buildings) while not
     /// standing on anything.
     pub collided_with_environment: bool,
@@ -115,6 +122,7 @@ impl CollisionInfo {
     pub fn set_collision_normal(&mut self, normal: Vec3) {
         self.collision_normal_valid = true;
         self.collision_normal = normal;
+        self.collision_normal_object_id = self.tested_object_id;
     }
 
     /// The contact plane as one value.

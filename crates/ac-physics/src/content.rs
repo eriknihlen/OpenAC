@@ -14,7 +14,9 @@
 
 use std::sync::Arc;
 
-use ac_core::world::{StaticBuilding, StaticObject, StaticPlacement, place_landblock_statics};
+use ac_core::world::{
+    StaticBuilding, StaticObject, StaticPlacement, is_static_entity_id, place_landblock_statics,
+};
 use ac_dat::objects::{
     Animation, EnvCell, Environment, GfxObj, GfxObjDegradeInfo, GfxObjFlags, LandBlock,
     LandBlockInfo, MotionTable, Region, Scene, Setup,
@@ -48,8 +50,24 @@ const INTERIOR_ID_MAX_COUNTER: u32 = 0xFFF;
 const SCENERY_ID_BASE: u32 = 0x8000_0000;
 /// At most this many scenery objects per landblock.
 const SCENERY_ID_MAX_COUNTER: u32 = 0xFFF;
+/// The bits that tell a landblock's own ids from one another and from the
+/// ids of everything else.
+const ID_NAMESPACE_MASK: u32 = 0xF000_0000;
 /// The region, whose scene tables place scenery.
 const REGION_ID: u32 = 0x1300_0000;
+
+/// Whether a collision registered under `entity_id` is part of the world
+/// itself, which never leaves it: 0 (a cell's walls, terrain, a building, a
+/// ledge), or a landblock's static object, interior static or scenery.
+#[must_use]
+pub fn is_fixed_geometry(entity_id: u32) -> bool {
+    entity_id == 0
+        || is_static_entity_id(entity_id)
+        || matches!(
+            entity_id & ID_NAMESPACE_MASK,
+            INTERIOR_ID_BASE | SCENERY_ID_BASE
+        )
+}
 
 /// Where dat objects come from: the process's cached reader, or a plain
 /// collection (tests and tools).

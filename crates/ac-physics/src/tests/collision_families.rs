@@ -15,9 +15,9 @@ use crate::geometry::Plane;
 use crate::obj_update::handle_all_collisions;
 use crate::polygon::ResolvedPolygon;
 use crate::shadow::ShadowCollisionType;
-use crate::state::ObjectInfoState;
+use crate::state::{ObjectInfoState, TransitionState};
 use crate::terrain::TerrainSurface;
-use crate::transition::SpherePath;
+use crate::transition::{SpherePath, Transition};
 use crate::world::CollisionWorld;
 use crate::{PhysicsBody, PhysicsState, TransientState};
 
@@ -739,4 +739,154 @@ fn blocked_jump_velocity_bleeds_to_zero_then_gravity_resumes() {
         "velocity kept pushing up: {}",
         body.velocity.z
     );
+}
+
+// ── Whose surface a collision normal is ────────────────────────────────
+
+/// A body in the air that runs into an object's side is stopped by that
+/// object, whatever shape the object collides with: the sweep names it.
+#[test]
+fn an_object_hit_in_the_air_is_named_with_the_collision_normal() {
+    const OBJECT: u32 = 0x1234;
+    let mut cylinder = engine_at(LANDBLOCK, -1000.0);
+    register_cylinder(
+        &mut cylinder,
+        OBJECT,
+        Vec3::new(12.0, 12.0, 0.0),
+        0.5,
+        4.0,
+        0,
+    );
+    let mut creature = engine_at(LANDBLOCK, -1000.0);
+    register_creature_sphere(&mut creature, OBJECT, 12.0, 12.0, 0, true);
+    let slab = engine_with_bsp_slab(0);
+    for (shape, engine, id, cell) in [
+        ("cylinder", &cylinder, OBJECT, CELL),
+        ("sphere", &creature, OBJECT, CELL),
+        ("model", &slab, LAYER2_ENTITY, LAYER2_LANDBLOCK | 1),
+    ] {
+        for fall in [0.0, -0.05] {
+            let mut body = PhysicsBody::new();
+            let mut pos = Vec3::new(12.0, 10.0, 0.5);
+            body.set_position(pos);
+            body.transient_state = TransientState::ACTIVE;
+            let mut named = None;
+            for _ in 0..20 {
+                let r = step(
+                    engine,
+                    pos,
+                    Vec3::new(0.0, 0.15, fall),
+                    cell,
+                    HEIGHT,
+                    false,
+                    Some(&mut body),
+                );
+                pos = r.position;
+                body.set_position(pos);
+                if r.collision_normal_valid {
+                    named = Some(r.collision_normal_object_id);
+                    break;
+                }
+            }
+            assert_eq!(named, Some(id), "{shape}, falling {fall} m a step");
+        }
+    }
+}
+
+/// Where no normal was recorded the sweep makes one up, and it belongs to
+/// the object the collision was flagged with.
+#[test]
+fn a_stop_with_no_normal_of_its_own_is_the_flagged_objects() {
+    const OBJECT: u32 = 0x1234;
+    let mut t = Transition::new();
+    t.sphere_path.init_path_simple(
+        Vec3::new(12.0, 11.0, 0.0),
+        Vec3::new(12.0, 11.2, 0.0),
+        CELL,
+        RADIUS,
+    );
+    t.sphere_path.set_collide(Vec3::Y, OBJECT);
+    t.sphere_path.collide = false;
+    t.validate_transition(TransitionState::Collided);
+    assert_eq!(t.collision_info.collision_normal, Vec3::Z);
+    assert_eq!(t.collision_info.collision_normal_object_id, OBJECT);
+}
+
+/// A body with a foot and a head moving along two walls it touches, one an
+/// object on each side: each is a near miss, and the second overwrites the
+/// first's normal. The object remembered is the one that normal is of.
+#[test]
+fn a_second_near_miss_names_its_own_object_with_its_normal() {
+    const WEST: u32 = 0x11;
+    const EAST: u32 = 0x22;
+    let wall = |x: f32, normal: Vec3| {
+        // The corners run counterclockwise seen from the normal's side.
+        let y = 2.0 * normal.x;
+        single_leaf(
+            Vec3::ZERO,
+            6.0,
+            vec![quad(
+                1,
+                &[
+                    Vec3::new(x, -y, -2.0),
+                    Vec3::new(x, y, -2.0),
+                    Vec3::new(x, y, 5.0),
+                    Vec3::new(x, -y, 5.0),
+                ],
+                normal,
+            )],
+        )
+    };
+    let near_miss = |objects: &[u32]| {
+        let mut engine = engine_at(LANDBLOCK, -1000.0);
+        for &id in objects {
+            let bsp = if id == WEST {
+                wall(-0.45, Vec3::X)
+            } else {
+                wall(0.45, -Vec3::X)
+            };
+            engine
+                .world_mut()
+                .unwrap()
+                .insert_gfx_obj(gfx_obj(0x0100_0000 | id, bsp, 6.0));
+            register_single(
+                &mut engine,
+                id,
+                0x0100_0000 | id,
+                Vec3::new(12.0, 12.0, 0.0),
+                Quat::IDENTITY,
+                6.0,
+                LANDBLOCK,
+                ShadowCollisionType::Bsp,
+                0.0,
+                1.0,
+                0,
+                EntityCollisionFlags::default(),
+                0,
+            );
+        }
+        let (from, to) = (Vec3::new(12.0, 12.0, 0.0), Vec3::new(12.0, 12.1, 0.0));
+        let mut t = Transition::new();
+        t.sphere_path
+            .init_path(from, to, CELL, RADIUS, HEIGHT, None, None, None);
+        t.sphere_path.set_check_pos(to, CELL);
+        t.object_info.state =
+            ObjectInfoState(ObjectInfoState::CONTACT | ObjectInfoState::ON_WALKABLE);
+        assert_eq!(
+            t.find_obj_collisions_in_cell(&engine, CELL),
+            TransitionState::Ok
+        );
+        assert!(t.sphere_path.neg_poly_hit);
+        (
+            t.sphere_path.neg_collision_normal,
+            t.sphere_path.neg_poly_object_id,
+        )
+    };
+    assert_eq!(near_miss(&[WEST]), (Vec3::X, WEST));
+    assert_eq!(near_miss(&[EAST]), (-Vec3::X, EAST));
+    for objects in [[WEST, EAST], [EAST, WEST]] {
+        let (normal, object) = near_miss(&objects);
+        let owner = if normal == Vec3::X { WEST } else { EAST };
+        assert_eq!(object, owner, "{objects:?}");
+    }
 }

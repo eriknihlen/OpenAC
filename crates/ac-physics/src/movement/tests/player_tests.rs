@@ -1255,3 +1255,50 @@ fn the_movement_event_keeps_the_raw_combat_style() {
         ac_motion::RawMotionState::default().current_style
     );
 }
+
+/// Running into an object: the body says which one for as long as it is
+/// pressed against it, though steps into a surface it already slides along
+/// are absorbed without a new hit. Free ground gives no contact.
+#[test]
+fn a_body_held_by_an_object_keeps_naming_it() {
+    const POST: u32 = 4242;
+    let mut r = Rig::seeded();
+    r.engine.attach_world(crate::world::CollisionWorld::new());
+    for _ in 0..10 {
+        r.update(object_tick(), forward());
+    }
+    assert_eq!(r.c.take_blocking_contact(), None);
+
+    let here = r.c.position();
+    let yaw = r.c.yaw();
+    let ahead = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+    let cell = r.c.cell_id();
+    crate::tests::support::register_shadow(
+        &mut r.engine,
+        POST,
+        0,
+        here + ahead * 3.0,
+        Quat::IDENTITY,
+        1.0,
+        0xA9B4_FFFF,
+        crate::shadow::ShadowCollisionType::Cylinder,
+        4.0,
+        1.0,
+        0,
+        crate::collision_flags::EntityCollisionFlags(
+            crate::collision_flags::EntityCollisionFlags::NONE,
+        ),
+        cell,
+        false,
+    );
+    for _ in 0..120 {
+        r.update(object_tick(), forward());
+    }
+    assert!(r.c.position().distance(here) < 2.1, "stopped at the post");
+    r.c.take_blocking_contact();
+    for frame in 0..30 {
+        r.update(object_tick(), forward());
+        let contact = r.c.take_blocking_contact();
+        assert_eq!(contact.map(|c| c.object_id), Some(POST), "frame {frame}");
+    }
+}
