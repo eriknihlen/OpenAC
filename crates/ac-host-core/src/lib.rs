@@ -12,6 +12,8 @@
 //!   the client and the launcher show.
 //! - [`ExitCode`]: the client's exit codes.
 //! - [`console_kind`]: the kind marks on console lines a launcher asks for.
+//! - [`desktop_entry`]: the programs' Linux desktop entries, which give
+//!   their windows an icon.
 //! - [`InstallSessionLease`]: the lock that keeps an update from replacing
 //!   files a running session uses.
 //!
@@ -21,6 +23,7 @@
 pub mod character_options;
 pub mod config;
 pub mod console_kind;
+pub mod desktop_entry;
 pub mod exit;
 pub mod install_lease;
 pub mod json;

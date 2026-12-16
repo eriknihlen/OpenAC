@@ -403,6 +403,14 @@ impl AttachedWindow {
             .with_active(true)
             .with_inner_size(size)
             .with_maximized(spec.maximized && !options.fullscreen);
+        // The desktop finds the client's icon by this name (its desktop
+        // entry): the X11 window class and the Wayland app id in one.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let id = ac_host::desktop_entry::CLIENT.id;
+            attributes =
+                winit::platform::wayland::WindowAttributesExtWayland::with_name(attributes, id, id);
+        }
         if let Some((x, y)) = position {
             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
         }

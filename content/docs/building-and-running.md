@@ -162,6 +162,13 @@ names another. Inside it: `settings/` (launcher profiles, display settings),
 `plugins/` (installed plugins and their saved files), `logs/` (session logs,
 chat logs, crash reports) and `cache/`.
 
+On Linux the programs also write what the desktop needs to show their icons,
+each when it opens a window: `openac.desktop` and `openac-launcher.desktop`
+in `$XDG_DATA_HOME/applications` (`~/.local/share/applications`), with the
+images under `icons/hicolor/256x256/apps` beside it. The launcher's entry
+also puts it in the application menu. An entry without the line
+`X-OpenAC-Generated=true` is yours and is never changed.
+
 ## Linux notes
 
 The window runs on X11 or Wayland (`OPENAC_DISPLAY_PROTOCOL` picks one when
