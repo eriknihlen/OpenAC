@@ -18,6 +18,7 @@ use crate::RenderError;
 use crate::attach::{AttachAction, AttachInput, AttachMachine, DetachReason};
 use crate::camera::OrbitOverrides;
 use crate::content::ContentSlot;
+use crate::device_release::{self, DeviceReleases};
 use crate::platform::DisplayProtocol;
 use crate::renderer::{WorldSettings, WorldStats};
 use crate::scene::SceneSource;
@@ -201,7 +202,8 @@ pub enum HostEvent {
     },
     /// A screenshot could not be taken (no window, or the write failed).
     ScreenshotFailed(RenderError),
-    /// The window and everything built for it are gone.
+    /// The window and everything built for it are gone (its GPU device may
+    /// still be on its way out, off the event loop).
     Detached {
         reason: DetachReason,
         frames_presented: u64,
@@ -422,6 +424,7 @@ impl WindowHost {
                 .map(ac_host::settings::SettingsStore::new),
             placement: ac_host::settings::GameWindowPlacement::default(),
             placement_saver: crate::placement::PlacementSaver::default(),
+            device_releases: DeviceReleases::default(),
         };
         self.event_loop.run_app(&mut app)?;
         Ok(())
@@ -474,6 +477,8 @@ struct HostApp {
     placement: ac_host::settings::GameWindowPlacement,
     /// When that is saved again after a move or resize.
     placement_saver: crate::placement::PlacementSaver,
+    /// The GPU devices of closed windows, while the driver lets go of them.
+    device_releases: DeviceReleases,
 }
 
 impl HostApp {
@@ -622,6 +627,11 @@ impl HostApp {
         let Some((mut spec, scene)) = self.pending.take() else {
             unreachable!("the machine opens a window only in answer to an attach command");
         };
+        if let Err(error) = self.device_releases.settle(device_release::OPEN_PATIENCE) {
+            self.report(HostEvent::AttachFailed(error));
+            self.feed(event_loop, AttachInput::AttachFailed);
+            return;
+        }
         // The window opens as the settings stand now: an options window
         // may have changed them since the process started.
         let display = &self.settings.display;
@@ -673,7 +683,8 @@ impl HostApp {
         self.remember_placement();
         if let Some(window) = self.window.take() {
             self.game_window.closed();
-            let (frames_presented, failure) = window.close();
+            let (frames_presented, failure, gpu) = window.close();
+            self.device_releases.start(gpu, Instant::now());
             // The window's loaders are gone with it: the dats and caches it
             // read go too, and the next window opens them again.
             if let Some(world) = self.world.as_mut() {
@@ -782,10 +793,21 @@ impl ApplicationHandler<HostCommand> for HostApp {
             .window
             .as_mut()
             .and_then(|window| window.pending_retry(now));
-        let wake = match (pending, self.placement_saver.due()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        if self.device_releases.take_overdue(now) {
+            self.report(HostEvent::GpuError(
+                "the graphics driver has not let go of the closed window's GPU device; \
+                 it is left behind until the client exits, and the session plays on"
+                    .into(),
+            ));
+        }
+        let wake = [
+            pending,
+            self.placement_saver.due(),
+            self.device_releases.due(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
@@ -799,6 +821,13 @@ impl ApplicationHandler<HostCommand> for HostApp {
         self.remember_placement();
         if let Some(window) = self.window.as_mut() {
             window.release_screen();
+        }
+        if !self.device_releases.wait(device_release::EXIT_PATIENCE) {
+            self.report(HostEvent::GpuError(
+                "the graphics driver still has not let go of a closed window's GPU device; \
+                 the client exits without it"
+                    .into(),
+            ));
         }
     }
 
