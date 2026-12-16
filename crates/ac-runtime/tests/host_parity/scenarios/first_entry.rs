@@ -142,6 +142,7 @@ fn login_complete_waits_for_the_logins_portal_space_after_the_entry() {
     use std::time::Instant;
     let setup = Setup {
         dats: true,
+        alone: true,
         ..Setup::default()
     };
     run_with(&setup, &[], false, |arm, transcript| {

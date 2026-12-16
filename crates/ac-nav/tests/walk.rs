@@ -3855,6 +3855,12 @@ fn a_thing_crossing_the_region_builds_no_grid_and_one_that_stays_builds_one() {
 /// procedural scenery), as OpenAC's corpus walks the client's and the
 /// headless host's. After a change meant to alter the walks, record them
 /// again with `OPENAC_UPDATE_WALK_CORPUS=1`.
+///
+/// How a walk ends, its route, its replans, its doors and what it passed
+/// through must be as recorded. What is measured along the way may differ
+/// a little (see `MEASURES`): the system's math library rounds the last
+/// bit its own way, and over a long walk that moves a stop or a tenth of a
+/// second.
 mod corpus {
     use super::*;
 
@@ -4250,6 +4256,93 @@ mod corpus {
         (text, through_walls)
     }
 
+    /// The numbers of a record line that may differ between machines: the
+    /// words before and after each, and by how much it may differ.
+    const MEASURES: &[(&str, &str, f64)] = &[
+        ("", " m left", 0.3),
+        ("", " s, ", 0.5),
+        ("", " stops", 1.0),
+        ("", " s walking", 0.5),
+        ("ran around ", " corners", 1.0),
+        ("turned in place at ", "", 1.0),
+    ];
+
+    /// A record line with its measured numbers taken out, and those
+    /// numbers in the order of `MEASURES` (none for one it does not have).
+    fn measured(line: &str) -> (String, Vec<Option<f64>>) {
+        let mut rest = line.to_owned();
+        let is_number = |c: char| c.is_ascii_digit() || c == '.';
+        let numbers = MEASURES
+            .iter()
+            .map(|&(before, after, _)| {
+                let (from, to) = if before.is_empty() {
+                    let to = rest.find(after)?;
+                    (rest[..to].trim_end_matches(is_number).len(), to)
+                } else {
+                    let from = rest.find(before)? + before.len();
+                    let tail = &rest[from..];
+                    (from, rest.len() - tail.trim_start_matches(is_number).len())
+                };
+                let number = rest[from..to].parse().ok()?;
+                rest.replace_range(from..to, "_");
+                Some(number)
+            })
+            .collect();
+        (rest, numbers)
+    }
+
+    /// Whether a walk went as its record line says.
+    fn as_recorded(recorded: &str, walked: &str) -> bool {
+        let (recorded, wanted) = measured(recorded);
+        let (walked, got) = measured(walked);
+        recorded == walked
+            && MEASURES
+                .iter()
+                .zip(wanted.iter().zip(&got))
+                .all(|(&(_, _, tolerance), pair)| match pair {
+                    // The numbers are written in tenths.
+                    (Some(want), Some(got)) => (want - got).abs() < tolerance + 0.01,
+                    (want, got) => want == got,
+                })
+    }
+
+    #[test]
+    fn only_what_is_measured_along_a_walk_may_differ_a_little() {
+        const RECORDED: &str = "  cutting corners:  Arrived, 2.3 m left, replans 0; route 15 legs, 636.2 m; 64.0 s, 5 stops, 0.0 s walking; ran around 12 corners and turned in place at 2, door used 1 and appraised 1 times; 0 frames off the floor, 0 through a wall";
+        let with = |from: &str, to: &str| {
+            assert_eq!(RECORDED.matches(from).count(), 1, "{from}");
+            as_recorded(RECORDED, &RECORDED.replace(from, to))
+        };
+        assert!(as_recorded(RECORDED, RECORDED));
+        for (from, near, far) in [
+            ("2.3 m left", "2.0 m left", "1.9 m left"),
+            ("64.0 s,", "64.5 s,", "64.6 s,"),
+            ("5 stops", "4 stops", "3 stops"),
+            ("0.0 s walking", "0.5 s walking", "0.6 s walking"),
+            ("around 12", "around 13", "around 14"),
+            ("place at 2", "place at 1", "place at 0"),
+        ] {
+            assert!(with(from, near), "{from} -> {near}");
+            assert!(!with(from, far), "{from} -> {far}");
+        }
+        for (from, to) in [
+            ("Arrived", "Blocked"),
+            ("replans 0", "replans 1"),
+            ("15 legs", "16 legs"),
+            ("636.2 m", "636.3 m"),
+            ("used 1", "used 2"),
+            ("appraised 1", "appraised 2"),
+            ("0 frames", "1 frames"),
+            ("0 through", "1 through"),
+            (
+                "ran around 12 corners and turned in place at 2",
+                "no corners",
+            ),
+        ] {
+            assert!(!with(from, to), "{from} -> {to}");
+        }
+    }
+
     #[test]
     #[ignore = "needs the retail dat files"]
     fn the_corpus_is_walked_as_recorded() {
@@ -4283,7 +4376,7 @@ mod corpus {
         for index in 0..expected.len().max(lines.len()) {
             let want = expected.get(index).copied().unwrap_or("(nothing)");
             let got = lines.get(index).map_or("(nothing)", String::as_str);
-            if want.trim_end_matches('\r') != got {
+            if !as_recorded(want.trim_end_matches('\r'), got) {
                 differences.push_str(&format!(
                     "line {}\n  recorded: {want}\n  walked:   {got}\n",
                     index + 1

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use ac_plugin::abi::{Call, Event, Wire};
@@ -57,7 +57,13 @@ pub struct Setup {
     pub dats: bool,
     /// The session document's login commands.
     pub login_commands: Vec<String>,
+    /// No other scenario runs while this one does: it measures real time,
+    /// which a machine busy with the others would stretch.
+    pub alone: bool,
 }
+
+/// Held shared by every scenario, and exclusively by one that runs alone.
+static RUNNING: RwLock<()> = RwLock::new(());
 
 /// Plays `script` on a windowed arm and a windowless arm, each in the
 /// world, and compares what each wrote down (OpenAC `ParityScenario.Run`).
@@ -79,6 +85,11 @@ pub fn run_with(
     enter_world: bool,
     script: impl Fn(&mut Arm, &mut Transcript) + Sync,
 ) {
+    // A scenario that failed leaves nothing behind the lock.
+    let _alone = setup
+        .alone
+        .then(|| RUNNING.write().unwrap_or_else(PoisonError::into_inner));
+    let _shared = (!setup.alone).then(|| RUNNING.read().unwrap_or_else(PoisonError::into_inner));
     let play = |windowed: bool| {
         let mut arm = Arm::start(windowed, setup);
         let mut transcript = Transcript::new();
