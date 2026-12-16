@@ -17,7 +17,7 @@ use ac_plugin::abi::world::ItemProperties;
 use super::world::properties_of;
 use super::{PluginBinding, Ran};
 use crate::inventory::{ItemCommand, ObjectRef, TradeHappening};
-use crate::session::{SessionCommand, SessionState};
+use crate::session::{HostEvent, SessionCommand, SessionState};
 
 /// What the trade and vendor events were last reported from.
 #[derive(Debug, Default)]
@@ -493,27 +493,49 @@ impl PluginBinding<'_> {
         Self::vendor_answer(VendorStatus::Sent)
     }
 
+    /// Runs a purchase or a sale. It went out only when the session's shop
+    /// request is now in flight: one the client would not make (no room for
+    /// it) says why on the screen and will get no answer, so it is refused
+    /// with those words, nothing is pending and the list stays.
     fn vendor_transaction(
         &mut self,
         kind: VendorTransactionKind,
         command: ItemCommand,
     ) -> VendorResult {
-        match self.run(SessionCommand::Item(command)) {
-            Ran::NoConnection => Self::vendor_answer(VendorStatus::Unavailable),
-            Ran::Refused(why) => VendorResult {
-                status: VendorStatus::Busy,
-                notice: Some(why),
-            },
-            Ran::Done => {
-                let watch = &mut self.state.plugin_services.trade;
-                watch.pending = Some(kind);
-                match kind {
-                    VendorTransactionKind::Buy => watch.buy_list.clear(),
-                    VendorTransactionKind::Sell => watch.sell_list.clear(),
-                }
-                Self::vendor_answer(VendorStatus::Sent)
-            }
+        let mark = self.state.queued_host_events().len();
+        let ran = self.run(SessionCommand::Item(command));
+        if ran == Ran::NoConnection {
+            return Self::vendor_answer(VendorStatus::Unavailable);
         }
+        let request = self.state.inventory.transactions().pending();
+        if request.is_some_and(|r| r.kind == InventoryRequestKind::Shop) {
+            let watch = &mut self.state.plugin_services.trade;
+            watch.pending = Some(kind);
+            match kind {
+                VendorTransactionKind::Buy => watch.buy_list.clear(),
+                VendorTransactionKind::Sell => watch.sell_list.clear(),
+            }
+            return Self::vendor_answer(VendorStatus::Sent);
+        }
+        let raised = self.state.queued_host_events().get(mark..).unwrap_or(&[]);
+        let notice = match ran {
+            Ran::Refused(why) => Some(why),
+            _ => raised.iter().find_map(|event| match event {
+                HostEvent::InterfaceText(text) => Some(text.clone()),
+                _ => None,
+            }),
+        };
+        VendorResult {
+            status: VendorStatus::Refused,
+            notice,
+        }
+    }
+
+    /// Whether a purchase or a sale has to wait: for the answer to the
+    /// plugin's last one, or for another item request, use or wield of the
+    /// client's still under way.
+    fn vendor_must_wait(&self) -> bool {
+        self.state.plugin_services.trade.pending.is_some() || !self.state.inventory.is_ready(true)
     }
 
     /// Buy everything on the buy list (OpenAC `BuyAll`).
@@ -522,7 +544,7 @@ impl PluginBinding<'_> {
             return refused;
         }
         let watch = &self.state.plugin_services.trade;
-        if watch.pending.is_some() || !self.state.inventory.transactions().can_begin_request() {
+        if self.vendor_must_wait() {
             return Self::vendor_answer(VendorStatus::Busy);
         }
         if watch.buy_list.is_empty() {
@@ -542,7 +564,7 @@ impl PluginBinding<'_> {
             return refused;
         }
         let watch = &self.state.plugin_services.trade;
-        if watch.pending.is_some() || !self.state.inventory.transactions().can_begin_request() {
+        if self.vendor_must_wait() {
             return Self::vendor_answer(VendorStatus::Busy);
         }
         if watch.sell_list.is_empty() {
