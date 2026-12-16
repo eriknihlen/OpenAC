@@ -241,7 +241,17 @@ pub trait Orchestration: Send + Sync {
     // and what only a program managing the launcher asks for. A stand-in
     // without them refuses.
 
-    fn edit_server(
+    /// Adds a server without the saved accounts the window gives one.
+    fn add_server_for_program(
+        &self,
+        _name: &str,
+        _host: &str,
+        _port: i32,
+    ) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    /// Edits a server; one that has accounts stays at its address.
+    fn edit_server_for_program(
         &self,
         _name: &str,
         _new_name: &str,
@@ -309,7 +319,11 @@ pub trait Orchestration: Send + Sync {
     }
     /// Some client is restarting.
     fn is_restarting(&self) -> bool {
-        false
+        !self.restarting_accounts().is_empty()
+    }
+    /// The accounts that are restarting: server, account.
+    fn restarting_accounts(&self) -> Vec<(String, String)> {
+        Vec::new()
     }
     /// The agent bridge the clients started from now on are given.
     fn set_client_agents(
@@ -519,14 +533,22 @@ impl Orchestration for LauncherOrchestrator {
     fn dispose(&self) {
         LauncherOrchestrator::dispose(self);
     }
-    fn edit_server(
+    fn add_server_for_program(
+        &self,
+        name: &str,
+        host: &str,
+        port: i32,
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::add_server_for_program(self, name, host, port)
+    }
+    fn edit_server_for_program(
         &self,
         name: &str,
         new_name: &str,
         new_host: &str,
         new_port: i32,
     ) -> Result<(), OrchestratorError> {
-        LauncherOrchestrator::edit_server(self, name, new_name, new_host, new_port)
+        LauncherOrchestrator::edit_server_for_program(self, name, new_name, new_host, new_port)
     }
     fn remove_server(&self, name: &str) -> Result<(), OrchestratorError> {
         LauncherOrchestrator::remove_server(self, name)
@@ -593,6 +615,9 @@ impl Orchestration for LauncherOrchestrator {
     }
     fn is_restarting(&self) -> bool {
         LauncherOrchestrator::is_restarting(self)
+    }
+    fn restarting_accounts(&self) -> Vec<(String, String)> {
+        LauncherOrchestrator::restarting_accounts(self)
     }
     fn set_client_agents(
         &self,

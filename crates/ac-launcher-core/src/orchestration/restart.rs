@@ -17,15 +17,17 @@
 //! - A client that had to be killed, or that ended without a clean logout,
 //!   may stay logged on at the server: the hold is waited out.
 //! - A client the server then refuses because the account is still in use
-//!   is started again after the next hold, for as long as the server keeps
-//!   answering that, as automatic relaunch does.
+//!   is started again after the next hold, for ten minutes at most: whoever
+//!   asked for the restart waits for an answer.
 
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::capabilities::LauncherCapability;
 use super::orchestrator::{Activity, LauncherOrchestrator, OrchestratorError, State, find_active};
-use super::snapshot::{LauncherActivityKind, LauncherActivityState, LauncherSessionSnapshot};
+use super::snapshot::{
+    LauncherActivityKind, LauncherActivityState, LauncherSessionSnapshot, LauncherSessionStop,
+};
 use crate::cancel::CancelToken;
 use crate::profiles::{LaunchMode, same_account};
 
@@ -40,6 +42,9 @@ const STATUS_POLL: Duration = Duration::from_millis(250);
 /// How long the process's end may take to be published once the stop
 /// returned: the watcher looks every few milliseconds.
 const END_PATIENCE: Duration = Duration::from_secs(30);
+/// How long a restart goes on trying while the server answers that the
+/// account is in use.
+const IN_USE_PATIENCE: Duration = Duration::from_secs(10 * 60);
 
 /// Wakes whoever waits for the orchestrator's state to change.
 #[derive(Debug, Default)]
@@ -91,6 +96,19 @@ impl State {
         self.restarts
             .iter()
             .find(|restart| restart.server == server && same_account(&restart.account, account))
+    }
+
+    /// Notes that `account`'s newest client is to stay down, as a Stop of
+    /// its own would: automatic relaunch goes by it.
+    fn note_stopped(&mut self, server: &str, account: &str) {
+        let newest = self.activities.iter_mut().rev().find(|activity| {
+            activity.kind == LauncherActivityKind::Play
+                && activity.server_name == server
+                && same_account(&activity.account_name, account)
+        });
+        if let Some(activity) = newest {
+            activity.stop.get_or_insert(LauncherSessionStop::Requested);
+        }
     }
 
     /// Ends every restart; true when there was one.
@@ -156,8 +174,8 @@ enum Settled {
     /// It is in the world (or at the character screen, when that is where
     /// it was started).
     Running(Box<LauncherSessionSnapshot>),
-    /// The server still holds the account.
-    InUse,
+    /// The server still holds the account; what the client said of it.
+    InUse(String),
 }
 
 /// Holds the account while the restart runs.
@@ -195,10 +213,28 @@ impl LauncherOrchestrator {
     ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
         let (target, hold) = self.begin_restart(session_id)?;
         self.inner.raise_state_changed();
+        let result = self.run_restart(session_id, &target, &hold, timeout);
+        if matches!(result, Err(OrchestratorError::Cancelled)) {
+            // Also for a client that came up only as the cancel did.
+            self.inner
+                .locked_state()
+                .note_stopped(&target.server, &target.account);
+        }
+        result
+    }
+
+    fn run_restart(
+        &self,
+        session_id: &str,
+        target: &Target,
+        hold: &Hold<'_>,
+        timeout: Duration,
+    ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
         self.stop_process_of(session_id, timeout, &CancelToken::none())?;
         self.wait_for_the_end(session_id, &hold.cancel)?;
+        let mut refused_since: Option<SystemTime> = None;
         loop {
-            self.wait_for_the_hold(&target, &hold.cancel)?;
+            self.wait_for_the_hold(target, &hold.cancel)?;
             let started = self.launch_for(
                 &target.server,
                 &target.account,
@@ -207,23 +243,64 @@ impl LauncherOrchestrator {
                 &hold.cancel,
                 Some(hold.id),
             )?;
-            match self.wait_until_settled(&started.session_id, target.mode, &hold.cancel)? {
-                Settled::Running(session) => return Ok(*session),
-                Settled::InUse => {}
+            let settled = self
+                .wait_until_settled(&started.session_id, target.mode, &hold.cancel)
+                .and_then(|settled| match settled {
+                    // A cancel from here on finds no restart and the client
+                    // running.
+                    Settled::Running(_) if !self.finish_restart(hold) => {
+                        Err(OrchestratorError::Cancelled)
+                    }
+                    settled => Ok(settled),
+                });
+            match settled {
+                Ok(Settled::Running(session)) => return Ok(*session),
+                Ok(Settled::InUse(why)) => {
+                    let now = (self.inner.clock)();
+                    let since = *refused_since.get_or_insert(now);
+                    if now.duration_since(since).unwrap_or_default() >= IN_USE_PATIENCE {
+                        return Err(OrchestratorError::Operation(format!(
+                            "The server still refuses the login after {} minutes: {why}",
+                            IN_USE_PATIENCE.as_secs() / 60
+                        )));
+                    }
+                }
+                Err(OrchestratorError::Cancelled) if hold.cancel.is_cancelled() => {
+                    // Whoever cancelled may have seen no client to stop:
+                    // this one had only just started.
+                    let _ =
+                        self.stop_process_of(&started.session_id, timeout, &CancelToken::none());
+                    return Err(OrchestratorError::Cancelled);
+                }
+                Err(error) => return Err(error),
             }
         }
+    }
+
+    /// Lets go of the account; false when the restart was cancelled before.
+    fn finish_restart(&self, hold: &Hold<'_>) -> bool {
+        let mut state = self.inner.locked_state();
+        if hold.cancel.is_cancelled() {
+            return false;
+        }
+        state.restarts.retain(|restart| restart.id != hold.id);
+        true
     }
 
     /// Ends the restart that has `account` on `server`, wherever it is:
     /// what it stopped stays down. False when there is none.
     pub fn cancel_restart(&self, server: &str, account: &str) -> bool {
         let cancelled = {
-            let state = self.inner.locked_state();
+            let mut state = self.inner.locked_state();
             let restart = state.restart_of(server, account);
             if let Some(restart) = restart {
                 restart.cancel.cancel();
             }
-            restart.is_some()
+            let found = restart.is_some();
+            if found {
+                state.note_stopped(server, account);
+            }
+            found
         };
         if cancelled {
             self.inner.raise_state_changed();
@@ -243,6 +320,16 @@ impl LauncherOrchestrator {
     /// Some client is restarting (it may be down for a while meanwhile).
     pub fn is_restarting(&self) -> bool {
         !self.inner.locked_state().restarts.is_empty()
+    }
+
+    /// The accounts that are restarting: server, account.
+    pub fn restarting_accounts(&self) -> Vec<(String, String)> {
+        self.inner
+            .locked_state()
+            .restarts
+            .iter()
+            .map(|restart| (restart.server.clone(), restart.account.clone()))
+            .collect()
     }
 
     fn begin_restart(&self, session_id: &str) -> Result<(Target, Hold<'_>), OrchestratorError> {
@@ -367,12 +454,11 @@ impl LauncherOrchestrator {
                 return Err(OrchestratorError::Cancelled);
             }
             if ended {
+                let why = session.error.unwrap_or(session.status);
                 return if session.account_in_use {
-                    Ok(Look::Done(Settled::InUse))
+                    Ok(Look::Done(Settled::InUse(why)))
                 } else {
-                    Err(OrchestratorError::Operation(
-                        session.error.unwrap_or(session.status),
-                    ))
+                    Err(OrchestratorError::Operation(why))
                 };
             }
             let is_in = match session.state {

@@ -6,7 +6,7 @@
 use ac_agent_wire::RpcError;
 use ac_host_core::json::{Member, Node, Value};
 use ac_host_core::json_line::{array, boolean, object, text};
-use ac_launcher_core::profiles::LauncherAgentAccess as Access;
+use ac_launcher_core::profiles::{ClientAgentAccess, LauncherAgentAccess as Access};
 
 /// The longest text parameter taken.
 const MAX_TEXT_PARAM: usize = 1024;
@@ -242,7 +242,8 @@ pub(super) const METHODS: &[Method] = &[
     ),
     stop(
         "client.stop",
-        "a graceful logout, then a kill after 30 s, as the launcher's Stop; also ends a restart. \
+        "a graceful logout, then a kill after 30 s, as the launcher's Stop; also ends a restart \
+         and a relaunch, so that the client stays down. \
          operation.finished reports the end",
         &[ID],
     ),
@@ -328,7 +329,8 @@ pub(super) const METHODS: &[Method] = &[
     method(
         "server.add",
         Manage,
-        "adds a server: one of servers.known by its name alone, or your own with host and port",
+        "adds a server, without accounts: one of servers.known by its name alone, or your own with \
+         host and port",
         &[
             need("name", Text, "its name"),
             may("host", Text, "host name or address"),
@@ -338,7 +340,8 @@ pub(super) const METHODS: &[Method] = &[
     method(
         "server.edit",
         Manage,
-        "changes a server's name, host or port; its clients must be stopped",
+        "changes a server's name, host or port; its clients must be stopped. One that has accounts \
+         stays at its address: only the player moves it, in the launcher",
         &[
             need("name", Text, "the server"),
             may("new_name", Text, "another name"),
@@ -443,7 +446,8 @@ pub(super) const METHODS: &[Method] = &[
     method(
         "logon_commands.set",
         Manage,
-        "sets the commands a character runs, in order, after it logs in",
+        "sets the commands a character runs, in order, after it logs in; needs the command access \
+         in the game, as client.send does",
         &[
             ID,
             CHARACTER,
@@ -503,7 +507,11 @@ pub(super) const METHODS: &[Method] = &[
                 "a plugin of plugins.catalog, or which one of a repository with several",
             ),
             may("url", Text, "a repository, https://github.com/owner/name"),
-            may("zip", Text, "the path of a plugin ZIP on this computer"),
+            may(
+                "zip",
+                Text,
+                "the whole path of a plugin .zip on this computer, not on a network",
+            ),
             may("channel", Choice(CHANNELS), "default stable"),
             ACCEPT,
         ],
@@ -610,13 +618,25 @@ pub(super) fn find(name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.name == name)
 }
 
-/// Every method as `bridge.info` lists it, to a connection allowed `access`.
-pub(super) fn describe(access: Access) -> Node {
+/// The methods that type commands into the game, so that they also need
+/// what the player allows agents there.
+const TYPES_COMMANDS: [&str; 2] = ["client.send", "logon_commands.set"];
+
+/// Every method as `bridge.info` lists it, to a connection that is `allowed`
+/// so much.
+pub(super) fn describe(allowed: super::Allowed) -> Node {
     array(METHODS.iter().map(|m| {
         object([
             ("name", text(m.name)),
             ("access", text(m.access.name())),
-            ("allowed", boolean(m.access <= access)),
+            (
+                "allowed",
+                boolean(
+                    m.access <= allowed.access
+                        && (allowed.clients >= ClientAgentAccess::Command
+                            || !TYPES_COMMANDS.contains(&m.name)),
+                ),
+            ),
             ("doc", text(m.doc)),
             (
                 "params",

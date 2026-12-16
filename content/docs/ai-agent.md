@@ -42,6 +42,9 @@ box must be restarted before the AI can play in them.
 | **act** | also plays: moves, fights, casts, loots, buys and sells, answers questions, speaks |
 | **command** | also types any line into the chat box: client commands, plugin commands, server commands |
 
+Your logon commands can be changed only with **manage** in the launcher and
+**command** in the game.
+
 The choice for the launcher holds at once. The choice for the game holds for
 clients started from then on.
 
@@ -52,6 +55,12 @@ you in between, but it is the AI that calls: leave **manage** off unless you
 need it. Whatever you give it, the AI's own program asks you before it uses
 a tool, unless you told it not to.
 
+Through this, no saved password can be read or sent to another server: the AI
+cannot move a server that has accounts, and a server it adds starts with none.
+Look at a server's address before you add an account to one the AI made. An AI
+that may also read your files is another matter: the launcher keeps passwords
+in plain text in its settings folder.
+
 A password you dictate to the AI goes into the launcher and never comes out
 again, but it does pass through the AI. Type passwords into the launcher's own
 window if you would rather not.
@@ -60,7 +69,7 @@ window if you would rather not.
 
 - Tell the AI to stop: `stop` ends what the character is doing.
 - Press **Stop** or **Stop all** in the launcher. It also ends a restart the
-  AI began.
+  AI began, and the client stays down.
 - Untick **Allow AI agent**: the launcher ends every connection at once and
   forgets the token. An AI already playing in a client keeps that one
   connection until the client ends, so stop the client too.

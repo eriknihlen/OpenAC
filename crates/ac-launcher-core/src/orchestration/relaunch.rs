@@ -448,6 +448,26 @@ impl LauncherRelaunchController {
         }
     }
 
+    /// One account is stopped while it has no client: its pending relaunch
+    /// is dropped and an attempt in flight is cancelled, as after its
+    /// client's Stop. False when nothing was pending.
+    pub fn stop_account(&mut self, server: &str, account: &str) -> bool {
+        let key = (server.to_owned(), account.to_owned());
+        let Some((_, entry)) = self
+            .entries
+            .iter_mut()
+            .find(|(known, _)| same_key(known, &key))
+        else {
+            return false;
+        };
+        if let Some(cancel) = &entry.cancellation {
+            cancel.cancel();
+        }
+        let pending = entry.terminal_since.is_some() || entry.cancellation.is_some();
+        entry.stopped();
+        pending
+    }
+
     /// Cancels every pending relaunch and stops scheduling.
     pub fn dispose(&mut self) {
         if self.disposed {

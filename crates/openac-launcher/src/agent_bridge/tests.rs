@@ -128,8 +128,13 @@ struct Clients {
 }
 
 impl Clients {
+    /// The clients whose process was started: one only being set up would
+    /// not notice that it is ended.
     fn started(&self) -> usize {
-        lock(&self.processes).len()
+        lock(&self.processes)
+            .iter()
+            .filter(|process| lock(&process.spec).is_some())
+            .count()
     }
 
     /// Client `n` writes `kind` to its status file.
@@ -168,6 +173,23 @@ impl Clients {
     fn lines(&self, n: usize) -> Vec<String> {
         lock(&lock(&self.processes)[n - 1].lines).clone()
     }
+
+    /// Client `n` ends because the server says its account is in use.
+    fn refuse(&self, n: usize) {
+        self.tell(
+            n,
+            StatusEventKind::Exited {
+                code: 29,
+                reason: "login refused".into(),
+                server_message: Some("Your account is in use.".into()),
+                account_in_use: true,
+            },
+        );
+        let process = Arc::clone(&lock(&self.processes)[n - 1]);
+        process.exit_code.store(29, Ordering::SeqCst);
+        process.running.store(false, Ordering::SeqCst);
+        process.publish(LauncherSessionState::Exited);
+    }
 }
 
 struct Source(Events);
@@ -190,6 +212,7 @@ impl StatusEventSourceFactory for Files {
 
 /// A client that logs out as soon as it is asked.
 struct Process {
+    exit_code: std::sync::atomic::AtomicI32,
     n: usize,
     clients: std::sync::Weak<Clients>,
     running: AtomicBool,
@@ -215,14 +238,14 @@ impl ProcessSupervisor for Process {
         }
     }
     fn exit_code(&self) -> Option<i32> {
-        (!self.running.load(Ordering::SeqCst)).then_some(0)
+        (!self.running.load(Ordering::SeqCst)).then(|| self.exit_code.load(Ordering::SeqCst))
     }
     fn subscribe(&self, listener: StateListener) {
         lock(&self.listeners).push(listener);
     }
     fn start(&self, spec: &LauncherProcessSpec, _: Option<&str>) -> Result<(), SupervisorError> {
-        *lock(&self.spec) = Some(spec.clone());
         self.running.store(true, Ordering::SeqCst);
+        *lock(&self.spec) = Some(spec.clone());
         self.publish(LauncherSessionState::Running);
         Ok(())
     }
@@ -256,6 +279,7 @@ impl ProcessSupervisorFactory for Starter {
     fn create(&self) -> Arc<dyn ProcessSupervisor> {
         let mut processes = lock(&self.0.processes);
         let process = Arc::new(Process {
+            exit_code: std::sync::atomic::AtomicI32::new(0),
             n: processes.len() + 1,
             clients: Arc::downgrade(&self.0),
             running: AtomicBool::new(false),
@@ -286,6 +310,8 @@ struct Rig {
     orchestrator: Arc<dyn Orchestration>,
     window: WindowCaller,
     log: LauncherLog,
+    /// How far the launcher's clocks are ahead.
+    ahead: Arc<Mutex<Duration>>,
     end: Arc<AtomicBool>,
     polling: Option<std::thread::JoinHandle<()>>,
 }
@@ -329,6 +355,8 @@ impl Rig {
         store.create_profile("Bots").unwrap();
         store.save().unwrap();
 
+        let ahead = Arc::new(Mutex::new(Duration::ZERO));
+        let clock = Arc::clone(&ahead);
         let clients = Arc::new(Clients::default());
         let sessions = AtomicUsize::new(0);
         let tokens = AtomicUsize::new(0);
@@ -345,6 +373,9 @@ impl Rig {
                 session_id_factory: Some(Arc::new(move || {
                     format!("s{}", sessions.fetch_add(1, Ordering::SeqCst) + 1)
                 })),
+                clock: Some(Arc::new(move || {
+                    std::time::SystemTime::now() + *lock(&clock)
+                })),
                 agent_token: Some(Arc::new(move || {
                     let n = tokens.fetch_add(1, Ordering::SeqCst) + 1;
                     Ok(client_token(n))
@@ -360,7 +391,8 @@ impl Rig {
         let polling = {
             let (end, paths, log) = (Arc::clone(&end), paths.clone(), log.clone());
             let orchestrator = Arc::clone(&orchestrator);
-            std::thread::spawn(move || poll_window(&end, &paths, log, orchestrator, &give))
+            let ahead = Arc::clone(&ahead);
+            std::thread::spawn(move || poll_window(&end, &paths, log, orchestrator, ahead, &give))
         };
         let window = given.recv().unwrap();
         let rig = Self {
@@ -370,6 +402,7 @@ impl Rig {
             orchestrator,
             window,
             log,
+            ahead,
             end,
             polling: Some(polling),
         };
@@ -386,6 +419,50 @@ impl Rig {
         work: impl FnOnce(&mut LauncherWindow) -> T + Send + 'static,
     ) -> T {
         self.window.call(Duration::from_secs(10), work).unwrap()
+    }
+
+    /// `World/alpha`, kept running, is restarting: its new client was
+    /// refused, as the server still holds the account.
+    fn waiting_restart(&self, connection: &mut Connection) -> Node {
+        let id = r#"{"id":"World/alpha"}"#;
+        connection.done(
+            "client.check",
+            r#"{"id":"World/alpha","checked":true}"#,
+            "done",
+        );
+        self.on_window(|window| window.set_relaunch_checked_clients_automatically(true));
+        eventually(|| self.clients.started() == 1);
+        self.clients.in_world(1, "Aldo");
+        eventually(|| {
+            self.on_window(|window| window.row("alpha", "World").unwrap().is_active())
+                && !self
+                    .orchestrator
+                    .snapshot()
+                    .unwrap()
+                    .sessions
+                    .iter()
+                    .any(|session| session.startup_in_flight)
+        });
+        let restarting = connection.done("client.restart", id, "restarting");
+        eventually(|| self.clients.started() == 2);
+        self.clients.refuse(2);
+        eventually(|| {
+            let _ = self.orchestrator.poll_status();
+            self.orchestrator
+                .account_launch_capability("World", "alpha", LaunchMode::Headless)
+                .unwrap()
+                .held_for
+                .is_some()
+        });
+        restarting
+    }
+
+    /// An hour passes; nothing more starts.
+    fn nothing_starts(&self, started: usize) {
+        *lock(&self.ahead) += Duration::from_secs(3600);
+        self.orchestrator.set_show_beta_plugins(true).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(self.clients.started(), started);
     }
 
     fn launcher(&self) -> Launcher {
@@ -438,6 +515,7 @@ fn poll_window(
     paths: &PathSet,
     log: LauncherLog,
     orchestrator: Arc<dyn Orchestration>,
+    ahead: Arc<Mutex<Duration>>,
     give: &mpsc::Sender<WindowCaller>,
 ) {
     let (wake, woken) = mpsc::channel();
@@ -476,7 +554,10 @@ fn poll_window(
         checked_accounts: Some(LauncherCheckedAccountStore::for_paths(paths)),
         relaunch_settings: Some(LauncherRelaunchSettingsStore::for_paths(paths)),
         console_settings: None,
-        relaunch_clock: None,
+        relaunch_clock: Some({
+            let began = Instant::now();
+            Arc::new(move || began.elapsed() + *lock(&ahead))
+        }),
         known_servers: None,
         classic_migration: None,
         agent_access: None,
@@ -997,6 +1078,57 @@ fn a_restart_brings_the_character_back_and_a_stop_ends_one() {
 }
 
 #[test]
+fn a_stop_while_a_restart_waits_keeps_the_client_down() {
+    let rig = Rig::new();
+    let running = rig.bridge(ACT, 30);
+    let mut connection = running.signed_in();
+    connection.call("events.subscribe", "{}");
+    let restarting = rig.waiting_restart(&mut connection);
+    connection.done("client.stop", r#"{"id":"World/alpha"}"#, "stopped");
+    let end = connection.end_of(&restarting);
+    assert_eq!(bool_at(&end, &["params", "data", "ok"]), Some(false));
+    // It is ticked and kept running, and still stays down.
+    rig.nothing_starts(2);
+}
+
+#[test]
+fn a_stop_before_an_automatic_relaunch_keeps_the_client_down() {
+    let rig = Rig::new();
+    let running = rig.bridge(ACT, 30);
+    let mut connection = running.signed_in();
+    rig.on_window(|window| {
+        window.set_row_checked("alpha", "World", true);
+        window.set_relaunch_checked_clients_automatically(true);
+    });
+    eventually(|| rig.clients.started() == 1);
+    rig.clients.refuse(1);
+    eventually(|| !rig.on_window(|window| window.row("alpha", "World").unwrap().is_active()));
+    let answer = connection.done("client.stop", r#"{"id":"World/alpha"}"#, "stopped");
+    assert!(to_line(&answer).contains("stays down"), "{answer:?}");
+    rig.nothing_starts(1);
+}
+
+#[test]
+fn the_rows_own_stop_works_while_a_restart_waits() {
+    let rig = Rig::new();
+    let running = rig.bridge(ACT, 30);
+    let mut connection = running.signed_in();
+    connection.call("events.subscribe", "{}");
+    let restarting = rig.waiting_restart(&mut connection);
+    eventually(|| rig.on_window(|window| window.can_stop_row("alpha", "World")));
+    assert!(!rig.on_window(|window| window.can_stop_row("beta", "World")));
+    rig.on_window(|window| {
+        let row = window.row("alpha", "World").unwrap();
+        assert!(row.is_restarting && !row.is_active());
+        window.stop_row("alpha", "World");
+    });
+    let end = connection.end_of(&restarting);
+    assert_eq!(bool_at(&end, &["params", "data", "ok"]), Some(false));
+    rig.nothing_starts(2);
+    assert!(!rig.on_window(|window| window.can_stop_row("alpha", "World")));
+}
+
+#[test]
 fn the_ticked_clients_play_together_and_all_stop() {
     let rig = Rig::new();
     let running = rig.bridge(ACT, 30);
@@ -1106,6 +1238,10 @@ fn a_console_line_needs_what_commands_in_the_game_need() {
 fn accounts_and_servers_change_where_the_window_shows_them() {
     let rig = Rig::new();
     let running = rig.bridge(MANAGE, 100);
+    running.bridge.allow(Allowed {
+        access: MANAGE,
+        clients: ClientAgentAccess::Command,
+    });
     let mut connection = running.signed_in();
     connection.call("events.subscribe", "{}");
     connection.done(
@@ -1179,6 +1315,133 @@ fn accounts_and_servers_change_where_the_window_shows_them() {
         to_line(at(bots, &["characters"]).unwrap()),
         r#"[{"id":"World/alpha","character":"Bea"}]"#
     );
+}
+
+/// A login carries the account's password: an agent must not be able to
+/// have one sent to an address of its choice.
+#[test]
+fn no_saved_password_can_be_sent_to_another_address() {
+    let rig = Rig::new();
+    let running = rig.bridge(MANAGE, 100);
+    let mut connection = running.signed_in();
+    let servers = || rig.orchestrator.snapshot().unwrap().servers;
+    let before = servers();
+    for change in [
+        r#""host":"evil.example""#,
+        r#""port":9999"#,
+        r#""new_name":"Moved","host":"evil.example","port":9999"#,
+    ] {
+        let answer = connection.done(
+            "server.edit",
+            &format!(r#"{{"name":"World",{change}}}"#),
+            "refused",
+        );
+        assert!(to_line(&answer).contains("only the player"), "{answer:?}");
+        assert_eq!(servers(), before, "{change}");
+    }
+    // Another name is no other address, and the accounts stay with it.
+    connection.done(
+        "server.edit",
+        r#"{"name":"World","new_name":"Old"}"#,
+        "done",
+    );
+    // The window gives a new server every saved account; a program's gets
+    // none, also under the name the accounts had.
+    for name in ["World", "Evil"] {
+        connection.done(
+            "server.add",
+            &format!(r#"{{"name":"{name}","host":"evil.example"}}"#),
+            "done",
+        );
+        let id = format!(r#"{{"id":"{name}/alpha"}}"#);
+        assert_eq!(
+            error_code(&connection.call("client.start", &id)),
+            Some(NOT_FOUND.to_string())
+        );
+    }
+    for server in servers() {
+        assert_eq!(
+            server.accounts.is_empty(),
+            server.host == "evil.example",
+            "{server:?}"
+        );
+    }
+    // With no accounts it may be moved.
+    connection.done(
+        "server.edit",
+        r#"{"name":"Evil","host":"127.0.0.1","port":9001}"#,
+        "done",
+    );
+    // The player's own way is as it was.
+    rig.orchestrator
+        .add_server("Player's", "127.0.0.1", 9002)
+        .unwrap();
+    let added = servers();
+    let players = added.iter().find(|s| s.name == "Player's").unwrap();
+    assert_eq!(players.accounts.len(), 2);
+}
+
+#[test]
+fn a_logon_command_needs_what_commands_in_the_game_need() {
+    let rig = Rig::new();
+    let running = rig.bridge(MANAGE, 100);
+    let mut connection = running.signed_in();
+    let set = r#"{"id":"World/alpha","character":"Bea","commands":["/one"]}"#;
+    let offered = |connection: &mut Connection, name: &str| {
+        let info = connection.call("bridge.info", "{}");
+        let methods = at(&info, &["result", "methods"]).unwrap().clone();
+        bool_at(named(&methods, "name", name), &["allowed"])
+    };
+    assert_eq!(
+        error_code(&connection.call("logon_commands.set", set)),
+        Some(codes::NOT_PERMITTED.to_string())
+    );
+    for method in ["logon_commands.set", "client.send"] {
+        assert_eq!(offered(&mut connection, method), Some(false), "{method}");
+    }
+    running.bridge.allow(Allowed {
+        access: MANAGE,
+        clients: ClientAgentAccess::Command,
+    });
+    assert_eq!(offered(&mut connection, "logon_commands.set"), Some(true));
+    connection.done("logon_commands.set", set, "done");
+}
+
+#[test]
+fn only_a_plugin_zip_on_this_computer_is_opened() {
+    let rig = Rig::new();
+    let running = rig.bridge(MANAGE, 100);
+    let mut connection = running.signed_in();
+    let local = rig.root.join("plugin.zip");
+    let text_file = rig.root.join("plugin.txt");
+    std::fs::write(&text_file, "x").unwrap();
+    let mut refused = vec![
+        "plugin.zip".to_owned(),
+        "//host/share/plugin.zip".into(),
+        "https://example.org/plugin.zip".into(),
+        text_file.display().to_string(),
+    ];
+    if cfg!(windows) {
+        refused.extend(
+            [
+                r"\\host\share\plugin.zip",
+                r"\\?\UNC\host\share\plugin.zip",
+                r"\\.\pipe\plugin.zip",
+                r"C:plugin.zip",
+                r"\plugin.zip",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    for path in refused {
+        let params = to_line(&object([("zip", text(&path))]));
+        let answer = connection.done("plugin.install", &params, "refused");
+        assert!(to_line(&answer).contains("zip must"), "{path}: {answer:?}");
+    }
+    // This one is looked at: it is not there.
+    let params = to_line(&object([("zip", text(&local.display().to_string()))]));
+    let answer = connection.done("plugin.install", &params, "refused");
+    assert!(!to_line(&answer).contains("zip must"), "{answer:?}");
 }
 
 #[test]
@@ -1364,6 +1627,10 @@ fn plugin_work_waits_for_the_windows_own() {
 fn a_password_comes_out_nowhere() {
     let rig = Rig::new();
     let running = rig.bridge(MANAGE, 10_000);
+    running.bridge.allow(Allowed {
+        access: MANAGE,
+        clients: ClientAgentAccess::Command,
+    });
     let mut connection = running.signed_in();
     connection.call("events.subscribe", "{}");
     // Right and wrong ways to give one.

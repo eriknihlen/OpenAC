@@ -599,6 +599,28 @@ impl LauncherProfileStore {
     /// (no characters or settings). Names are unique; the port must be
     /// 1-65535.
     pub fn add_server(&mut self, name: &str, host: &str, port: i32) -> Result<(), ProfileError> {
+        let accounts = copy_known_account_credentials(&self.document);
+        self.push_server(name, host, port, accounts)
+    }
+
+    /// Adds a server with no accounts, where [`Self::add_server`] gives it
+    /// every saved one.
+    pub fn add_server_without_accounts(
+        &mut self,
+        name: &str,
+        host: &str,
+        port: i32,
+    ) -> Result<(), ProfileError> {
+        self.push_server(name, host, port, Vec::new())
+    }
+
+    fn push_server(
+        &mut self,
+        name: &str,
+        host: &str,
+        port: i32,
+        accounts: Vec<AccountProfile>,
+    ) -> Result<(), ProfileError> {
         require_text(name, "name")?;
         require_text(host, "host")?;
         require_valid_port(port)?;
@@ -608,7 +630,7 @@ impl LauncherProfileStore {
             )));
         }
         let mut server = ServerProfile::new(name, host, port);
-        server.accounts = copy_known_account_credentials(&self.document);
+        server.accounts = accounts;
         server.account_list_initialized = true;
         self.document.servers.push(server);
         Ok(())

@@ -6,13 +6,14 @@
 //! first ("remove this?", "this plugin may...") is asked here too: the first
 //! call answers with the question and does nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ac_agent_wire::RpcError;
 use ac_host_core::json::Node;
 use ac_host_core::json_line::{array, boolean, integer, null, number, object, optional, text};
 use ac_launcher_core::cancel::CancelToken;
+use ac_launcher_core::fsutil;
 use ac_launcher_core::orchestration::LauncherAccountSnapshot;
 use ac_launcher_core::plugins::{
     InstalledPluginSource, PermissionDeclaration, PluginReleaseChannel,
@@ -670,6 +671,7 @@ impl Hub {
             let (mut dialog, added) = match args.text("host") {
                 Some(host) => {
                     let mut dialog = AddServerDialog::default();
+                    dialog.for_program = true;
                     dialog.name = name.to_owned();
                     dialog.host = host.to_owned();
                     dialog.port = args.integer("port").unwrap_or(9000).to_string();
@@ -678,6 +680,7 @@ impl Hub {
                 }
                 None => {
                     let mut dialog = self.known_servers()?;
+                    dialog.for_program = true;
                     let known = dialog
                         .servers()
                         .into_iter()
@@ -708,7 +711,11 @@ impl Hub {
             return Ok(verdict(
                 true,
                 "done",
-                &dialog.notice.take().unwrap_or_default(),
+                &format!(
+                    "{} It has no accounts: the saved ones are added to it only by the player, or \
+                     with account.add.",
+                    dialog.notice.take().unwrap_or_default()
+                ),
             ));
         }
         let state = self.state()?;
@@ -736,7 +743,7 @@ impl Hub {
             None => server.port,
         };
         Ok(outcome(
-            orchestrator.edit_server(
+            orchestrator.edit_server_for_program(
                 name,
                 new_name,
                 args.text("host").unwrap_or(&server.host).trim(),
@@ -815,15 +822,20 @@ impl Hub {
                 ))
             }
             "account.plugins" => {
-                let plugins = match self.plugin_list(
-                    &row.account.plugins,
-                    args.texts("plugins").unwrap_or_default(),
-                )? {
-                    Ok(plugins) => plugins,
-                    Err(why) => return Ok(verdict(false, "refused", &why)),
-                };
+                let wanted = args.texts("plugins").unwrap_or_default();
+                let (server, account) = (server.to_owned(), account.to_owned());
+                let saved = row.account.plugins.clone();
+                let orchestrator = Arc::clone(orchestrator);
+                // On the window's thread, so that an Options dialog the
+                // player saves is wholly before it or wholly after.
+                let done = self.window(move |window| {
+                    let plugins = window.plugin_list(&saved, &wanted)?;
+                    orchestrator
+                        .update_account_plugins(&server, &account, &plugins)
+                        .map_err(|error| error.to_string())
+                })?;
                 Ok(outcome(
-                    orchestrator.update_account_plugins(server, account, &plugins),
+                    done,
                     "saved; running clients keep the plugins they started with",
                 ))
             }
@@ -867,6 +879,7 @@ impl Hub {
                     ));
                 }
                 if method == "logon_commands.set" {
+                    self.needs_command("a logon command is typed into the game")?;
                     let commands: Vec<String> = args
                         .texts("commands")
                         .unwrap_or_default()
@@ -882,55 +895,46 @@ impl Hub {
                     ));
                 }
                 let follows_account = args.flag("use_account_plugins") == Some(true);
-                let plugins = match args.texts("plugins") {
-                    Some(_) if follows_account => {
-                        return Err(RpcError::bad_params(
-                            "give plugins or use_account_plugins, not both",
-                        ));
-                    }
-                    Some(wanted) => {
-                        let saved: &[String] = if character.has_own_plugins {
-                            &character.plugins
-                        } else {
-                            &[]
-                        };
-                        match self.plugin_list(saved, wanted)? {
-                            Ok(plugins) => Some(plugins),
-                            Err(why) => return Ok(verdict(false, "refused", &why)),
+                let wanted = args.texts("plugins");
+                if wanted.is_some() && follows_account {
+                    return Err(RpcError::bad_params(
+                        "give plugins or use_account_plugins, not both",
+                    ));
+                }
+                let own = character.has_own_plugins.then(|| character.plugins.clone());
+                let profiles = args.texts("profiles");
+                let (server, account, name) =
+                    (server.to_owned(), account.to_owned(), name.to_owned());
+                let mode = character.launch_mode;
+                let orchestrator = Arc::clone(orchestrator);
+                // As above: never in the middle of the player's own save.
+                let done = self.window(move |window| {
+                    let plugins = match wanted {
+                        Some(wanted) => {
+                            Some(window.plugin_list(own.as_deref().unwrap_or_default(), &wanted)?)
                         }
-                    }
-                    None if follows_account || !character.has_own_plugins => None,
-                    None => Some(character.plugins.clone()),
-                };
-                let saved = orchestrator
-                    .update_character_settings(
-                        server,
-                        account,
-                        name,
-                        character.launch_mode,
-                        plugins.as_deref(),
-                    )
-                    .and_then(|()| match args.texts("profiles") {
-                        Some(profiles) => {
-                            orchestrator.update_character_profiles(server, account, name, &profiles)
-                        }
-                        None => Ok(()),
-                    });
-                Ok(outcome(saved, "saved"))
+                        None if follows_account => None,
+                        None => own,
+                    };
+                    orchestrator
+                        .update_character_settings(
+                            &server,
+                            &account,
+                            &name,
+                            mode,
+                            plugins.as_deref(),
+                        )
+                        .and_then(|()| match profiles {
+                            Some(profiles) => orchestrator
+                                .update_character_profiles(&server, &account, &name, &profiles),
+                            None => Ok(()),
+                        })
+                        .map_err(|error| error.to_string())
+                })?;
+                Ok(outcome(done, "saved"))
             }
             _ => Err(no_method(method)),
         }
-    }
-
-    /// `wanted` as a plugin list to save over `saved`: only plugins the
-    /// launcher's own checklist offers.
-    fn plugin_list(
-        &self,
-        saved: &[String],
-        wanted: Vec<String>,
-    ) -> Result<Result<Vec<String>, String>, RpcError> {
-        let saved = saved.to_vec();
-        self.window(move |window| window.plugin_list(&saved, &wanted))
     }
 
     fn manage_plugins(
@@ -989,7 +993,13 @@ impl Hub {
                     (Some(_), Some(_)) => {
                         return Err(RpcError::bad_params("give url or zip, not both"));
                     }
-                    (Some(zip), None) => InstallSource::Zip(PathBuf::from(zip.trim())),
+                    (Some(zip), None) => {
+                        let path = PathBuf::from(zip.trim());
+                        if let Err(why) = local_zip(&path) {
+                            return Ok(verdict(false, "refused", why));
+                        }
+                        InstallSource::Zip(path)
+                    }
                     (None, Some(url)) => InstallSource::Repository {
                         url: url.to_owned(),
                         id: (!id.is_empty()).then_some(id),
@@ -1131,6 +1141,29 @@ impl Hub {
             _ => Err(no_method(method)),
         }
     }
+}
+
+/// Refuses what is no plugin ZIP on this computer. Opening a network path
+/// would already log this user in to whichever machine it names.
+fn local_zip(path: &Path) -> Result<(), &'static str> {
+    use std::path::{Component, Prefix};
+    const NOT_LOCAL: &str = "zip must be the whole path of a file on this computer, such as \
+                             C:\\Plugins\\name.zip; a network path is not opened.";
+    let on_this_computer = match path.components().next() {
+        Some(Component::Prefix(prefix)) => matches!(prefix.kind(), Prefix::Disk(_)),
+        Some(Component::RootDir) => !path.to_string_lossy().starts_with("//"),
+        _ => false,
+    };
+    if !on_this_computer || !path.is_absolute() || fsutil::is_on_network_drive(path) {
+        return Err(NOT_LOCAL);
+    }
+    if path
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("zip"))
+    {
+        return Err("zip must name a .zip file.");
+    }
+    Ok(())
 }
 
 fn no_server(name: &str) -> RpcError {

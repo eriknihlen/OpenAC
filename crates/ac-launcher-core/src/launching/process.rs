@@ -485,6 +485,56 @@ mod tests {
         }
     }
 
+    /// Runs itself again with every variable set, as they would be in a
+    /// launcher started with them.
+    #[test]
+    fn a_client_inherits_none_of_the_agent_and_launcher_variables() {
+        const INSIDE: &str = "LAUNCHER_CHILD_ENVIRONMENT_FIXTURE";
+        const KEPT: [&str; 10] = [
+            "OPENAC_AGENT_BRIDGE",
+            "OPENAC_AGENT_TOKEN",
+            "OPENAC_AGENT_ACCESS",
+            "OPENAC_AGENT_ACTIONS_PER_MINUTE",
+            "OPENAC_AGENT_AUDIT",
+            "OPENAC_LAUNCHER_BRIDGE",
+            "OPENAC_LAUNCHER_TOKEN",
+            "OPENAC_LAUNCHER_ACCESS",
+            "OPENAC_LAUNCHER_ACTIONS_PER_MINUTE",
+            "OPENAC_LAUNCHER_AUDIT",
+        ];
+        if std::env::var_os(INSIDE).is_some() {
+            let process = SystemChildProcess::new(LauncherProcessSpec::new("client", Vec::new()));
+            let command = process.command();
+            for name in KEPT {
+                assert!(std::env::var_os(name).is_some(), "{name} is set here");
+                assert!(
+                    command
+                        .get_envs()
+                        .any(|(given, value)| given == name && value.is_none()),
+                    "{name} reaches the client"
+                );
+            }
+            assert!(!command.get_envs().any(|(given, _)| given == INSIDE));
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "launching::process::tests::a_client_inherits_none_of_the_agent_and_launcher_variables",
+                "--nocapture",
+            ])
+            .env(INSIDE, "1")
+            .envs(KEPT.map(|name| (name, "inherited")))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+    }
+
     #[test]
     fn a_spec_shows_no_agent_token() {
         let mut spec = LauncherProcessSpec::new("client", Vec::new());

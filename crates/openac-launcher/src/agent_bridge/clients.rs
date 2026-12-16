@@ -485,12 +485,40 @@ impl Hub {
 
     fn stop(self: &Arc<Self>, row: &Row<'_>, connection: u64) -> Node {
         let orchestrator = Arc::clone(&self.launcher.orchestrator);
-        let Some(session) = row.live_session() else {
-            return if orchestrator.cancel_restart(row.server, &row.account.account_name) {
-                verdict(true, "stopped", "its restart ends; the client stays down")
+        if row.live_session().is_none() {
+            let (server, account) = (row.server.to_owned(), row.account.account_name.clone());
+            // Without the window its relaunches do not run either.
+            let kept = self
+                .window(move |window| window.keep_client_down(&server, &account))
+                .unwrap_or_else(|_| {
+                    orchestrator.cancel_restart(row.server, &row.account.account_name)
+                });
+            // It may have come up in the meantime.
+            let came_up = self.state().ok().filter(|state| {
+                find_row(state, &row.id).is_ok_and(|row| row.live_session().is_some())
+            });
+            if let Some(state) = came_up
+                && let Ok(row) = find_row(&state, &row.id)
+            {
+                return self.stop_running(&row, connection);
+            }
+            return if kept {
+                verdict(
+                    true,
+                    "stopped",
+                    "it was about to start again; now it stays down",
+                )
             } else {
                 verdict(true, "stopped", "the client is not running")
             };
+        }
+        self.stop_running(row, connection)
+    }
+
+    fn stop_running(self: &Arc<Self>, row: &Row<'_>, connection: u64) -> Node {
+        let orchestrator = Arc::clone(&self.launcher.orchestrator);
+        let Some(session) = row.live_session() else {
+            return verdict(true, "stopped", "the client is not running");
         };
         if let Some((id, "stop")) = self.underway(&row.id) {
             return with(
@@ -593,8 +621,9 @@ impl Hub {
             connection,
             (
                 "restarting",
-                "logging out, then starting again once the server lets go of the account (up to \
-                 30 s after a kill); operation.finished reports the end",
+                "logging out, then starting again once the server lets go of the account (30 s after \
+                 a kill, and up to ten minutes while it says the account is in use); \
+                 operation.finished reports the end",
             ),
             move || match orchestrator.restart_session(&session_id, GRACEFUL_STOP_TIMEOUT) {
                 Ok(session) => Ok(format!(
@@ -695,20 +724,26 @@ impl Hub {
         }
     }
 
+    /// Refuses what would type commands into the game (`why`) unless the
+    /// player allows agents that there.
+    pub(super) fn needs_command(&self, why: &str) -> Result<(), RpcError> {
+        let allowed = self.allowed().clients;
+        if allowed >= ClientAgentAccess::Command {
+            return Ok(());
+        }
+        Err(RpcError::new(
+            codes::NOT_PERMITTED,
+            format!(
+                "{why}: it needs access command in game clients; this launcher allows {}",
+                allowed.name()
+            ),
+        ))
+    }
+
     /// One console line. It can be any command, so it needs what the player
     /// allows agents in the game itself.
     fn send(&self, row: &Row<'_>, line: &str) -> Result<Node, RpcError> {
-        let allowed = self.allowed().clients;
-        if allowed < ClientAgentAccess::Command {
-            return Err(RpcError::new(
-                codes::NOT_PERMITTED,
-                format!(
-                    "a console line can be any command: it needs access command in game clients; \
-                     this launcher allows {}",
-                    allowed.name()
-                ),
-            ));
-        }
+        self.needs_command("a console line can be any command")?;
         let line = line.trim();
         if line.is_empty() || line.chars().any(char::is_control) {
             return Err(RpcError::bad_params("line must be one line of text"));

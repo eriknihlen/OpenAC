@@ -133,9 +133,7 @@ impl AgentAccess {
                 address: bridge.address,
                 token,
             };
-            // Owner-only on Unix; on Windows the settings folder is this
-            // user's, where the saved passwords are too.
-            fsutil::write_via_tmp(&self.file(), file.to_text().as_bytes(), true)
+            fsutil::write_secret(&self.file(), file.to_text().as_bytes())
                 .map_err(|error| format!("{} cannot be written: {error}", AGENT_FILE_NAME))?;
         }
         Ok(bridge)

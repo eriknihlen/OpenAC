@@ -340,6 +340,8 @@ pub struct LauncherWindow {
     /// The profile list the boxes opened with: what is saved when the
     /// boxes are left alone.
     row_options_saved_profiles: Vec<String>,
+    /// What was saved as the dialog opened.
+    row_options_saved: Option<RowOptionsSaved>,
     /// The Profiles dialog: every profile, New profile and Delete.
     pub profiles_dialog: ProfilesDialog,
     /// The character's launch mode in the dialog.
@@ -466,6 +468,28 @@ pub const PLUGIN_RELEASE_WATCH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long the release watch waits after GitHub asks to slow down.
 pub const PLUGIN_RELEASE_WATCH_BACKOFF: Duration = Duration::from_secs(10 * 60);
+
+/// Why the Options dialogs save nothing over another program's change.
+const OPTIONS_CHANGED: &str =
+    "These options changed while this dialog was open. Close and reopen it before saving.";
+
+/// What an Options dialog edits, as it is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowOptionsSaved {
+    /// An account's plugins.
+    Account(Vec<String>),
+    /// A character's own plugins (none: its account's), and its profiles.
+    Character(Option<Vec<String>>, Vec<String>),
+}
+
+impl RowOptionsSaved {
+    fn character(snapshot: &LauncherCharacterSnapshot) -> Self {
+        Self::Character(
+            snapshot.has_own_plugins.then(|| snapshot.plugins.clone()),
+            snapshot.profiles.clone(),
+        )
+    }
+}
 
 /// One row to start: account, server, character, mode.
 pub(super) type RowStart = (String, String, Option<String>, LaunchMode);
@@ -661,6 +685,7 @@ impl LauncherWindow {
             row_options_choices: Vec::new(),
             row_options_profiles: Vec::new(),
             row_options_saved_profiles: Vec::new(),
+            row_options_saved: None,
             profiles_dialog: ProfilesDialog::default(),
             character_launch_mode: LaunchMode::GuiSelect,
             character_uses_account_plugins: false,
@@ -1808,7 +1833,9 @@ impl LauncherWindow {
             ),
         ];
         let starting = std::mem::take(&mut self.starting_rows);
+        let restarting = self.orchestrator.restarting_accounts();
         for row in self.rows_mut() {
+            row.is_restarting = is_account_in(&restarting, &row.server_name, &row.account_name);
             let key = (row.server_name.clone(), row.account_name.clone());
             row.disabled_reason = if !can_start {
                 "Finish the current operation or close the dialog first.".into()
@@ -1973,8 +2000,11 @@ impl LauncherWindow {
     /// The row's Stop may run.
     pub fn can_stop_row(&self, account: &str, server: &str) -> bool {
         self.row(account, server)
-            .and_then(AccountServerRow::active_session_id)
-            .is_some_and(|id| self.can_stop_session(id))
+            .is_some_and(|row| match row.active_session_id() {
+                Some(id) => self.can_stop_session(id),
+                // Down, and about to come back.
+                None => row.is_restarting && self.can_stop_session(""),
+            })
     }
 
     /// Something Cancel can cancel runs: an operation or a row start.
@@ -2691,15 +2721,27 @@ impl LauncherWindow {
         launch
     }
 
-    /// A row's Stop: a graceful logout, then a kill after 30 s.
+    /// A row's Stop: a graceful logout, then a kill after 30 s. A row whose
+    /// client is down for a restart stays down.
     pub fn stop_row(&mut self, account: &str, server: &str) {
-        let Some(id) = self
-            .row(account, server)
-            .and_then(|row| row.active_session_id().map(str::to_owned))
-        else {
+        let Some(row) = self.row(account, server) else {
             return;
         };
-        self.stop_session(&id);
+        match row.active_session_id().map(str::to_owned) {
+            Some(id) => self.stop_session(&id),
+            None if self.can_stop_row(account, server) => {
+                self.keep_down(server, account);
+                self.operation_status = format!("{account} stays down.");
+            }
+            None => {}
+        }
+    }
+
+    /// Ends whatever would start an account's client again: a restart, or
+    /// an automatic relaunch. False when nothing would have.
+    pub(super) fn keep_down(&mut self, server: &str, account: &str) -> bool {
+        let relaunch = self.automatic_relaunch.stop_account(server, account);
+        self.orchestrator.cancel_restart(server, account) || relaunch
     }
 
     /// A session's Stop (the row's or the session log's). Only that
@@ -3087,6 +3129,7 @@ impl LauncherWindow {
         self.row_options_profiles.clear();
         self.row_options_saved_profiles.clear();
         self.load_plugin_choices(&snapshot.plugins);
+        self.row_options_saved = Some(RowOptionsSaved::Account(snapshot.plugins));
         self.last_error = None;
         self.is_row_options_open = true;
     }
@@ -3127,6 +3170,7 @@ impl LauncherWindow {
             .collect();
         self.row_options_saved_profiles
             .clone_from(&snapshot.profiles);
+        self.row_options_saved = Some(RowOptionsSaved::character(&snapshot));
         self.character_launch_mode = mode;
         self.last_error = None;
         self.is_row_options_open = true;
@@ -3314,6 +3358,10 @@ impl LauncherWindow {
         if !self.is_row_options_open || self.is_busy {
             return;
         }
+        if self.row_options_now() != self.row_options_saved {
+            self.last_error = Some(OPTIONS_CHANGED.into());
+            return;
+        }
         if let Some((server, account)) = self.row_options_account.clone() {
             self.save_account_plugin_choices(&server, &account);
         } else {
@@ -3321,6 +3369,19 @@ impl LauncherWindow {
         }
         if self.last_error.is_none() {
             self.is_row_options_open = false;
+        }
+    }
+
+    /// What is saved now of what the open Options dialog edits.
+    fn row_options_now(&self) -> Option<RowOptionsSaved> {
+        match (&self.row_options_account, &self.row_options_character) {
+            (Some((server, account)), _) => self
+                .account_snapshot(server, account)
+                .map(|account| RowOptionsSaved::Account(account.plugins)),
+            (None, Some((server, account, name))) => self
+                .character_snapshot(server, account, name)
+                .map(|character| RowOptionsSaved::character(&character)),
+            (None, None) => None,
         }
     }
 

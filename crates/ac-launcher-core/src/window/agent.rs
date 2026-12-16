@@ -231,6 +231,12 @@ impl LauncherWindow {
             .collect()
     }
 
+    /// Stop for a client that is down: whatever would start it again ends.
+    /// False when nothing would have.
+    pub fn keep_client_down(&mut self, server: &str, account: &str) -> bool {
+        self.keep_down(server, account)
+    }
+
     /// Ticks or unticks a client for Play selected and Keep checked clients
     /// running.
     pub fn check_client(

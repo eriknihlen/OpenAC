@@ -729,7 +729,7 @@ impl Hub {
                 integer(self.options.actions_per_minute),
             ),
             ("events", event_kinds()),
-            ("methods", methods::describe(allowed.access)),
+            ("methods", methods::describe(allowed)),
         ])
     }
 

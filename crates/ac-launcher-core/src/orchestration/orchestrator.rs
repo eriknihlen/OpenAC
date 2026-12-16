@@ -61,6 +61,9 @@ const INSTALL_VERIFIED: &str = "Client content SHA-256, size, and bake-tool vers
 const INSTALL_CONFIGURED: &str = "Client content paths are configured.";
 /// Why nothing starts while the launcher closes.
 pub const LAUNCHER_CLOSING: &str = "The launcher is closing.";
+/// Why a program may not move a server that has accounts.
+const SERVER_STAYS: &str = "This server has saved accounts, whose passwords would go to the new \
+                            address: only the player changes it, in the launcher (Edit Servers).";
 const ALREADY_RUNNING: &str = "A session or character refresh is already running for this account.";
 /// How long a client in the world may go without reporting progress (it
 /// writes a heartbeat every 10 s) before it shows as not responding.
@@ -177,7 +180,7 @@ pub(super) struct Inner {
     status_source_factory: Arc<dyn StatusEventSourceFactory>,
     session_id_factory: SessionIdFactory,
     barrier: UpdateSessionBarrier,
-    clock: Clock,
+    pub(super) clock: Clock,
     listeners: Mutex<Vec<StateChangedListener>>,
     pub(super) changes: Changes,
     next_serial: AtomicU64,
@@ -260,7 +263,7 @@ pub(super) struct Activity {
     /// That refusal only said the account was still logged on.
     account_in_use: bool,
     /// The player stopped it, and how that went.
-    stop: Option<LauncherSessionStop>,
+    pub(super) stop: Option<LauncherSessionStop>,
     /// The launch was cancelled (not by a Stop) after the process may have
     /// started, and the launcher ends it.
     start_cancelled: bool,
@@ -1036,6 +1039,38 @@ impl LauncherOrchestrator {
         self.mutate_profiles(|store, _| Ok(store.add_server(name, host, port)?))
     }
 
+    /// Adds a server for a program. The window gives a new server every
+    /// saved account with its password, as the player chose where it is; a
+    /// program's server gets none, or whoever it belongs to would be sent
+    /// those passwords at the next login.
+    pub fn add_server_for_program(
+        &self,
+        name: &str,
+        host: &str,
+        port: i32,
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, _| Ok(store.add_server_without_accounts(name, host, port)?))
+    }
+
+    /// Edits an idle server for a program, which may not move a server that
+    /// has accounts: their passwords would go to the new address.
+    pub fn edit_server_for_program(
+        &self,
+        name: &str,
+        new_name: &str,
+        new_host: &str,
+        new_port: i32,
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, activities| {
+            ensure_server_idle(activities, name)?;
+            let server = find_server(store, name)?;
+            if !server.accounts.is_empty() && (server.host != new_host || server.port != new_port) {
+                return Err(OrchestratorError::Operation(SERVER_STAYS.into()));
+            }
+            Ok(store.edit_server(name, Some(new_name), Some(new_host), Some(new_port))?)
+        })
+    }
+
     /// Imports the Thwarg launcher's `files` into the profiles (`apply`),
     /// or only reports what that would do. The import only adds, so it may
     /// run while sessions do; it is saved as one transaction.
@@ -1756,8 +1791,10 @@ impl LauncherOrchestrator {
             .collect();
         let mut changed = false;
         for (serial, source) in sources {
-            let events = lock(&source).read_new_events();
-            for event in events {
+            // Held until what was read is applied: whoever polls next finds
+            // either the events or what they changed, never neither.
+            let mut source = lock(&source);
+            for event in source.read_new_events() {
                 self.inner.apply_status_event(serial, event);
                 changed = true;
             }

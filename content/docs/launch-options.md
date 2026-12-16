@@ -346,7 +346,8 @@ the next section): it reads `agent.json` in the settings folder
 `OPENAC_LAUNCHER_TOKEN` together win over the file), offers the launcher's
 methods as `launcher_*` tools with a `launcher_events` tool, and every game
 tool with a `client` parameter (`<server>/<account>`; it may be left out while
-only one client runs). It connects to a client on its first use and again
+only one client runs, starts or stops). A game tool answers `{"client",
+"result"}`, and its error starts with the client. It connects to a client on its first use and again
 after the client restarted. The tools a launcher allows are listed once it is
 found; the AI client is told when the list changes.
 
@@ -360,7 +361,8 @@ the setting.
 
 The setting makes a new token each time the bridge starts, listens on a port
 the system chooses, and writes both to `agent.json` in `settings/`
-(`{"address", "token"}`; on Unix readable by its owner only), which is
+(`{"address", "token"}`; only the user the launcher runs as can open it: mode
+0600 on Unix, an access list of its own on Windows), which is
 deleted when the box is unticked and when the launcher ends. The choice is
 remembered in `launcher-agent.json` (`{"enabled", "access",
 "clientAccess"}`); a file that cannot be read allows nobody.
@@ -394,8 +396,9 @@ session per account at a time).
 - `client.restart` logs the client out, waits out the server's hold on the
   account (30 s after an end that was no clean logout), starts the same
   character with or without a window as it was, and tries again after the
-  hold while the server answers that the account is in use. The account is
-  the restart's meanwhile; any Stop ends it and the client stays down.
+  hold while the server answers that the account is in use, for ten minutes
+  at most. The account is the restart's meanwhile; any Stop ends it and the
+  client stays down, also when it is ticked and kept running.
 - `client.connect` answers the `address`, `token` and `session` of that
   client's own agent bridge. While the launcher's bridge is on, every client
   it starts gets one: `OPENAC_AGENT_BRIDGE=127.0.0.1:0`, a new token and the
@@ -403,7 +406,15 @@ session per account at a time).
   `restart_needed`. The launcher passes no `OPENAC_AGENT_*` and
   `OPENAC_LAUNCHER_*` variable of its own on to its clients.
 - `client.send` types a line into a client's console, which can be any
-  command: it also needs `command` as the access in the game.
+  command: it also needs `command` as the access in the game. So does
+  `logon_commands.set`.
+- A login carries the account's password, so a program cannot choose where
+  one goes: `server.add` adds the server without the saved accounts (the
+  window gives a new server all of them), and `server.edit` refuses another
+  host or port for a server that has accounts. The player does either in the
+  launcher.
+- `plugin.install` takes `zip` as the whole path of a `.zip` on this
+  computer; network paths and network drives are refused unopened.
 - `account.remove`, `server.remove`, `character.remove`, `profile.delete`,
   `plugin.remove` and `update.install` answer what they would do (`confirm`)
   until called with `confirm: true`. `plugin.install` and `plugin.update`

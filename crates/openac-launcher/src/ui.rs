@@ -957,7 +957,7 @@ fn account_row(
         });
         cells[5] = grid_cell(ui, columns.cell(5, y), centered, |ui| {
             let size = Vec2::new(ui.available_width(), CONTROL_HEIGHT);
-            if row.is_active() {
+            if row.is_active() || row.is_restarting {
                 let stop = egui::Button::new("Stop").min_size(size);
                 if ui.add_enabled(state.can_stop, stop).clicked() {
                     act(RowAction::Stop);
@@ -2474,7 +2474,10 @@ fn agent_access(panel: &mut AgentAccessPanel, ui: &mut Ui) {
     let switch = egui::Checkbox::new(&mut on, "Allow AI agent");
     if ui
         .add_enabled(by_environment.is_none(), switch)
-        .on_hover_text("Off, no program can use the launcher or its clients this way")
+        .on_hover_text(
+            "Off, no program uses the launcher this way, and clients started from then on let none \
+             in. A client already running keeps its connection until it is restarted or stopped",
+        )
         .changed()
     {
         panel.set_enabled(on);

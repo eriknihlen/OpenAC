@@ -96,6 +96,8 @@ struct Fake {
     /// The profile list; the snapshot adds the tags in use, as the store
     /// does.
     profiles: Mutex<Vec<String>>,
+    /// The accounts that are restarting.
+    restarting: Mutex<Vec<(String, String)>>,
     /// Each character profile edit: server, account, character, profiles.
     character_profile_updates: Mutex<Vec<CharacterProfileUpdate>>,
 }
@@ -235,6 +237,9 @@ impl Fake {
 }
 
 impl Orchestration for Fake {
+    fn restarting_accounts(&self) -> Vec<(String, String)> {
+        self.restarting.lock().unwrap().clone()
+    }
     fn subscribe(&self, listener: StateChangedListener) {
         self.listeners.lock().unwrap().push(listener);
     }
@@ -6661,7 +6666,82 @@ fn the_api_installs_the_update_the_window_would() {
 }
 
 #[test]
-fn no_update_is_installed_over_a_client_that_restarts_or_runs() {
+fn no_update_is_installed_over_a_client_that_is_restarting() {
+    let feed = UpdateFeed::new(true);
+    let fake = batch();
+    let mut window = feed.window(&fake, "2.0.0", None);
+    startup_check(&mut window);
+    // Down between its two sessions: nothing runs.
+    *fake.restarting.lock().unwrap() = vec![("One".into(), "Alice".into())];
+    let (done, _) = told();
+    assert!(window.begin_update_install(done).is_err());
+    window.review_update();
+    window.install_update();
+    window.poll();
+    assert_eq!(feed.installed_client(), None);
+    fake.restarting.lock().unwrap().clear();
+    let (done, _) = told();
+    window.begin_update_install(done).unwrap();
+    window.poll();
+    assert_eq!(feed.installed_client().as_deref(), Some("2.0.0"));
+}
+
+#[test]
+fn an_options_dialog_does_not_save_over_a_change_made_meanwhile() {
+    let fake = batch();
+    let mut window = create_started(&fake);
+    let account = |change: &dyn Fn(&mut LauncherAccountSnapshot)| {
+        let mut servers = fake.servers.lock().unwrap();
+        let alice = servers
+            .iter_mut()
+            .filter(|server| server.name == "One")
+            .flat_map(|server| &mut server.accounts)
+            .find(|account| account.account_name == "Alice")
+            .unwrap();
+        change(alice);
+    };
+    window.open_account_plugins("Alice", "One");
+    account(&|alice| alice.plugins = vec!["someone.else".into()]);
+    window.save_row_options();
+    let why = window.last_error.clone().unwrap_or_default();
+    assert!(why.contains("Close and reopen"), "{why}");
+    assert!(window.is_row_options_open, "nothing typed is lost");
+    assert!(fake.account_plugin_updates.lock().unwrap().is_empty());
+    window.close_active_modal();
+    window.open_account_plugins("Alice", "One");
+    window.save_row_options();
+    assert_eq!(window.last_error, None);
+    assert_eq!(fake.account_plugin_updates.lock().unwrap().len(), 1);
+
+    // A character's: its own plugins, and its profiles.
+    let name = {
+        let servers = fake.servers.lock().unwrap();
+        servers[0].accounts[0].characters[0].name.clone()
+    };
+    window.set_row_character("Alice", "One", &name);
+    for change in [
+        (&|alice: &mut LauncherAccountSnapshot| {
+            alice.characters[0].has_own_plugins = true;
+            alice.characters[0].plugins = vec!["someone.else".into()];
+        }) as &dyn Fn(&mut LauncherAccountSnapshot),
+        &|alice| alice.characters[0].profiles = vec!["Night".into()],
+    ] {
+        window.open_character_plugins("Alice", "One");
+        assert!(window.is_row_options_open);
+        account(change);
+        window.save_row_options();
+        assert!(window.last_error.is_some());
+        assert!(fake.settings_updates.lock().unwrap().is_empty());
+        window.close_active_modal();
+    }
+    window.open_character_plugins("Alice", "One");
+    window.save_row_options();
+    assert_eq!(window.last_error, None);
+    assert_eq!(fake.settings_updates.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn no_update_is_installed_over_a_client_that_runs() {
     let feed = UpdateFeed::new(true);
     let fake = batch();
     let mut window = feed.window(&fake, "2.0.0", None);
