@@ -656,16 +656,26 @@ struct Link {
     gone: Arc<AtomicBool>,
     next_id: u64,
     reading: Option<JoinHandle<()>>,
+    /// Nothing the bridge still says is wanted.
+    left: Arc<AtomicBool>,
 }
+
+/// How long a connection that ends is heard out. A client that hangs keeps
+/// its end open, and must not keep the adapter from its other work.
+const LAST_WORDS: Duration = Duration::from_secs(2);
 
 impl Drop for Link {
     fn drop(&mut self) {
         // The reading thread ends with it: what it still had is kept before
         // the next connection asks for what came after.
         let _ = self.writer.shutdown(std::net::Shutdown::Both);
+        let until = Instant::now() + LAST_WORDS;
         if let Some(reading) = self.reading.take() {
-            let _ = reading.join();
+            while !reading.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
+        self.left.store(true, Ordering::Release);
     }
 }
 
@@ -680,11 +690,16 @@ impl Link {
         let (answer_to, answers) = mpsc::channel();
         let gone = Arc::new(AtomicBool::new(false));
         let (ears, ended) = (ears.clone(), Arc::clone(&gone));
+        let left = Arc::new(AtomicBool::new(false));
+        let unheard = Arc::clone(&left);
         let reading = std::thread::Builder::new()
             .name("agent-mcp-bridge".into())
             .spawn(move || {
                 for line in BufReader::new(reader).lines() {
                     let Ok(line) = line else { break };
+                    if unheard.load(Ordering::Acquire) {
+                        break;
+                    }
                     let Ok(node) = ac_host::json::parse(line.as_bytes()) else {
                         continue;
                     };
@@ -713,6 +728,7 @@ impl Link {
             gone,
             next_id: 0,
             reading: Some(reading),
+            left,
         };
         let auth = link
             .call("auth", object([("token", text(token))]))
@@ -1547,6 +1563,28 @@ mod tests {
 
     fn adapter_to(address: &str, token: &str) -> Adapter {
         Adapter::new(address, token, Arc::default())
+    }
+
+    /// A client that hangs does not close its end of a connection.
+    #[test]
+    fn a_connection_that_is_not_closed_at_the_other_end_holds_up_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (done, hang) = mpsc::channel::<()>();
+        let bridge = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap();
+            writeln!(writer, r#"{{"jsonrpc":"2.0","id":1,"result":{{}}}}"#).unwrap();
+            let _ = hang.recv();
+        });
+        let (link, _) = Link::open(&address, "t", &Ears::default()).unwrap();
+        let begun = Instant::now();
+        drop(link);
+        assert!(begun.elapsed() < LAST_WORDS + Duration::from_secs(3));
+        done.send(()).unwrap();
+        bridge.join().unwrap();
     }
 
     fn ask(adapter: &mut Adapter, line: &str) -> String {
