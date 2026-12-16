@@ -14,6 +14,7 @@
 //! per event here, so a registry would add indirection and nothing else.
 
 mod administration;
+pub mod agent_command;
 mod catalog;
 mod chat_entry;
 mod contracts;

@@ -796,3 +796,142 @@ fn naming_object_moves_is_asking_for_them() {
     assert!(line.contains(r#""kind":"object.moved""#), "{line}");
     let _ = std::fs::remove_file(&audit);
 }
+
+/// The answer to request `id`, whatever is answered before it.
+fn answer_to(client: &mut Client, id: u64) -> Node {
+    loop {
+        let line = client.line();
+        if member(&line, "id").map(to_line) == Some(id.to_string()) {
+            return line;
+        }
+    }
+}
+
+/// Sends a request without waiting for its answer; its id.
+fn send(client: &mut Client, method: &str, params: &str) -> u64 {
+    client.next += 1;
+    let id = client.next;
+    writeln!(
+        client.writer,
+        r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#
+    )
+    .unwrap();
+    id
+}
+
+#[test]
+fn a_wait_is_answered_by_its_event_while_the_connection_goes_on() {
+    let audit = audit_path("wait");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let ear = heard(&listener).unwrap();
+    let mut client = authenticated(bridge.address);
+    let started = Instant::now();
+    let wait = send(
+        &mut client,
+        "events.wait",
+        r#"{"kinds":["died","level_up"],"timeout":60}"#,
+    );
+    // The connection is read and answered meanwhile.
+    let state = send(&mut client, "state", "{}");
+    let first = client.line();
+    assert_eq!(member(&first, "id").map(to_line), Some(state.to_string()));
+    ear.feed.send(derived("item_gained")).unwrap();
+    ear.feed.send(derived("level_up")).unwrap();
+    let answer = answer_to(&mut client, wait);
+    let events = to_line(member(result(&answer), "events").unwrap());
+    assert!(
+        events.contains(r#""seq":2"#) && events.contains("level_up"),
+        "{events}"
+    );
+    assert!(!events.contains("item_gained"), "{events}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    // What came before the question answers it at once, by its number.
+    let answer = client.call("events.wait", r#"{"kinds":["item_gained"],"after":0}"#);
+    assert_eq!(listed(&answer), [1]);
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn a_wait_ends_empty_when_its_time_is_up_or_another_takes_its_place() {
+    let audit = audit_path("wait-over");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let ear = heard(&listener).unwrap();
+    let mut client = authenticated(bridge.address);
+    let answer = client.call("events.wait", r#"{"kinds":["died"],"timeout":0.2}"#);
+    assert!(listed(&answer).is_empty() && !flag(&answer, "replaced"));
+
+    let first = send(&mut client, "events.wait", r#"{"kinds":["died"]}"#);
+    let second = send(&mut client, "events.wait", r#"{"kinds":["kill"]}"#);
+    let replaced = answer_to(&mut client, first);
+    assert!(listed(&replaced).is_empty() && flag(&replaced, "replaced"));
+    // The first one's event is nobody's now; the second's still comes.
+    ear.feed.send(derived("died")).unwrap();
+    ear.feed.send(derived("kill")).unwrap();
+    assert_eq!(listed(&answer_to(&mut client, second)), [2]);
+
+    for wrong in [
+        "{}",
+        r#"{"kinds":["deaths"]}"#,
+        r#"{"kinds":["died"],"timeout":-1}"#,
+        r#"{"kinds":["died"],"timeout":"long"}"#,
+    ] {
+        let answer = client.call("events.wait", wrong);
+        assert_eq!(error_code(&answer), Some(codes::BAD_PARAMS), "{wrong}");
+    }
+    assert_eq!(
+        wait_patience(Some(&integer(900))).unwrap(),
+        WAIT_LONGEST,
+        "never longer than that"
+    );
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// A wait for object moves has the session tell them, for as long as it
+/// lasts; one whose connection goes leaves nothing behind.
+#[test]
+fn a_wait_asks_the_session_for_what_it_waits_for() {
+    use ac_plugin::abi::world::ObjectChangeKind;
+    let audit = audit_path("wait-moves");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    assert!(!heard(&listener).unwrap().object_updates);
+    let mut client = authenticated(bridge.address);
+    let wait = send(&mut client, "events.wait", r#"{"kinds":["object.moved"]}"#);
+    let ear = heard(&listener).unwrap();
+    assert!(ear.object_updates);
+    ear.feed
+        .send(object_change(ObjectChangeKind::Moved))
+        .unwrap();
+    assert_eq!(listed(&answer_to(&mut client, wait)), [1]);
+    assert!(!heard(&listener).unwrap().object_updates);
+    send(&mut client, "events.wait", r#"{"kinds":["object.moved"]}"#);
+    assert!(heard(&listener).unwrap().object_updates);
+    drop(client);
+    assert!(!heard(&listener).unwrap().object_updates);
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn the_players_hold_is_audited() {
+    let audit = audit_path("hold");
+    let (bridge, listener) = bridge(Access::Act, 10, &audit);
+    let ear = heard(&listener).unwrap();
+    let mut client = authenticated(bridge.address);
+    for (held, by) in [(true, "player"), (false, "player"), (true, "agent")] {
+        ear.feed
+            .send(AgentFeed::Derived {
+                kind: "agent",
+                data: object([("held", boolean(held)), ("changed_by", text(by))]),
+            })
+            .unwrap();
+    }
+    until_newest(&mut client, 3);
+    let written = std::fs::read_to_string(&audit).unwrap();
+    let lines: Vec<&str> = written
+        .lines()
+        .filter(|l| l.contains("by the player"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{written}");
+    assert!(lines[0].contains("paused") && lines[0].contains("alpha"));
+    assert!(lines[1].contains("resumed"));
+    let _ = std::fs::remove_file(&audit);
+}

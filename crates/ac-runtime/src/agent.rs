@@ -21,10 +21,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use ac_host::json::{Member, Node, Value, write_string};
+use ac_host::json::{Member, Node, Value};
 use ac_plugin_abi::Event;
+use ac_plugin_abi::character::AdvancementKind;
 use ac_plugin_abi::combat::{AttackHeight, CombatMode};
 use ac_plugin_abi::magic::SpellList;
+use ac_plugin_abi::navigation::GoToReport;
 use ac_plugin_abi::social::RecallKind;
 use ac_plugin_abi::trade::{TradeEvent, VendorEvent};
 use ac_plugin_abi::world::{ObjectChangeKind, Position, WorldObject};
@@ -40,7 +42,11 @@ pub const TOKEN_VARIABLE: &str = "OPENAC_AGENT_TOKEN";
 /// The version of the request and event vocabulary below. A change that
 /// renames or removes a method, a parameter or a member raises it; adding
 /// one does not.
-pub const AGENT_VOCABULARY_VERSION: u32 = 1;
+///
+/// 2: objects, items, spells and creatures leave out the members that say
+/// nothing ([`lean`]), where version 1 wrote null, 0 or false; `objects`
+/// lists 30 unless asked for more.
+pub const AGENT_VOCABULARY_VERSION: u32 = 2;
 
 /// How much a request may do. Ordered: a connection allowed `Act` may also
 /// read; one allowed `Command` may do everything.
@@ -110,6 +116,16 @@ pub mod codes {
     pub const TIMED_OUT: i32 = -32005;
     /// The method is planned but not offered yet.
     pub const NOT_YET: i32 = -32006;
+    /// The agent is held (by the player, or by itself) and may not act.
+    pub const PAUSED: i32 = -32007;
+    /// No plugin offers the service.
+    pub const NO_SERVICE: i32 = -32008;
+    /// The plugin's service refused the request; the message is its reason.
+    pub const SERVICE_REFUSED: i32 = -32009;
+    /// The plugin failed while answering, or did not answer in time: it is
+    /// stopped, and may have done part of what was asked. Or its answer was
+    /// too large to carry.
+    pub const SERVICE_FAILED: i32 = -32010;
 }
 
 impl AgentError {
@@ -270,6 +286,45 @@ pub enum SpellRef {
     Name(String),
 }
 
+/// What experience or credits are spent on, by id or by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatRef {
+    /// Its id, as `character` lists it.
+    Id(u32),
+    /// Its name, ignoring case.
+    Name(String),
+}
+
+/// Which items an `inventory` request lists.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ItemQuery {
+    /// Only those of this object class (snake case, as answers write it).
+    pub class: Option<String>,
+    /// Only those whose name contains this, ignoring case.
+    pub name: Option<String>,
+    /// At most this many (none: all of them).
+    pub limit: Option<usize>,
+}
+
+/// What an agent asks of the character's fellowship.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FellowshipAct {
+    /// Found one by this name.
+    Create(String),
+    /// Ask a player to join.
+    Recruit(u32),
+    /// Put a member out.
+    Dismiss(u32),
+    /// Leave it.
+    Leave,
+    /// End it (the leader).
+    Disband,
+    /// Make a member its leader.
+    Leader(u32),
+    /// Let anyone recruit, or only the leader.
+    SetOpen(bool),
+}
+
 /// Which objects an `objects` request lists.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectQuery {
@@ -294,8 +349,10 @@ pub enum AgentRequest {
     Objects(ObjectQuery),
     /// One object, whatever it is.
     Object(u32),
+    /// Everything the client holds about one object: its appraisal.
+    Item(u32),
     /// What the character carries and wears.
-    Inventory,
+    Inventory(ItemQuery),
     /// One of the known-spell lists.
     Spells {
         /// Which.
@@ -317,6 +374,18 @@ pub enum AgentRequest {
     Trade,
     /// The tracked contracts (quests).
     Contracts,
+    /// The enchantments on the character.
+    Enchantments,
+    /// One spell of the spell table, known or not.
+    Spell(SpellRef),
+    /// The fellowship and the allegiance.
+    Fellowship,
+    /// The recall destinations the client has learned.
+    Recalls,
+    /// The services the plugins offer.
+    Plugins,
+    /// What a plugin publishes about itself.
+    PluginStatus(String),
 
     /// Select an object.
     Select(u32),
@@ -358,6 +427,31 @@ pub enum AgentRequest {
         /// The equip location mask (0: where the item goes).
         location: u32,
     },
+    /// Take a worn or wielded item off, into the packs.
+    Unequip(u32),
+    /// Put an item (or part of a stack) into one of the character's packs
+    /// or into the open container.
+    MoveItem {
+        /// The item.
+        item: u32,
+        /// The pack (none: the main pack).
+        container: Option<u32>,
+        /// The slot, from 0.
+        slot: i32,
+        /// How many of a stack (0 for all).
+        amount: u32,
+    },
+    /// Put a stack (or part of it) onto another of the same thing.
+    Merge {
+        /// The stack.
+        item: u32,
+        /// The stack it goes onto.
+        into: u32,
+        /// How many (0 for all that fit).
+        amount: u32,
+    },
+    /// Ask the server for an object's appraisal.
+    Appraise(u32),
     /// Open an outside container (a corpse, a chest).
     LootOpen(u32),
     /// Close an outside container.
@@ -388,6 +482,13 @@ pub enum AgentRequest {
     GoTo {
         /// Where to.
         target: GoToTarget,
+        /// How close counts as there, metres.
+        arrival: f32,
+    },
+    /// Walk to an object and up onto its top.
+    StandOn {
+        /// The object.
+        object: u32,
         /// How close counts as there, metres.
         arrival: f32,
     },
@@ -426,6 +527,28 @@ pub enum AgentRequest {
     TradeDecline,
     /// End the trade.
     TradeEnd,
+    /// Raise a stat by ranks, or train a skill.
+    Advance {
+        /// What kind of stat.
+        kind: AdvancementKind,
+        /// Which.
+        stat: StatRef,
+        /// How many ranks (not read for training).
+        ranks: u32,
+        /// Only say what it would cost.
+        preview: bool,
+    },
+    /// Something of the character's fellowship.
+    FellowshipDo(FellowshipAct),
+    /// Call a plugin's service.
+    PluginCall {
+        /// The service's id.
+        service: String,
+        /// The request, a JSON object on one line.
+        request: String,
+    },
+    /// The agent holds itself, or lets go of its own hold.
+    Pause(bool),
     /// Say something aloud.
     Say(String),
     /// Tell a player or creature something.
@@ -463,6 +586,8 @@ pub enum ParamKind {
     Ids,
     /// A list of `{template, count}`.
     Purchases,
+    /// A JSON object of any members.
+    Object,
 }
 
 /// One parameter of a method.
@@ -503,17 +628,24 @@ const fn param(name: &'static str, kind: ParamKind, required: bool, doc: &'stati
 const COMBAT_MODES: &[&str] = &["peace", "melee", "missile", "magic"];
 const HEIGHTS: &[&str] = &["high", "medium", "low"];
 const SPELL_LISTS: &[&str] = &["self_buffs", "attacks", "combat"];
+/// What [`AgentRequest::Advance`] spends on, as the method names it.
+const ADVANCES: &[&str] = &["attribute", "vital", "skill", "train"];
+const FELLOWSHIP_ACTS: &[&str] = &[
+    "create", "recruit", "dismiss", "leave", "disband", "leader", "open", "close",
+];
 const RECALLS: &[&str] = &["lifestone", "marketplace", "house", "mansion", "allegiance"];
 
 /// Every method the session answers, with what it needs. The bridge's own
 /// methods (`auth`, `bridge.info`, `sessions`, `events.subscribe`,
-/// `events.unsubscribe`, `events.replay`) are the host's and not listed here.
+/// `events.unsubscribe`, `events.replay`, `events.wait`) are the host's and
+/// not listed here.
 pub const METHODS: &[Method] = &[
     Method {
         name: "state",
         access: Access::Read,
         doc: "The character (id, name, level, vitals), where it stands, its combat state, \
-              what is selected, busy or open (question, vendor, trade, container) and the walk.",
+              what is selected, busy or open (question, vendor, trade, container), the walk, \
+              and whether the agent is held.",
         params: &[],
     },
     Method {
@@ -549,21 +681,54 @@ pub const METHODS: &[Method] = &[
                 "limit",
                 ParamKind::Integer,
                 false,
-                "At most this many; default 100.",
+                "At most this many; default 30.",
             ),
         ],
     },
     Method {
         name: "object",
         access: Access::Read,
-        doc: "One object the client knows, in the world or in a pack.",
+        doc: "One object the client knows, in the world or in a pack; a door with whether it is \
+              open and, once appraised, locked; a portal with its level limits, once appraised.",
         params: &[param("id", ParamKind::Id, true, "The object id.")],
+    },
+    Method {
+        name: "item",
+        access: Access::Read,
+        doc: "Everything the client holds about an object, by property name: an item's value, \
+              damage, armour, spells and requirements, a creature's health. `appraised` false: \
+              appraise it first, most of it is not known yet.",
+        params: &[param(
+            "id",
+            ParamKind::Id,
+            true,
+            "The object id (a vendor's goods: the template).",
+        )],
     },
     Method {
         name: "inventory",
         access: Access::Read,
         doc: "What the character carries and wears.",
-        params: &[],
+        params: &[
+            param(
+                "name",
+                ParamKind::Text,
+                false,
+                "Only names containing this, ignoring case.",
+            ),
+            param(
+                "class",
+                ParamKind::Text,
+                false,
+                "Only this object class (e.g. melee_weapon, armor, gem).",
+            ),
+            param(
+                "limit",
+                ParamKind::Integer,
+                false,
+                "At most this many; default all.",
+            ),
+        ],
     },
     Method {
         name: "spells",
@@ -637,6 +802,55 @@ pub const METHODS: &[Method] = &[
         params: &[],
     },
     Method {
+        name: "enchantments",
+        access: Access::Read,
+        doc: "The enchantments on the character, good and bad, with the seconds left (missing: it \
+              does not run out).",
+        params: &[],
+    },
+    Method {
+        name: "spell",
+        access: Access::Read,
+        doc: "One spell of the whole spell table: what it does, its cost, whether the character \
+              knows it and carries its components. A name that fits several lists the others.",
+        params: &[
+            param("id", ParamKind::Id, false, "The spell id."),
+            param(
+                "name",
+                ParamKind::Text,
+                false,
+                "Or its name (exact, else the first containing it, known spells first).",
+            ),
+        ],
+    },
+    Method {
+        name: "fellowship",
+        access: Access::Read,
+        doc: "The fellowship with its members' vitals, and the allegiance.",
+        params: &[],
+    },
+    Method {
+        name: "recalls",
+        access: Access::Read,
+        doc: "The recall destinations the client has learned (one that is missing may still \
+              work), and how the last recall asked for was taken.",
+        params: &[],
+    },
+    Method {
+        name: "plugins",
+        access: Access::Read,
+        doc: "The services the running plugins offer: id, owner, description. Call one with \
+              plugin.call.",
+        params: &[],
+    },
+    Method {
+        name: "plugin.status",
+        access: Access::Read,
+        doc: "What a plugin publishes about itself, by key (changes arrive as plugin.status \
+              events).",
+        params: &[param("owner", ParamKind::Text, true, "The plugin's id.")],
+    },
+    Method {
         name: "select",
         access: Access::Act,
         doc: "Select an object.",
@@ -707,6 +921,60 @@ pub const METHODS: &[Method] = &[
                 "Equip location mask; default where it goes.",
             ),
         ],
+    },
+    Method {
+        name: "unequip",
+        access: Access::Act,
+        doc: "Take a worn or wielded item off, into the packs.",
+        params: &[param("item", ParamKind::Id, true, "The item.")],
+    },
+    Method {
+        name: "move_item",
+        access: Access::Act,
+        doc: "Put one of the character's items into one of its packs, or into the open chest.",
+        params: &[
+            param("item", ParamKind::Id, true, "The item."),
+            param(
+                "container",
+                ParamKind::Id,
+                false,
+                "The pack or the open container; default the main pack.",
+            ),
+            param(
+                "slot",
+                ParamKind::Integer,
+                false,
+                "The slot, from 0; default 0.",
+            ),
+            param(
+                "amount",
+                ParamKind::Integer,
+                false,
+                "How many of a stack; default all.",
+            ),
+        ],
+    },
+    Method {
+        name: "merge",
+        access: Access::Act,
+        doc: "Put a stack onto another stack of the same thing.",
+        params: &[
+            param("item", ParamKind::Id, true, "The stack."),
+            param("into", ParamKind::Id, true, "The stack it goes onto."),
+            param(
+                "amount",
+                ParamKind::Integer,
+                false,
+                "How many; default all that fit.",
+            ),
+        ],
+    },
+    Method {
+        name: "appraise",
+        access: Access::Act,
+        doc: "Ask the server for an object's appraisal. The answer arrives as an object.appraised \
+              event (failed true: it could not be appraised); then read item.",
+        params: &[param("id", ParamKind::Id, true, "The object id.")],
     },
     Method {
         name: "loot.open",
@@ -821,6 +1089,20 @@ pub const METHODS: &[Method] = &[
         ],
     },
     Method {
+        name: "stand_on",
+        access: Access::Act,
+        doc: "Walk to an object and up onto its top (a platform, a rock).",
+        params: &[
+            param("id", ParamKind::Id, true, "The object."),
+            param(
+                "arrival",
+                ParamKind::Number,
+                false,
+                "How close counts as there, metres; default 2.5.",
+            ),
+        ],
+    },
+    Method {
         name: "follow",
         access: Access::Act,
         doc: "Follow a player.",
@@ -856,6 +1138,49 @@ pub const METHODS: &[Method] = &[
         access: Access::Act,
         doc: "Recall to the lifestone, marketplace, house, mansion or allegiance hometown.",
         params: &[param("to", ParamKind::Choice(RECALLS), true, "Where.")],
+    },
+    Method {
+        name: "advance",
+        access: Access::Act,
+        doc: "Raise an attribute, a vital or a trained skill by ranks with unassigned experience, \
+              or train a skill with skill credits. preview true only answers the cost.",
+        params: &[
+            param("kind", ParamKind::Choice(ADVANCES), true, "What is raised."),
+            param("id", ParamKind::Id, false, "Its id, as character lists it."),
+            param("name", ParamKind::Text, false, "Or its name."),
+            param(
+                "ranks",
+                ParamKind::Integer,
+                false,
+                "How many ranks; default 1 (not read for train).",
+            ),
+            param(
+                "preview",
+                ParamKind::Bool,
+                false,
+                "Spend nothing, answer the cost; default false.",
+            ),
+        ],
+    },
+    Method {
+        name: "fellowship.do",
+        access: Access::Act,
+        doc: "Found, run or leave a fellowship; a new one shares experience.",
+        params: &[
+            param(
+                "action",
+                ParamKind::Choice(FELLOWSHIP_ACTS),
+                true,
+                "What. open lets anyone recruit, close only the leader.",
+            ),
+            param(
+                "id",
+                ParamKind::Id,
+                false,
+                "The player, for recruit, dismiss and leader.",
+            ),
+            param("name", ParamKind::Text, false, "The name, for create."),
+        ],
     },
     Method {
         name: "answer",
@@ -932,6 +1257,33 @@ pub const METHODS: &[Method] = &[
             param("id", ParamKind::Id, true, "Who."),
             param("text", ParamKind::Text, true, "What."),
         ],
+    },
+    Method {
+        name: "plugin.call",
+        access: Access::Act,
+        doc: "Call a plugin's service (plugins lists them) and get its answer. What a service \
+              takes is the plugin's own; its description says, and many answer {\"op\":\"help\"}.",
+        params: &[
+            param(
+                "service",
+                ParamKind::Text,
+                true,
+                "The service's id, <plugin id>/<name>.",
+            ),
+            param("request", ParamKind::Object, true, "A JSON object."),
+        ],
+    },
+    Method {
+        name: "agent.pause",
+        access: Access::Act,
+        doc: "Hold yourself: your attack and walk end, and actions are refused until you let go. \
+              This never lifts the player's own hold (/agent pause).",
+        params: &[param(
+            "paused",
+            ParamKind::Bool,
+            true,
+            "True holds, false lets go.",
+        )],
     },
     Method {
         name: "command",
@@ -1045,11 +1397,50 @@ impl<'a> Params<'a> {
         }
     }
 
-    /// How many of a list at most.
-    fn limit(&self) -> Result<usize, AgentError> {
-        self.integer("limit")?.map_or(Ok(100), |limit| {
-            usize::try_from(limit).map_err(|_| AgentError::bad_params("limit must not be negative"))
-        })
+    /// How many of a list at most, when it is said.
+    fn limit(&self) -> Result<Option<usize>, AgentError> {
+        self.integer("limit")?
+            .map(|limit| {
+                usize::try_from(limit)
+                    .map_err(|_| AgentError::bad_params("limit must not be negative"))
+            })
+            .transpose()
+    }
+
+    /// An object class, as answers write it.
+    fn class(&self) -> Result<Option<String>, AgentError> {
+        Ok(self.text("class")?.map(|c| c.trim().to_ascii_lowercase()))
+    }
+
+    /// Something named by its id in `id`, or else by its `name`.
+    fn id_or_name<T>(
+        &self,
+        id: &str,
+        by_id: impl FnOnce(u32) -> T,
+        by_name: impl FnOnce(String) -> T,
+    ) -> Result<T, AgentError> {
+        match (self.id(id)?, self.text("name")?) {
+            (Some(id), None) => Ok(by_id(id)),
+            (None, Some(name)) if !name.trim().is_empty() => Ok(by_name(name)),
+            _ => Err(AgentError::bad_params(format!(
+                "give {id} or name, not both"
+            ))),
+        }
+    }
+
+    /// Which of `all` is named.
+    fn required_choice(
+        &self,
+        name: &str,
+        all: &'static [&'static str],
+    ) -> Result<&'static str, AgentError> {
+        let given = self.required_text(name)?;
+        all.iter()
+            .copied()
+            .find(|one| one.eq_ignore_ascii_case(given.trim()))
+            .ok_or_else(|| {
+                AgentError::bad_params(format!("{name} must be one of {}", all.join(", ")))
+            })
     }
 
     fn distance(&self, name: &str, default: f32) -> Result<f32, AgentError> {
@@ -1126,18 +1517,23 @@ impl AgentRequest {
             "character" => Self::Character,
             "objects" => Self::Objects(ObjectQuery {
                 max_distance: p.distance("max_distance", 60.0)?,
-                class: p.text("class")?.map(|c| c.trim().to_ascii_lowercase()),
+                class: p.class()?,
+                name: p.text("name")?,
+                limit: p.limit()?.unwrap_or(30),
+            }),
+            "object" => Self::Object(p.required_id("id")?),
+            "item" => Self::Item(p.required_id("id")?),
+            "inventory" => Self::Inventory(ItemQuery {
+                class: p.class()?,
                 name: p.text("name")?,
                 limit: p.limit()?,
             }),
-            "object" => Self::Object(p.required_id("id")?),
-            "inventory" => Self::Inventory,
             "spells" => Self::Spells {
                 list: p
                     .choice("list", SpellList::ALL)?
                     .unwrap_or(SpellList::SelfBuffs),
                 name: p.text("name")?,
-                limit: p.limit()?,
+                limit: p.limit()?.unwrap_or(100),
             },
             "hostiles" => Self::Hostiles(p.distance("max_distance", 40.0)?),
             "corpses" => Self::Corpses(p.distance("max_distance", 40.0)?),
@@ -1145,6 +1541,12 @@ impl AgentRequest {
             "vendor" => Self::Vendor,
             "trade" => Self::Trade,
             "contracts" => Self::Contracts,
+            "enchantments" => Self::Enchantments,
+            "spell" => Self::Spell(p.id_or_name("id", SpellRef::Id, SpellRef::Name)?),
+            "fellowship" => Self::Fellowship,
+            "recalls" => Self::Recalls,
+            "plugins" => Self::Plugins,
+            "plugin.status" => Self::PluginStatus(p.required_text("owner")?),
             "select" => Self::Select(p.required_id("id")?),
             "use" => Self::Use {
                 object: p.required_id("id")?,
@@ -1167,6 +1569,20 @@ impl AgentRequest {
                 item: p.required_id("item")?,
                 location: p.amount("location")?,
             },
+            "unequip" => Self::Unequip(p.required_id("item")?),
+            "move_item" => Self::MoveItem {
+                item: p.required_id("item")?,
+                container: p.id("container")?,
+                slot: i32::try_from(p.amount("slot")?)
+                    .map_err(|_| AgentError::bad_params("slot is too large"))?,
+                amount: p.amount("amount")?,
+            },
+            "merge" => Self::Merge {
+                item: p.required_id("item")?,
+                into: p.required_id("into")?,
+                amount: p.amount("amount")?,
+            },
+            "appraise" => Self::Appraise(p.required_id("id")?),
             "loot.open" => Self::LootOpen(p.required_id("id")?),
             "loot.close" => Self::LootClose(p.required_id("id")?),
             "combat.mode" => {
@@ -1192,11 +1608,7 @@ impl AgentRequest {
             }
             "attack.stop" => Self::StopAttack,
             "cast" => Self::Cast {
-                spell: match (p.id("spell")?, p.text("name")?) {
-                    (Some(id), None) => SpellRef::Id(id),
-                    (None, Some(name)) if !name.trim().is_empty() => SpellRef::Name(name),
-                    _ => return Err(AgentError::bad_params("give spell or name, not both")),
-                },
+                spell: p.id_or_name("spell", SpellRef::Id, SpellRef::Name)?,
                 target: p.id("target")?,
             },
             "go_to" => {
@@ -1218,6 +1630,10 @@ impl AgentRequest {
                 };
                 Self::GoTo { target, arrival }
             }
+            "stand_on" => Self::StandOn {
+                object: p.required_id("id")?,
+                arrival: p.distance("arrival", 2.5)?,
+            },
             "follow" => Self::Follow {
                 player: p.required_id("id")?,
                 distance: p.distance("distance", 3.0)?,
@@ -1233,6 +1649,37 @@ impl AgentRequest {
             "recall" => Self::Recall(
                 p.choice("to", RecallKind::ALL)?
                     .ok_or_else(|| AgentError::bad_params("to is required"))?,
+            ),
+            "advance" => Self::Advance {
+                kind: match p.required_choice("kind", ADVANCES)? {
+                    "attribute" => AdvancementKind::Attribute,
+                    "vital" => AdvancementKind::Vital,
+                    "skill" => AdvancementKind::Skill,
+                    _ => AdvancementKind::TrainSkill,
+                },
+                stat: p.id_or_name("id", StatRef::Id, StatRef::Name)?,
+                ranks: p.integer("ranks")?.map_or(Ok(1), |ranks| {
+                    u32::try_from(ranks)
+                        .ok()
+                        .filter(|ranks| *ranks > 0)
+                        .ok_or_else(|| AgentError::bad_params("ranks must be 1 or more"))
+                })?,
+                preview: p.boolean("preview")?.unwrap_or(false),
+            },
+            "fellowship.do" => Self::FellowshipDo(fellowship_act(&p)?),
+            "plugin.call" => {
+                let request = p
+                    .get("request")
+                    .filter(|r| matches!(r.value, Value::Object(_)))
+                    .ok_or_else(|| AgentError::bad_params("request must be an object"))?;
+                Self::PluginCall {
+                    service: p.required_text("service")?,
+                    request: to_line(request),
+                }
+            }
+            "agent.pause" => Self::Pause(
+                p.boolean("paused")?
+                    .ok_or_else(|| AgentError::bad_params("paused is required"))?,
             ),
             "answer" => Self::Answer {
                 accept: p
@@ -1281,14 +1728,19 @@ impl AgentRequest {
         })
     }
 
-    /// Whether it only ends what is under way. Such a request is never
-    /// refused for the action budget: an agent that has spent it must still
-    /// be able to stop.
+    /// Whether it only ends what is under way, or is the agent's own hold.
+    /// Such a request is never refused for the action budget nor while the
+    /// agent is held: an agent must always be able to stop.
     #[must_use]
     pub fn only_stops(&self) -> bool {
         matches!(
             self,
-            Self::Stop | Self::StopAttack | Self::TradeDecline | Self::TradeEnd | Self::LetGo
+            Self::Stop
+                | Self::StopAttack
+                | Self::TradeDecline
+                | Self::TradeEnd
+                | Self::Pause(_)
+                | Self::LetGo
         )
     }
 
@@ -1300,18 +1752,53 @@ impl AgentRequest {
             | Self::Character
             | Self::Objects(_)
             | Self::Object(_)
-            | Self::Inventory
+            | Self::Item(_)
+            | Self::Inventory(_)
             | Self::Spells { .. }
             | Self::Hostiles(_)
             | Self::Corpses(_)
             | Self::LootContents
             | Self::Vendor
             | Self::Trade
-            | Self::Contracts => Access::Read,
+            | Self::Contracts
+            | Self::Enchantments
+            | Self::Spell(_)
+            | Self::Fellowship
+            | Self::Recalls
+            | Self::Plugins
+            | Self::PluginStatus(_) => Access::Read,
             Self::Command(_) => Access::Command,
             _ => Access::Act,
         }
     }
+}
+
+/// What `fellowship.do` asks. A parameter the action does not read is a
+/// mistake worth saying.
+fn fellowship_act(p: &Params<'_>) -> Result<FellowshipAct, AgentError> {
+    let action = p.required_choice("action", FELLOWSHIP_ACTS)?;
+    let name = p.text("name")?.filter(|name| !name.trim().is_empty());
+    Ok(match (action, p.id("id")?, name) {
+        ("create", None, Some(name)) => FellowshipAct::Create(name),
+        ("create", ..) => return Err(AgentError::bad_params("create takes a name and no id")),
+        ("recruit", Some(id), None) => FellowshipAct::Recruit(id),
+        ("dismiss", Some(id), None) => FellowshipAct::Dismiss(id),
+        ("leader", Some(id), None) => FellowshipAct::Leader(id),
+        ("recruit" | "dismiss" | "leader", ..) => {
+            return Err(AgentError::bad_params(format!(
+                "{action} takes an id and no name"
+            )));
+        }
+        ("leave", None, None) => FellowshipAct::Leave,
+        ("disband", None, None) => FellowshipAct::Disband,
+        ("open", None, None) => FellowshipAct::SetOpen(true),
+        ("close", None, None) => FellowshipAct::SetOpen(false),
+        _ => {
+            return Err(AgentError::bad_params(format!(
+                "{action} takes neither id nor name"
+            )));
+        }
+    })
 }
 
 fn ids(node: Option<&Node>, name: &str) -> Result<Vec<u32>, AgentError> {
@@ -1391,6 +1878,22 @@ pub fn number32(value: f32) -> Node {
     }
 }
 
+/// A number to so many `decimals`; `null` when it is not finite. Digits
+/// nobody acts on only make an answer longer.
+#[must_use]
+pub fn rounded(value: f64, decimals: i32) -> Node {
+    let scale = 10f64.powi(decimals);
+    let value = (value * scale).round() / scale;
+    // Not minus zero.
+    number(if value == 0.0 { 0.0 } else { value })
+}
+
+/// A distance in metres, to the centimetre; `null` when it is not finite.
+#[must_use]
+pub fn metres(value: f32) -> Node {
+    rounded(f64::from(value), 2)
+}
+
 /// Text.
 #[must_use]
 pub fn text(value: &str) -> Node {
@@ -1430,6 +1933,28 @@ pub fn object<'a>(members: impl IntoIterator<Item = (&'a str, Node)>) -> Node {
     ))
 }
 
+/// An object without the members that say nothing (null, 0, false, empty
+/// text, an empty list), so a long list stays short: in such an answer a
+/// missing member means none, no or 0. Those in `told` are kept whenever
+/// they are known, as their 0 says something (a distance of 0 is not an
+/// unknown one).
+#[must_use]
+pub fn lean<'a>(members: impl IntoIterator<Item = (&'a str, Node)>, told: &[&str]) -> Node {
+    object(
+        members
+            .into_iter()
+            .filter(|(name, node)| match &node.value {
+                Value::Null => false,
+                _ if told.contains(name) => true,
+                Value::Bool(value) => *value,
+                Value::Number(raw) => raw.parse::<f64>() != Ok(0.0),
+                Value::String(value) => !value.is_empty(),
+                Value::Array(items) => !items.is_empty(),
+                Value::Object(members) => !members.is_empty(),
+            }),
+    )
+}
+
 fn value_at() -> ac_host::json::Position {
     ac_host::json::Position { line: 0, column: 0 }
 }
@@ -1448,7 +1973,7 @@ fn write_compact(out: &mut String, node: &Node) {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(raw) => out.push_str(raw),
-        Value::String(text) => write_string(out, text),
+        Value::String(text) => write_text(out, text),
         Value::Array(items) => {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
@@ -1465,13 +1990,33 @@ fn write_compact(out: &mut String, node: &Node) {
                 if i > 0 {
                     out.push(',');
                 }
-                write_string(out, &member.name);
+                write_text(out, &member.name);
                 out.push(':');
                 write_compact(out, &member.value);
             }
             out.push('}');
         }
     }
+}
+
+/// Text as JSON writes it, only what must be escaped escaped: names and
+/// chat are full of apostrophes and plus signs, and an agent reads them.
+fn write_text(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// An id as `0x` and eight hex digits, beside the number, for people
@@ -1485,6 +2030,11 @@ pub fn hex(id: u32) -> String {
 
 // --- Shared projections ------------------------------------------------------
 
+/// A map coordinate, to a quarter of a centimetre.
+fn map_units(value: f64) -> Node {
+    rounded(value, 5)
+}
+
 /// A map position as answers write it: the cell (and its landblock), map
 /// coordinates (units of 240 metres), the heading, indoors or out.
 #[must_use]
@@ -1492,10 +2042,10 @@ pub fn position_json(p: &Position) -> Node {
     object([
         ("cell", integer(p.cell_id)),
         ("landblock", integer(p.cell_id >> 16)),
-        ("east_west", number(p.east_west)),
-        ("north_south", number(p.north_south)),
-        ("elevation", number(p.elevation)),
-        ("heading", number32(p.heading_degrees)),
+        ("east_west", map_units(p.east_west)),
+        ("north_south", map_units(p.north_south)),
+        ("elevation", map_units(p.elevation)),
+        ("heading", rounded(f64::from(p.heading_degrees), 1)),
         ("outdoor", boolean(p.is_outdoor)),
     ])
 }
@@ -1503,23 +2053,52 @@ pub fn position_json(p: &Position) -> Node {
 /// An object as an `objects` answer or an event lists it.
 #[must_use]
 pub fn world_object_json(o: &WorldObject, distance: Option<f32>) -> Node {
-    object([
-        ("id", integer(o.object_id)),
-        ("name", text(&o.name)),
-        ("class", name(o.object_class)),
-        ("wcid", integer(o.weenie_class_id)),
-        ("distance", optional(distance, number32)),
-        ("position", optional(o.position.as_ref(), position_json)),
-        ("container", integer(o.container_id)),
-        ("wielder", integer(o.wielder_id)),
-        ("owned", boolean(o.is_owned)),
-        ("stack", integer(o.stack_size)),
-        ("door_open", boolean(o.is_door_open)),
-        (
-            "portal_destination",
-            optional(o.portal_destination.as_deref(), text),
-        ),
-    ])
+    lean(
+        [
+            ("id", integer(o.object_id)),
+            ("name", text(&o.name)),
+            ("class", name(o.object_class)),
+            ("wcid", integer(o.weenie_class_id)),
+            ("distance", optional(distance, metres)),
+            ("position", optional(o.position.as_ref(), position_json)),
+            ("container", integer(o.container_id)),
+            ("wielder", integer(o.wielder_id)),
+            ("owned", boolean(o.is_owned)),
+            ("stack", integer(o.stack_size)),
+            ("door_open", boolean(o.is_door_open)),
+            (
+                "portal_destination",
+                optional(o.portal_destination.as_deref(), text),
+            ),
+            (
+                "portal_minimum_level",
+                optional(o.portal_minimum_level, integer),
+            ),
+            (
+                "portal_maximum_level",
+                optional(o.portal_maximum_level, integer),
+            ),
+        ],
+        &["distance"],
+    )
+}
+
+/// A walk's members: how it stands and, once it is blocked, what stopped
+/// it.
+#[must_use]
+pub fn walk_members(r: &GoToReport) -> [(&'static str, Node); 10] {
+    [
+        ("state", name(r.state)),
+        ("id", integer(r.object_id)),
+        ("remaining", metres(r.remaining_meters)),
+        ("replans", integer(r.replans)),
+        ("reason", optional(r.reason.as_deref(), text)),
+        ("blocked_by", integer(r.blocked_by_object_id)),
+        ("blocked_by_struck", boolean(r.blocked_by_object_struck)),
+        ("blocked_by_cell", integer(r.blocked_by_cell_id)),
+        ("server_corrections", integer(r.server_corrections)),
+        ("owner", optional(r.owner.as_deref(), text)),
+    ]
 }
 
 // --- Events --------------------------------------------------------------------
@@ -1604,7 +2183,8 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
     ),
     (
         "object.appraised",
-        "An object's appraisal arrived: id, object.",
+        "The answer to an appraisal arrived: id, object (read item for the rest); failed true: \
+         it could not be appraised.",
     ),
     (
         "object.updated",
@@ -1650,7 +2230,10 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
     ),
     (
         "navigation",
-        "A walk changed state: state, id, remaining, replans, reason, blocked_by, owner.",
+        "A walk changed state: state, id, remaining, replans, reason, owner; of a blocked one \
+         also what stopped it: blocked_by (an object: run into when blocked_by_struck, else only \
+         beside the spot), blocked_by_cell (a wall or other fixed thing in that cell), \
+         server_corrections (how often the server put the character elsewhere).",
     ),
     (
         "experience",
@@ -1765,8 +2348,18 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
     ),
     (
         "stuck",
-        "A walk failed (no route, blocked, lost) or replanned three times: walk, state, \
-         replans, reason, blocked_by, remaining, owner.",
+        "A walk failed (no route, blocked, lost) or replanned three times: walk (its number), \
+         and the members of navigation.",
+    ),
+    (
+        "plugin.status",
+        "A value a plugin publishes about itself changed (told at most once a second): owner, \
+         key, value (null: withdrawn; text, or JSON where the plugin wrote an object or a list).",
+    ),
+    (
+        "agent",
+        "The agent was held or let go (/agent pause, agent.pause): held, by (player or agent), \
+         why, changed_by.",
     ),
 ];
 
@@ -1956,15 +2549,7 @@ fn plugin_event(event: &Event) -> Option<Node> {
         ]),
         Event::Trade(t) => trade_event(t),
         Event::Vendor(v) => vendor_event(v),
-        Event::NavigationChanged(r) => object([
-            ("state", name(r.state)),
-            ("id", integer(r.object_id)),
-            ("remaining", number32(r.remaining_meters)),
-            ("replans", integer(r.replans)),
-            ("reason", optional(r.reason.as_deref(), text)),
-            ("blocked_by", integer(r.blocked_by_object_id)),
-            ("owner", optional(r.owner.as_deref(), text)),
-        ]),
+        Event::NavigationChanged(r) => object(walk_members(r)),
         Event::ExperienceChanged(x) => optional(x.as_ref(), |x| {
             object([
                 ("total", integer(x.total)),
@@ -2002,14 +2587,19 @@ mod tests {
                         ParamKind::Choice(names) => format!("\"{}\"", names[0]),
                         ParamKind::Ids => "[1]".to_owned(),
                         ParamKind::Purchases => "[{\"template\":1,\"count\":2}]".to_owned(),
+                        ParamKind::Object => "{\"op\":\"help\"}".to_owned(),
                     };
                     format!("\"{}\":{value}", p.name)
                 })
                 .collect();
             let params = format!("{{{}}}", members.join(","));
             let request = parse(method.name, &params);
-            // `cast` and `go_to` take one of two parameters, none required.
-            if matches!(method.name, "cast" | "go_to") {
+            // These take one of two parameters, neither required alone.
+            if matches!(
+                method.name,
+                "cast" | "go_to" | "spell" | "advance" | "fellowship.do"
+            ) {
+                assert!(request.is_err(), "{}", method.name);
                 continue;
             }
             let request = request.unwrap_or_else(|e| panic!("{}: {e}", method.name));
@@ -2099,12 +2689,119 @@ mod tests {
                 max_distance: 60.0,
                 class: None,
                 name: None,
-                limit: 100
+                limit: 30
             })
         );
         assert_eq!(
             parse("face", r#"{"heading":-90}"#).unwrap(),
             AgentRequest::Face(270.0)
+        );
+    }
+
+    #[test]
+    fn an_advance_names_its_stat_one_way_and_raises_one_rank_by_default() {
+        assert_eq!(
+            parse("advance", r#"{"kind":"train","name":"Arcane Lore"}"#).unwrap(),
+            AgentRequest::Advance {
+                kind: AdvancementKind::TrainSkill,
+                stat: StatRef::Name("Arcane Lore".into()),
+                ranks: 1,
+                preview: false
+            }
+        );
+        for wrong in [
+            r#"{"kind":"skill"}"#,
+            r#"{"kind":"skill","id":6,"name":"Melee Defense"}"#,
+            r#"{"kind":"luck","id":6}"#,
+            r#"{"kind":"skill","id":6,"ranks":0}"#,
+        ] {
+            let error = parse("advance", wrong).unwrap_err();
+            assert_eq!(error.code, codes::BAD_PARAMS, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_fellowship_act_takes_what_it_reads_and_nothing_else() {
+        let act = |params: &str| parse("fellowship.do", params);
+        for (params, read) in [
+            (
+                r#"{"action":"create","name":"Friends"}"#,
+                FellowshipAct::Create("Friends".into()),
+            ),
+            (r#"{"action":"recruit","id":7}"#, FellowshipAct::Recruit(7)),
+            (r#"{"action":"close"}"#, FellowshipAct::SetOpen(false)),
+        ] {
+            assert_eq!(act(params).unwrap(), AgentRequest::FellowshipDo(read));
+        }
+        for wrong in [
+            r#"{"action":"create"}"#,
+            r#"{"action":"dismiss","name":"Bob"}"#,
+            r#"{"action":"leave","id":7}"#,
+            r#"{"action":"dance"}"#,
+        ] {
+            assert!(act(wrong).is_err(), "{wrong}");
+        }
+        // Each action listed is one the reader knows.
+        for action in FELLOWSHIP_ACTS {
+            let readable = ["", r#","id":7"#, r#","name":"x""#]
+                .iter()
+                .any(|rest| act(&format!(r#"{{"action":"{action}"{rest}}}"#)).is_ok());
+            assert!(readable, "{action}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_call_carries_a_json_object_on_one_line() {
+        let params = r#"{"service":"a.b/c", "request": {"op": "go",  "to": [1, 2.50]}}"#;
+        assert_eq!(
+            parse("plugin.call", params).unwrap(),
+            AgentRequest::PluginCall {
+                service: "a.b/c".into(),
+                request: r#"{"op":"go","to":[1,2.50]}"#.into()
+            }
+        );
+        assert!(parse("plugin.call", r#"{"service":"a.b/c","request":"help"}"#).is_err());
+        assert!(parse("plugin.call", r#"{"service":"a.b/c"}"#).is_err());
+    }
+
+    #[test]
+    fn numbers_are_rounded_and_what_says_nothing_is_left_out() {
+        assert_eq!(to_line(&metres(12.345_678)), "12.35");
+        assert_eq!(to_line(&metres(-0.001)), "0");
+        assert_eq!(to_line(&metres(f32::INFINITY)), "null");
+        assert_eq!(to_line(&rounded(-42.123_456_789, 5)), "-42.12346");
+        let node = lean(
+            [
+                ("id", integer(7)),
+                ("distance", integer(0)),
+                ("health", null()),
+                ("stack", integer(0)),
+                ("owned", boolean(false)),
+                ("name", text("")),
+                ("spells", array([])),
+                ("angle", number(0.5)),
+            ],
+            &["distance", "health"],
+        );
+        assert_eq!(to_line(&node), r#"{"id":7,"distance":0,"angle":0.5}"#);
+    }
+
+    #[test]
+    fn a_blocked_walk_says_what_stopped_it() {
+        let report = GoToReport {
+            state: ac_plugin_abi::navigation::GoToState::Blocked,
+            object_id: 5,
+            remaining_meters: 4.567,
+            blocked_by_object_id: 9,
+            blocked_by_cell_id: 0x0007_0145,
+            server_corrections: 2,
+            blocked_by_object_struck: true,
+            ..GoToReport::default()
+        };
+        let feed = AgentFeed::Plugin(Box::new(Event::NavigationChanged(report)));
+        assert_eq!(
+            to_line(&feed_event(&feed, &EventFilter::default()).unwrap().1),
+            r#"{"state":"blocked","id":5,"remaining":4.57,"replans":0,"reason":null,"blocked_by":9,"blocked_by_struck":true,"blocked_by_cell":459077,"server_corrections":2,"owner":null}"#
         );
     }
 
@@ -2177,6 +2874,12 @@ mod tests {
             to_line(&node),
             r#"{"a":-5,"b":[true,null,0.5],"c":"say \"hi\"\n","d":null,"e":0.1}"#
         );
+        // Plain signs and other alphabets stay as they are.
+        let said = "+Horan's \\ caf\u{e9} \u{1}\t";
+        let written = to_line(&text(said));
+        assert_eq!(written, "\"+Horan's \\\\ caf\u{e9} \\u0001\\t\"");
+        let read = ac_host::json::parse(written.as_bytes()).unwrap();
+        assert_eq!(read.value, Value::String(said.into()));
         // What is written reads back.
         assert!(ac_host::json::parse(to_line(&node).as_bytes()).is_ok());
     }
@@ -2196,6 +2899,8 @@ mod tests {
         for method in ["stop", "attack.stop", "trade.decline", "trade.end"] {
             assert!(parse(method, "{}").unwrap().only_stops(), "{method}");
         }
+        let pause = parse("agent.pause", r#"{"paused":true}"#).unwrap();
+        assert!(pause.only_stops());
         assert!(!parse("attack", r#"{"target":1}"#).unwrap().only_stops());
     }
 

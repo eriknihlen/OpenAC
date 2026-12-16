@@ -936,6 +936,44 @@ impl PluginBinding<'_> {
         })
     }
 
+    /// Take a worn or wielded item off, into the pack with room for it.
+    pub(super) fn equipment_unequip(&mut self, object_id: u32) -> EquipmentResult {
+        let because = |status, why: &str| EquipmentResult {
+            status,
+            notice: Some(why.to_owned()),
+        };
+        if !self.in_world() {
+            return EquipmentResult::default();
+        }
+        let player = self.player();
+        let worn =
+            self.state.world.item(object_id).is_some_and(|i| {
+                i.wielder_id == player && i.currently_equipped_location.bits() != 0
+            });
+        if !worn {
+            return because(
+                EquipmentStatus::InvalidItem,
+                "the character does not wear or wield it",
+            );
+        }
+        let _ = self.state.inventory.take_backpack_placement();
+        let ran = self.run_equip(ItemCommand::Unwield(ObjectRef::Guid(object_id)));
+        // As when picking up: an ending that sent nothing is no start.
+        match self.state.inventory.take_backpack_placement() {
+            Some(BackpackPlacement::NoRoom) => {
+                because(EquipmentStatus::Refused, "no pack has room for it")
+            }
+            Some(BackpackPlacement::AlreadyPending) => because(
+                EquipmentStatus::Busy,
+                "another item is still on its way into a pack",
+            ),
+            Some(BackpackPlacement::NotDispatched) => {
+                because(EquipmentStatus::Refused, "it was not sent")
+            }
+            Some(BackpackPlacement::Sent) | None => ran,
+        }
+    }
+
     /// Wield an item in the off hand (OpenAC `EquipSecondary`).
     pub(super) fn equipment_equip_secondary(&mut self, object_id: u32) -> EquipmentResult {
         let answer = |status| EquipmentResult {

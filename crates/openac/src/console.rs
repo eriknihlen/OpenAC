@@ -2153,7 +2153,8 @@ pub const HELP: &str = "console: /objects, /time, /contracts, /journal, /window,
      train|spec|untrain|look|shade|town|name|slot|finish [confirm]|ack|random]; \
      movement: /walk|/run [back] [secs|<n>m], /strafe left|right [secs], /turn [left|right] <deg>, /turn to <heading>, \
      /jump [power], /stop, /autorun, /posture ready|sit|crouch|sleep, /where; \
-     walks: /nav go to|stand on|follow|stop|status|debug, /motor walk|run|strafe|turn|jump|stop|status \
+     walks: /nav go to|stand on|follow|stop|status|debug, /motor walk|run|strafe|turn|jump|stop|status; \
+     the agent bridge's agent: /agent pause|resume \
      (objects by 0xguid, \"quoted name\" or me); with several sessions \
      /sessions, /session <id> and @<id> <line>; anything else is typed into the chat box \
      (/say, /tell, /r, /f, /emote, /friends, /squelch, /log, @server commands, ...)";
@@ -2171,6 +2172,8 @@ mod tests {
             "/tell Bob, hi",
             "/r back",
             "/f group",
+            // The session's own, read there before any plugin sees it.
+            "/agent pause",
             "@acehelp",
         ] {
             assert_eq!(

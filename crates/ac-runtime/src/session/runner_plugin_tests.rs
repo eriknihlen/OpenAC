@@ -643,3 +643,141 @@ fn a_window_attaching_mid_run_shows_the_plugins_panel() {
             .any(|(_, m)| m.starts_with("uidemo stop: ticks="))
     );
 }
+
+/// An agent's request, answered by the session.
+fn ask(
+    commands: &mpsc::Sender<SessionCommand>,
+    method: &str,
+    params: &str,
+) -> crate::agent::AgentReply {
+    let params = ac_host::json::parse(params.as_bytes()).unwrap();
+    let request = crate::agent::AgentRequest::parse(method, Some(&params)).unwrap();
+    let (call, asker) = crate::agent::AgentCall::new(request);
+    commands.send(SessionCommand::Agent(call)).unwrap();
+    asker
+        .answer
+        .recv_timeout(Duration::from_secs(20))
+        .expect("answered")
+}
+
+/// The agent reaches a plugin's service through the session: the services on
+/// offer, the JSON there and back, each way it can fail, what the plugin
+/// publishes as events, and the player's hold over it all, which a plugin's
+/// own `/agent resume` does not lift.
+#[test]
+fn an_agent_calls_a_plugins_service_and_hears_its_status() {
+    use crate::agent::{AgentEar, EventFilter, codes, feed_event, to_line};
+
+    let root = fresh_root("runner-agent");
+    install(&root, "suite");
+    install(&root, "hello");
+    let (address, server) = fake_server();
+    let handle = spawn(plugin_config(address, &root)).unwrap();
+    let commands = handle.commands();
+    let (feed, heard) = mpsc::channel();
+    commands
+        .send(SessionCommand::AgentListen(Some(AgentEar {
+            feed,
+            object_updates: false,
+        })))
+        .unwrap();
+    let mut seen = Seen::default();
+    until(&handle, &mut seen, |s| s.reports.len() == 2);
+    let typed = |line: &str| commands.send(SessionCommand::Chat(line.into())).unwrap();
+    // Asked of a session that is connecting, a request is refused at once.
+    let in_world = || match ask(&commands, "state", "{}") {
+        Ok(state) => to_line(&state).contains(r#""in_world":true"#),
+        Err(_) => false,
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !in_world() {
+        assert!(Instant::now() < deadline, "never in the world");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    typed("/suite offer echo");
+    until(&handle, &mut seen, |s| {
+        s.logs.iter().any(|(_, m)| m == "suite offer echo: Ok(1)")
+    });
+    assert_eq!(
+        to_line(&ask(&commands, "plugins", "{}").unwrap()),
+        r#"[{"id":"openac.suite/echo","owner":"openac.suite","description":"suite's echo"}]"#
+    );
+    let call = |op: &str| {
+        ask(
+            &commands,
+            "plugin.call",
+            &format!(r#"{{"service":"openac.suite/echo","request":{{"op":"{op}","n":[1, 2]}}}}"#),
+        )
+    };
+    assert_eq!(
+        to_line(&call("echo").unwrap()),
+        r#"{"caller":"openac.agent","heard":{"op":"echo","n":[1,2]}}"#
+    );
+    assert_eq!(
+        to_line(&call("hi").unwrap()),
+        r#"{"text":"suite heard openac.agent: hi","notice":"the service's answer is not JSON"}"#
+    );
+    let refused = call("refuse").unwrap_err();
+    assert_eq!(refused.code, codes::SERVICE_REFUSED);
+    assert!(refused.message.contains("not now"), "{refused}");
+    assert_eq!(call("big").unwrap_err().code, codes::SERVICE_FAILED);
+
+    // What it publishes is read, and told as it changes.
+    typed("/suite publish mode hunting");
+    let told = |kind: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let item = heard.recv_timeout(left).expect("the event");
+            match feed_event(&item, &EventFilter::default()) {
+                Some((k, data)) if k == kind => return to_line(&data),
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(
+        told("plugin.status"),
+        r#"{"owner":"openac.suite","key":"mode","value":"hunting"}"#
+    );
+    assert_eq!(
+        to_line(&ask(&commands, "plugin.status", r#"{"owner":"openac.suite"}"#).unwrap()),
+        r#"{"owner":"openac.suite","running":true,"status":{"mode":"hunting"}}"#
+    );
+
+    // The player's hold, which no plugin lifts for the agent.
+    typed("/agent pause");
+    assert!(told("agent").starts_with(r#"{"held":true,"by":"player""#));
+    typed("/hello say /agent resume");
+    until(&handle, &mut seen, |s| {
+        s.chat.iter().any(|t| t.contains("Only the player pauses"))
+    });
+    assert_eq!(call("echo").unwrap_err().code, codes::PAUSED);
+    assert!(ask(&commands, "plugins", "{}").is_ok());
+    typed("/agent resume");
+    assert!(call("echo").is_ok());
+
+    // One that fails is stopped, as after any other failure.
+    let failed = call("panic").unwrap_err();
+    assert_eq!(failed.code, codes::SERVICE_FAILED);
+    assert!(failed.message.contains("stopped the plugin"), "{failed}");
+    assert_eq!(call("echo").unwrap_err().code, codes::NO_SERVICE);
+    until(&handle, &mut seen, |s| {
+        s.reports
+            .iter()
+            .any(|r| matches!(r, PluginReport::Failed { id, .. } if id == "openac.suite"))
+    });
+
+    commands.send(SessionCommand::Shutdown).unwrap();
+    while seen
+        .take(
+            handle
+                .next_event(Duration::from_secs(60))
+                .expect("the session ends"),
+        )
+        .is_none()
+    {}
+    server.join().unwrap();
+    handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -1454,6 +1454,21 @@ impl SessionState {
             }
             return true;
         }
+        // `/agent` is the player's switch over a program that reads and
+        // writes chat: no plugin hears it first or types it for them.
+        if let Some(request) = crate::communication::agent_command::parse(line) {
+            let typed = !self.plugin_lines.is_by_program();
+            let answer = self.plugin_services.agent.command(request, typed);
+            if self.plugin_services.agent.take_let_go() {
+                self.end_the_agents_doings(outbox, active, clocks);
+            }
+            self.communication.show_text(
+                clocks.wall_unix_ms,
+                answer,
+                ac_core::chat::LogTextType::Default,
+            );
+            return true;
+        }
         if crate::communication::is_client_command(line) {
             return false;
         }
@@ -1483,6 +1498,26 @@ impl SessionState {
             world, movement, inventory, gameplay, transit, outbox, in_world, clocks,
         );
         navigation.chat_command(line, &mut cx)
+    }
+
+    /// What the agent began ends: its attack, its walk or follow. A
+    /// plugin's swing or walk goes on, and so does the player's.
+    pub(crate) fn end_the_agents_doings(
+        &mut self,
+        outbox: &mut Outbox,
+        active: bool,
+        clocks: Clocks,
+    ) {
+        use crate::gameplay::{CombatAttackCommand, InputActivation};
+        if std::mem::take(&mut self.plugin_services.agent.attacking) {
+            self.plugin_services.armed_attack_target = 0;
+            let abort = GameplayCommand::AttackInput(
+                CombatAttackCommand::AbortForMovement,
+                InputActivation::Press,
+            );
+            self.command(SessionCommand::Gameplay(abort), outbox, active, clocks);
+        }
+        self.navigation.release_owner(crate::agent::AGENT_OWNER);
     }
 
     /// Runs `act` over navigation's walks and moves as `owner` (a plugin's

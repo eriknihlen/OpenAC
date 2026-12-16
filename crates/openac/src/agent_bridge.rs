@@ -15,9 +15,15 @@
 //! as JSON-RPC 2.0, and, after `events.subscribe`, `event` notifications.
 //! The requests a session answers are [`ac_runtime::agent::METHODS`]; the
 //! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`,
-//! `events.unsubscribe` and `events.replay`. A request names its session
-//! with a `session` parameter, which may be left out when the client runs
-//! one.
+//! `events.unsubscribe`, `events.replay` and `events.wait`. A request names
+//! its session with a `session` parameter, which may be left out when the
+//! client runs one.
+//!
+//! Requests are answered in order, save `events.wait`: its answer comes when
+//! the event does, after the answers to what was asked meanwhile. Nothing
+//! stands still for it; the connection goes on reading, so an agent that
+//! waits can stop what it has under way. A connection has one wait at a
+//! time, and a second ends the first.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
@@ -64,6 +70,9 @@ const MAX_LINE: usize = 64 * 1024;
 const ANSWER_PATIENCE: Duration = Duration::from_secs(5);
 /// How long more it waits once the session has taken it up.
 const TAKEN_PATIENCE: Duration = Duration::from_secs(3);
+/// The same for a call of a plugin's service: the plugin is stopped at its
+/// own deadline, and that is worth hearing.
+const SERVICE_PATIENCE: Duration = ac_plugin::CALL_DEADLINE.saturating_add(TAKEN_PATIENCE);
 /// How long a connection has to present the token.
 const AUTH_PATIENCE: Duration = Duration::from_secs(5);
 /// Lines waiting to be read by a connection before it is closed: one that
@@ -80,6 +89,12 @@ const BRIDGE_VERSION: u32 = 1;
 const REPLAY_KEPT: usize = 2000;
 /// The most events one `events.replay` answers.
 const REPLAY_LIMIT: usize = 2000;
+/// The most events one `events.wait` answers.
+const WAIT_LIMIT: usize = 100;
+/// How long `events.wait` waits when it does not say, and at most.
+const WAIT_DEFAULT: Duration = Duration::from_secs(30);
+/// See [`WAIT_DEFAULT`].
+pub(crate) const WAIT_LONGEST: Duration = Duration::from_secs(60);
 
 /// The audit file's name in the log folder when none is set.
 pub(crate) const DEFAULT_AUDIT_FILE: &str = "agent-audit.jsonl";
@@ -323,6 +338,19 @@ struct Subscriber {
     filter: EventFilter,
 }
 
+/// Someone waiting for the next event of some kinds.
+struct Wait {
+    /// Tells it from the others, for its timer.
+    number: u64,
+    connection: u64,
+    outlet: Arc<Outlet>,
+    /// The request to answer.
+    id: Node,
+    filter: EventFilter,
+    /// Its timer waits at the other end, and goes when this does.
+    _timer: Sender<()>,
+}
+
 /// An event kept for a replay.
 struct Kept {
     sequence: u64,
@@ -352,6 +380,7 @@ struct Recent {
 }
 
 /// What a replay found.
+#[derive(Default)]
 struct Replay {
     events: Vec<Node>,
     /// Something that was asked for is not kept any more.
@@ -433,6 +462,9 @@ struct Audience {
 #[derive(Default)]
 struct Heard {
     subscribers: Vec<Subscriber>,
+    waits: Vec<Wait>,
+    /// The last number a wait was given.
+    last_wait: u64,
     /// What the session tells now: none yet, or whether object updates are
     /// in.
     asked: Option<bool>,
@@ -453,7 +485,9 @@ impl Audience {
         let object_updates = heard
             .subscribers
             .iter()
-            .any(|s| s.filter.wants_object_updates());
+            .map(|s| &s.filter)
+            .chain(heard.waits.iter().map(|w| &w.filter))
+            .any(EventFilter::wants_object_updates);
         if heard.asked != Some(object_updates) {
             heard.asked = Some(object_updates);
             // A session that has ended simply never feeds it.
@@ -466,8 +500,93 @@ impl Audience {
         }
     }
 
+    /// `connection` no longer listens; what it waits for still ends its
+    /// wait.
     fn leave(&self, connection: u64) {
         self.change(|heard| heard.subscribers.retain(|s| s.connection != connection));
+    }
+
+    /// `connection` has gone.
+    fn forget(&self, connection: u64) {
+        self.change(|heard| {
+            heard.subscribers.retain(|s| s.connection != connection);
+            heard.waits.retain(|w| w.connection != connection);
+        });
+    }
+
+    /// The answer to a wait: the events that ended it, none when the time
+    /// was up or (`replaced`) another wait of the connection's took its
+    /// place.
+    fn waited(&self, newest: u64, replay: Replay, replaced: bool) -> Node {
+        object([
+            ("session", text(&self.session)),
+            ("epoch", integer(epoch())),
+            ("newest", integer(newest)),
+            ("missed", boolean(replay.missed)),
+            ("more", boolean(replay.more)),
+            ("replaced", boolean(replaced)),
+            ("events", array(replay.events)),
+        ])
+    }
+
+    /// Ends the waits `which` takes, with nothing to tell.
+    fn end_waits(&self, replaced: bool, which: impl Fn(&Wait) -> bool) {
+        self.change(|heard| {
+            let newest = heard.recent.newest;
+            for wait in heard.waits.extract_if(.., |wait| which(wait)) {
+                let answer = self.waited(newest, Replay::default(), replaced);
+                wait.outlet.send(&result_answer(&wait.id, answer));
+            }
+        });
+    }
+
+    /// Answers request `id` of `connection` as soon as there is an event
+    /// `filter` takes after number `after` (none: after now), or when
+    /// `patience` is up. Only a timer stands waiting, in a thread of its own.
+    fn wait(
+        self: &Arc<Self>,
+        (connection, outlet, id): (u64, &Arc<Outlet>, &Node),
+        filter: EventFilter,
+        after: Option<u64>,
+        patience: Duration,
+    ) {
+        let (timer, over) = mpsc::channel::<()>();
+        let mut number = None;
+        self.change(|heard| {
+            if let Some(after) = after {
+                let replay = heard
+                    .recent
+                    .replay(&self.session, after, WAIT_LIMIT, &filter);
+                if !replay.events.is_empty() || replay.missed {
+                    let answer = self.waited(heard.recent.newest, replay, false);
+                    outlet.send(&result_answer(id, answer));
+                    return;
+                }
+            }
+            heard.last_wait += 1;
+            number = Some(heard.last_wait);
+            heard.waits.push(Wait {
+                number: heard.last_wait,
+                connection,
+                outlet: Arc::clone(outlet),
+                id: id.clone(),
+                filter,
+                _timer: timer,
+            });
+        });
+        let Some(number) = number else { return };
+        let audience = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name(format!("agent-wait-{connection}"))
+            .spawn(move || {
+                if over.recv_timeout(patience) == Err(RecvTimeoutError::Timeout) {
+                    audience.end_waits(false, |wait| wait.number == number);
+                }
+            });
+        if spawned.is_err() {
+            // Nobody would end it: the agent may ask again.
+            self.end_waits(false, |wait| wait.number == number);
+        }
     }
 
     /// `subscriber` listens from now on (instead of as it did before), and
@@ -520,7 +639,7 @@ impl SessionEntry {
     /// agent had under way ends: nobody is there to stop it. True when the
     /// session was told so.
     fn left_by(&self, connection: u64) -> bool {
-        self.audience.leave(connection);
+        self.audience.forget(connection);
         let mut actors = self.actors.lock().unwrap_or_else(PoisonError::into_inner);
         if !actors.remove(&connection) || !actors.is_empty() {
             return false;
@@ -534,7 +653,7 @@ impl SessionEntry {
 struct Hub {
     options: BridgeOptions,
     sessions: Vec<SessionEntry>,
-    audit: Mutex<Audit>,
+    audit: Arc<Mutex<Audit>>,
     budget: Mutex<Budget>,
     connections: AtomicUsize,
     next_connection: AtomicU64,
@@ -582,6 +701,10 @@ pub(crate) fn start(
         .map_err(|error| format!("cannot listen on {}: {error}", options.address))?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     epoch();
+    let audit = Arc::new(Mutex::new(Audit {
+        path: options.audit.clone(),
+        reported: false,
+    }));
     let mut entries = Vec::new();
     for (id, commands) in sessions {
         let (feed_to, feed) = mpsc::channel::<AgentFeed>();
@@ -592,10 +715,10 @@ pub(crate) fn start(
             heard: Mutex::default(),
         });
         audience.change(|_| ());
-        let fan_out = Arc::clone(&audience);
+        let (fan_out, log) = (Arc::clone(&audience), Arc::clone(&audit));
         std::thread::Builder::new()
             .name(format!("agent-events-{id}"))
-            .spawn(move || fan_out_events(&feed, &fan_out))
+            .spawn(move || fan_out_events(&feed, &fan_out, &log))
             .map_err(|e| e.to_string())?;
         entries.push(SessionEntry {
             id,
@@ -605,10 +728,7 @@ pub(crate) fn start(
         });
     }
     let hub = Arc::new(Hub {
-        audit: Mutex::new(Audit {
-            path: options.audit.clone(),
-            reported: false,
-        }),
+        audit,
         budget: Mutex::new(Budget::new(options.actions_per_minute)),
         options,
         sessions: entries,
@@ -633,10 +753,40 @@ pub(crate) fn start(
     Ok(bridge)
 }
 
-fn fan_out_events(feed: &mpsc::Receiver<AgentFeed>, audience: &Audience) {
+/// The player's hold on the agent belongs in the audit as the agent's own
+/// actions do.
+fn audit_the_player(session: &str, item: &AgentFeed, audit: &Mutex<Audit>) {
+    if let AgentFeed::Derived {
+        kind: "agent",
+        data,
+    } = item
+        && text_member(Some(data), "changed_by") == Some("player")
+    {
+        let held = bool_member(Some(data), "held") == Some(true);
+        let entry = object([
+            ("t", integer(unix_ms())),
+            ("session", text(session)),
+            (
+                "event",
+                text(if held {
+                    "paused by the player"
+                } else {
+                    "resumed by the player"
+                }),
+            ),
+        ]);
+        audit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write(&entry);
+    }
+}
+
+fn fan_out_events(feed: &mpsc::Receiver<AgentFeed>, audience: &Audience, audit: &Mutex<Audit>) {
     for item in feed {
         // Only what can become an event takes a number and a place.
         let Some(kind) = item.kind() else { continue };
+        audit_the_player(&audience.session, &item, audit);
         let mut heard = audience.heard();
         if is_object_update(kind) && heard.asked != Some(true) {
             // Told before the session heard that nobody wants them now.
@@ -665,9 +815,26 @@ fn fan_out_events(feed: &mpsc::Receiver<AgentFeed>, audience: &Audience) {
                 gone.push(subscriber.connection);
             }
         }
+        drop(made);
+        let mut waited = false;
+        for wait in heard.waits.extract_if(.., |wait| wait.filter.takes(kind)) {
+            let event = feed_event(&item, &wait.filter)
+                .map(|(kind, data)| event_body(&audience.session, sequence, t, kind, data));
+            let replay = Replay {
+                events: event.into_iter().collect(),
+                ..Replay::default()
+            };
+            let answer = audience.waited(sequence, replay, false);
+            wait.outlet.send(&result_answer(&wait.id, answer));
+            waited = true;
+        }
         drop(heard);
         for connection in gone {
             audience.leave(connection);
+        }
+        if waited {
+            // What only a wait wanted is not listened to any more.
+            audience.change(|_| ());
         }
     }
 }
@@ -701,6 +868,19 @@ fn number_member(params: Option<&Node>, name: &str) -> Result<Option<u64>, Agent
             "{name} must be a whole number, 0 or more"
         ))),
     }
+}
+
+/// How long a wait may take: seconds, at most [`WAIT_LONGEST`].
+pub(crate) fn wait_patience(timeout: Option<&Node>) -> Result<Duration, AgentError> {
+    let seconds = match timeout.map(|n| &n.value) {
+        None | Some(Value::Null) => return Ok(WAIT_DEFAULT),
+        Some(Value::Number(n)) => n.parse::<f64>().ok().filter(|s| *s >= 0.0),
+        Some(_) => None,
+    };
+    let seconds = seconds
+        .ok_or_else(|| AgentError::bad_params("timeout must be seconds, 0 or more"))?
+        .min(WAIT_LONGEST.as_secs_f64());
+    Ok(Duration::from_secs_f64(seconds))
 }
 
 /// The event filter a request's parameters name.
@@ -1057,6 +1237,7 @@ pub(crate) fn param_type(kind: ParamKind) -> &'static str {
         ParamKind::Choice(_) => "choice",
         ParamKind::Ids => "ids",
         ParamKind::Purchases => "purchases",
+        ParamKind::Object => "object",
     }
 }
 
@@ -1129,6 +1310,27 @@ fn handle(
             session
                 .audience
                 .subscribe(subscriber, after, member(request, "id"));
+            return Ok(None);
+        }
+        "events.wait" => {
+            let session = hub.session(params)?;
+            let filter = event_filter(params)?;
+            if filter.kinds.is_empty() {
+                return Err(AgentError::bad_params("name the kinds to wait for"));
+            }
+            let after = number_member(params, "after")?;
+            let patience = wait_patience(params.and_then(|p| member(p, "timeout")))?;
+            for other in &hub.sessions {
+                other
+                    .audience
+                    .end_waits(true, |wait| wait.connection == connection);
+            }
+            // A request without an id asks for no answer: nothing to wait
+            // for.
+            if let Some(id) = member(request, "id") {
+                let asker = (connection, outlet, id);
+                session.audience.wait(asker, filter, after, patience);
+            }
             return Ok(None);
         }
         "events.unsubscribe" => {
@@ -1206,6 +1408,11 @@ fn ask(
     request: AgentRequest,
     patience: Duration,
 ) -> Result<Node, AgentError> {
+    let taken_patience = if matches!(request, AgentRequest::PluginCall { .. }) {
+        SERVICE_PATIENCE
+    } else {
+        TAKEN_PATIENCE
+    };
     let (call, asker) = AgentCall::new(request);
     if session.commands.send(SessionCommand::Agent(call)).is_err() {
         return Err(AgentError::new(codes::NO_SESSION, "the session has ended"));
@@ -1218,7 +1425,7 @@ fn ask(
                 "the session did not take the request in time; nothing was done",
             ));
         }
-        answer = asker.answer.recv_timeout(TAKEN_PATIENCE);
+        answer = asker.answer.recv_timeout(taken_patience);
     }
     match answer {
         Ok(answer) => answer,

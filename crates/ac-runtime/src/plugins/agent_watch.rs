@@ -21,7 +21,7 @@ use ac_core::items::ClientObjectTable;
 use ac_core::items::placement::{empty_item_slots, is_pack};
 use ac_core::player::VitalKind;
 use ac_core::properties::{PropertyInt, PropertyInt64};
-use ac_core::spells::BUCKET_COOLDOWN;
+use ac_core::spells::{BUCKET_COOLDOWN, Spellbook};
 use ac_host::json::Node;
 use ac_plugin::abi::navigation::GoToState;
 use ac_plugin::abi::world::Position;
@@ -30,7 +30,8 @@ use super::PluginBinding;
 use super::character::{ATTRIBUTES, VITALS, training};
 use super::navigation::{go_to_state, standing_at};
 use crate::agent::{
-    integer, name, number, number32, object, optional, position_json, snake_name, text,
+    boolean, integer, object, optional, position_json, rounded, snake_name, text, walk_members,
+    world_object_json,
 };
 use crate::world::{ItemChange, WorldChange};
 
@@ -114,6 +115,8 @@ pub struct AgentWatch {
     between_places: bool,
     /// The walk last told stuck.
     stuck_walk: Option<i64>,
+    /// The state of the appraisal question last read.
+    appraisal: Option<u64>,
 }
 
 impl AgentWatch {
@@ -147,6 +150,7 @@ impl AgentWatch {
             self.vitals(binding, &mut out);
             self.progress(binding, now, &mut out);
             self.travel(binding, &mut out);
+            self.appraisal(binding, &mut out);
         }
         self.inventory(binding, now, &mut out);
         if due(self.last_slow, SLOW_EVERY) {
@@ -183,7 +187,7 @@ impl AgentWatch {
                 ("vital", text(vital)),
                 ("current", integer(now.current)),
                 ("max", integer(maximum)),
-                ("fraction", number(fraction)),
+                ("fraction", rounded(fraction, 3)),
             ]);
             if under > before {
                 out.push(("vital_low", body));
@@ -244,6 +248,41 @@ impl AgentWatch {
         };
     }
 
+    /// An appraisal the server answered with a failure: the object stays as
+    /// it was, so nothing else would tell the agent that the answer is in.
+    fn appraisal(&mut self, binding: &PluginBinding<'_>, out: &mut Vec<Observation>) {
+        let question = binding.state.inventory.interaction();
+        let revision = question.appraisal_revision();
+        if self
+            .appraisal
+            .replace(revision)
+            .is_none_or(|r| r == revision)
+        {
+            return;
+        }
+        let answered = question.last_completed_appraisal();
+        let failed = binding
+            .state
+            .world
+            .item(answered)
+            .is_some_and(|item| item.last_appraisal_unsuccessful);
+        if answered != 0 && failed {
+            out.push((
+                "object.appraised",
+                object([
+                    ("id", integer(answered)),
+                    (
+                        "object",
+                        optional(binding.world_object(answered), |o| {
+                            world_object_json(&o, None)
+                        }),
+                    ),
+                    ("failed", boolean(true)),
+                ]),
+            ));
+        }
+    }
+
     /// Portal space and the walk.
     fn travel(&mut self, binding: &mut PluginBinding<'_>, out: &mut Vec<Observation>) {
         match standing_at(binding.state) {
@@ -275,15 +314,7 @@ impl AgentWatch {
         self.stuck_walk = Some(walk.sequence);
         out.push((
             "stuck",
-            object([
-                ("walk", integer(walk.sequence)),
-                ("state", name(walk.state)),
-                ("replans", integer(walk.replans)),
-                ("reason", optional(walk.reason.as_deref(), text)),
-                ("blocked_by", integer(walk.blocked_by_object_id)),
-                ("remaining", number32(walk.remaining_meters)),
-                ("owner", optional(walk.owner.as_deref(), text)),
-            ]),
+            object(std::iter::once(("walk", integer(walk.sequence))).chain(walk_members(&walk))),
         ));
     }
 
@@ -444,25 +475,7 @@ impl AgentWatch {
         let Some(book) = binding.state.world.spellbook() else {
             return;
         };
-        // Cooldowns are kept in the same list but are no enchantments. Of
-        // several layers of one casting the one that lasts longest counts.
-        let mut active = BTreeMap::new();
-        for record in book.active_enchantments() {
-            if record.bucket == BUCKET_COOLDOWN {
-                continue;
-            }
-            let (ends, lasts) = if record.duration < 0.0 {
-                (f64::INFINITY, f64::INFINITY)
-            } else {
-                (record.start_time + record.duration, record.duration)
-            };
-            let longest = active
-                .entry((record.spell_id, record.caster_guid))
-                .or_insert((ends, lasts));
-            if ends > longest.0 {
-                *longest = (ends, lasts);
-            }
-        }
+        let active = castings(book);
         let named = |spell: u32| book.try_get_metadata(spell);
         let body = |spell: u32, caster: u32, ends: f64| {
             let meta = named(spell);
@@ -471,7 +484,7 @@ impl AgentWatch {
                 ("name", optional(meta.map(|m| m.name.as_str()), text)),
                 ("family", integer(meta.map_or(0, |m| m.family))),
                 ("tier", integer(meta.map_or(0, |m| m.generation))),
-                ("seconds_remaining", number((ends - now).max(0.0))),
+                ("seconds_remaining", rounded((ends - now).max(0.0), 1)),
                 ("caster", integer(caster)),
             ])
         };
@@ -551,6 +564,32 @@ impl AgentWatch {
             ));
         }
     }
+}
+
+/// The castings on the character by spell and caster: when each ends, in
+/// session seconds, and how long it lasts in all (both infinite for one
+/// that does not run out). Cooldowns are kept in the same list but are no
+/// enchantments. Of several layers of one casting the one that lasts
+/// longest counts.
+pub(super) fn castings(book: &Spellbook) -> BTreeMap<(u32, u32), (f64, f64)> {
+    let mut active = BTreeMap::new();
+    for record in book.active_enchantments() {
+        if record.bucket == BUCKET_COOLDOWN {
+            continue;
+        }
+        let (ends, lasts) = if record.duration < 0.0 {
+            (f64::INFINITY, f64::INFINITY)
+        } else {
+            (record.start_time + record.duration, record.duration)
+        };
+        let longest = active
+            .entry((record.spell_id, record.caster_guid))
+            .or_insert((ends, lasts));
+        if ends > longest.0 {
+            *longest = (ends, lasts);
+        }
+    }
+    active
 }
 
 /// How many of [`VITAL_LOW`] a vital at `fraction` is under, when it was

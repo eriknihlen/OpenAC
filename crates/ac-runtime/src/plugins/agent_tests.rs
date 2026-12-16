@@ -10,7 +10,7 @@ use super::agent::{AgentListener, serve};
 use super::events_tests::described;
 use super::tests::{PLAYER, in_world, with_binding};
 use super::*;
-use crate::agent::{AgentEar, AgentFeed, AgentRequest, GoToTarget, SpellRef, to_line};
+use crate::agent::{AgentEar, AgentFeed, AgentRequest, GoToTarget, ItemQuery, SpellRef, to_line};
 use crate::communication::{ClientConfirmation, CommunicationPaths};
 use crate::navigation::walk_tests::{self, Session};
 use crate::session::{HostEvent, Outbox};
@@ -36,7 +36,7 @@ fn acted(bodies: &[Vec<u8>], action: GameActionType) -> bool {
 }
 
 fn line(binding: &mut PluginBinding<'_>, request: AgentRequest) -> String {
-    to_line(&serve(binding, request).expect("answered"))
+    to_line(&serve(binding, None, request).expect("answered"))
 }
 
 #[test]
@@ -87,7 +87,10 @@ fn before_the_world_actions_are_unavailable_and_reads_are_empty() {
         answer.starts_with(r#"{"in_world":false,"character":null"#),
         "{answer}"
     );
-    assert_eq!(line(&mut binding, AgentRequest::Inventory), "[]");
+    assert_eq!(
+        line(&mut binding, AgentRequest::Inventory(ItemQuery::default())),
+        "[]"
+    );
     let give = line(
         &mut binding,
         AgentRequest::Give {
@@ -151,6 +154,7 @@ fn a_spell_named_that_does_not_exist_is_a_bad_request() {
     with_binding(&mut state, &mut outbox, |b| {
         let error = serve(
             b,
+            None,
             AgentRequest::Cast {
                 spell: crate::agent::SpellRef::Name("No Such Spell".into()),
                 target: None,
@@ -315,6 +319,55 @@ fn an_agent_that_leaves_ends_its_own_attack_and_no_one_elses() {
         });
     });
     assert!(!cancelled(&mut session), "a plugin's attack goes on");
+}
+
+// A hold ends what the agent has under way, whoever takes it: the player by
+// typing, or the agent itself.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_hold_ends_the_agents_attack_and_walk() {
+    for by_player in [true, false] {
+        let mut session = facing_a_drudge();
+        let Session { state, outbox, .. } = &mut session;
+        with_binding(state, outbox, |b| {
+            assert!(line(b, swing_at(MONSTER)).starts_with(r#"{"ok":true"#));
+        });
+        sent_over(&mut session, 90);
+        let Session { state, outbox, .. } = &mut session;
+        with_binding(state, outbox, |b| {
+            let here = b.navigation_snapshot().position;
+            let walk = AgentRequest::GoTo {
+                target: GoToTarget::Place {
+                    cell_id: here.cell_id,
+                    east_west: here.east_west + 20.0 / 240.0,
+                    north_south: here.north_south,
+                    elevation: f64::NAN,
+                },
+                arrival: 1.0,
+            };
+            assert!(line(b, walk).starts_with(r#"{"ok":true"#));
+        });
+        outbox.drain().for_each(drop);
+        if by_player {
+            let pause = crate::session::SessionCommand::Chat("/agent pause".into());
+            state.command(pause, outbox, true, super::tests::CLOCKS);
+        } else {
+            with_binding(state, outbox, |b| {
+                line(b, AgentRequest::Pause(true));
+            });
+        }
+        let sent: Vec<Vec<u8>> = outbox.drain().map(|o| o.body).collect();
+        assert!(
+            acted(&sent, GameActionType::CANCEL_ATTACK),
+            "the attack goes on, held by the player: {by_player}"
+        );
+        // Within a moment: far too soon to have arrived.
+        assert_eq!(
+            session.run_until_settled(0.5),
+            crate::navigation::WalkState::Stopped,
+            "held by the player: {by_player}"
+        );
+    }
 }
 
 // With no body to swing with, the key is not left held down.

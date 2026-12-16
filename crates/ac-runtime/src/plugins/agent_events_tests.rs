@@ -684,7 +684,7 @@ fn a_walk_that_finds_no_way_is_told_stuck_once() {
             },
             arrival: 1.0,
         };
-        let answer = to_line(&serve(b, request).expect("answered"));
+        let answer = to_line(&serve(b, None, request).expect("answered"));
         assert!(answer.starts_with(r#"{"ok":true"#), "{answer}");
     });
     let ended = session.run_until_settled(30.0);
@@ -851,7 +851,7 @@ fn a_cast_is_told_as_the_server_answers_it() {
             spell: SpellRef::Id(42),
             target: Some(super::magic_tests::CREATURE),
         };
-        let answer = to_line(&serve(b, cast).expect("answered"));
+        let answer = to_line(&serve(b, None, cast).expect("answered"));
         assert!(answer.contains(r#""ok":true"#), "{answer}");
     });
     let done = game_event(GameEventType::USE_DONE, &[0x402]);

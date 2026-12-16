@@ -957,6 +957,7 @@ fn wait_quiescence(
                 &call,
                 "the session is reconnecting to the server; try again in a moment",
             ),
+            Ok(command) if agent_line(&command, agent, events) => {}
             Ok(_) => {
                 let _ = events.send(HostEvent::CommandRefused(
                     "reconnecting: the request waits for the new connection".to_owned(),
@@ -965,6 +966,29 @@ fn wait_quiescence(
             Err(RecvTimeoutError::Timeout) => return true,
         }
     }
+}
+
+/// A `/agent` line typed while there is no connection, carried out at once:
+/// the player need not wait for the server to take hold of the agent, and
+/// the hold is there when the session is back. False for anything else.
+fn agent_line(
+    command: &SessionCommand,
+    agent: &mut crate::plugins::agent::AgentListener,
+    events: &Sender<HostEvent>,
+) -> bool {
+    let (SessionCommand::Chat(line)
+    | SessionCommand::ChatInput { text: line, .. }
+    | SessionCommand::ChatEntry(crate::communication::ChatEntryCommand::Submit(Some(line)))) =
+        command
+    else {
+        return false;
+    };
+    let Some(request) = crate::communication::agent_command::parse(line) else {
+        return false;
+    };
+    let answer = agent.command(request, true);
+    let _ = events.send(HostEvent::InterfaceText(answer.to_owned()));
+    true
 }
 
 /// An agent's request while there is no connection: refused at once, with
@@ -1027,6 +1051,7 @@ fn wait_relogin(
                 &call,
                 "the connection to the server was lost; the session is waiting to log in again",
             ),
+            Ok(command) if agent_line(&command, agent, events) => {}
             Ok(_) => {
                 let _ = events.send(HostEvent::CommandRefused(
                     "the connection to the server was lost: the request waits until the \
@@ -1855,6 +1880,15 @@ impl Drive<'_> {
         }
     }
 
+    /// Carries out what a program asked for (a line a plugin submitted or
+    /// another client sent) as if it were typed, save what only the player
+    /// may type.
+    fn dispatch_for_program(&mut self, command: SessionCommand, now: Duration, clocks: Clocks) {
+        let before = self.state.plugin_lines.set_by_program(true);
+        self.dispatch(command, now, clocks);
+        self.state.plugin_lines.set_by_program(before);
+    }
+
     /// A window (or, with `remote`, a remote presentation) attaches in
     /// place of whatever was attached, and is sent the session as it
     /// stands. One whose receiver is already gone is not attached.
@@ -2269,13 +2303,13 @@ impl Drive<'_> {
             clocks.wall_unix_ms,
         );
         for line in submits {
-            self.dispatch(SessionCommand::Chat(line), now, clocks);
+            self.dispatch_for_program(SessionCommand::Chat(line), now, clocks);
         }
         for line in peer_lines {
-            self.dispatch(SessionCommand::Chat(line), now, clocks);
+            self.dispatch_for_program(SessionCommand::Chat(line), now, clocks);
         }
         for command in deferred {
-            self.dispatch(command, now, clocks);
+            self.dispatch_for_program(command, now, clocks);
         }
     }
 
@@ -2312,6 +2346,9 @@ impl Drive<'_> {
             deferred: Vec::new(),
         };
         listener.observe(&mut binding, clocks.session);
+        if let Some(plugins) = self.plugins.as_deref() {
+            listener.observe_plugins(plugins.status(), clocks.session);
+        }
         self.state.plugin_services.agent = listener;
     }
 
@@ -2346,12 +2383,26 @@ impl Drive<'_> {
             facts,
             deferred: Vec::new(),
         };
-        let reply = crate::plugins::agent::serve(&mut binding, call.request);
+        let calls_plugin = matches!(call.request, crate::agent::AgentRequest::PluginCall { .. });
+        let mut plugins = self.plugins.as_deref_mut();
+        let reply =
+            crate::plugins::agent::serve(&mut binding, plugins.as_deref_mut(), call.request);
         let deferred = std::mem::take(&mut binding.deferred);
         // The asker may have stopped waiting.
         let _ = call.reply.send(reply);
+        // What the plugin left to do while it answered, as after any call.
+        let mut submits = Vec::new();
+        if let Some(plugins) = plugins
+            && calls_plugin
+        {
+            submits = plugins.take_submits();
+            after_plugin_calls(plugins, self.state, self.events);
+        }
+        for line in submits {
+            self.dispatch_for_program(SessionCommand::Chat(line), now, clocks);
+        }
         for command in deferred {
-            self.dispatch(command, now, clocks);
+            self.dispatch_for_program(command, now, clocks);
         }
     }
 
@@ -2397,10 +2448,10 @@ impl Drive<'_> {
         let submits = plugins.take_submits();
         after_plugin_calls(plugins, self.state, self.events);
         for line in submits {
-            self.dispatch(SessionCommand::Chat(line), now, clocks);
+            self.dispatch_for_program(SessionCommand::Chat(line), now, clocks);
         }
         for command in deferred {
-            self.dispatch(command, now, clocks);
+            self.dispatch_for_program(command, now, clocks);
         }
     }
 

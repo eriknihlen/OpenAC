@@ -291,34 +291,83 @@ data, the client's own game actions, and what happens as events. Off unless
 |---|---|---|
 | `OPENAC_AGENT_BRIDGE` | off | Where to listen: a port (`47800`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Any address that is not this computer's loopback is refused. |
 | `OPENAC_AGENT_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file. |
-| `OPENAC_AGENT_ACCESS` | `read` | The most a connection may do: `read` (questions only), `act` (game actions: move, use, give, drop, equip, loot, attack, cast, recall, answer, buy, sell, trade, speak) or `command` (also any chat-box line: client commands, `@` server commands, plugin verbs). |
+| `OPENAC_AGENT_ACCESS` | `read` | The most a connection may do: `read` (questions only), `act` (game actions: move, use, give, drop, equip, loot, attack, cast, recall, answer, buy, sell, trade, speak, spend experience, call a plugin's service) or `command` (also any chat-box line: client commands, `@` server commands, plugin verbs). |
 | `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted, and what only stops something (`stop`, `attack.stop`, `trade.decline`, `trade.end`) is never refused for it. |
 | `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
 
 The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
 connections. A connection first sends `auth` with `{"token": ...}` (three
 wrong tokens close it, and so does a line that is no request, or no token
-within 5 seconds), then any method; `bridge.info` lists every method
-with its parameters and whether this bridge allows it, `sessions` the
-session ids (a request names one with `"session"` when the client runs
-several), and `events.subscribe` tells what happens (see Events below).
+within 5 seconds), then any method. `bridge.info` lists every method with its
+parameters and whether this bridge allows it; a request names its session
+with `"session"` when the client runs several.
+
+| For | Reads (`read`) | Actions (`act`) |
+|---|---|---|
+| The character | `state`, `character`, `enchantments`, `spells` (known ones), `spell` (any one of the spell table) | `advance` (raise by ranks, train; `preview` only prices it) |
+| What is around | `objects` (30 nearest unless `limit` says), `object`, `item` (everything known of one, by property name), `hostiles`, `corpses` | `select`, `use`, `appraise` |
+| Moving | `state` (its `walk`), `recalls` | `go_to`, `stand_on`, `follow`, `face`, `recall`, `stop` |
+| Fighting | `hostiles`, `state` (its `combat`, `last_cast`) | `combat.mode`, `attack`, `attack.stop`, `cast` |
+| Items | `inventory` (`name`, `class`, `limit` narrow it) | `pickup`, `drop`, `give`, `equip`, `unequip`, `move_item`, `merge` |
+| Corpses and chests | `loot.contents` | `loot.open`, `loot.close` |
+| Vendors and trades | `vendor`, `trade` | `vendor.buy`, `vendor.sell`, `trade.open`, `trade.add`, `trade.accept`, `trade.decline`, `trade.end` |
+| People and quests | `fellowship` (and the allegiance), `contracts` | `fellowship.do`, `say`, `tell`, `answer` (the open question) |
+| Plugins | `plugins` (the services on offer), `plugin.status` | `plugin.call` |
+| The agent itself | `state` (its `agent`) | `agent.pause` |
+| Events | `events.subscribe`, `events.unsubscribe`, `events.replay`, `events.wait` | |
+| The bridge | `auth`, `bridge.info`, `sessions` | |
+| Any chat-box line | | `command` (needs access `command`) |
+
 Every action answers `{"ok", "status", "notice"}` with the client's own
 verdict (`started`, `sent`, `busy`, `refused`, ...) and why when it was not
-taken; its effect arrives as events and shows in `state`.
+taken; its effect arrives as events and shows in `state`. Distances are
+metres to the centimetre, map coordinates units of 240 m to five decimals. In
+lists of objects, items, spells and creatures, and in `item` and `spell`, a
+member that is missing means none, no or 0 (or, for a creature's `health`,
+not known yet).
 
-A request the session does not take up within 5 seconds is answered with
-error `-32005` and "nothing was done", and is never carried out later. While
-the session is connecting, requests are refused at once (`-32004`). A
-connection that leaves 4096 lines unread, or reads nothing for 10 seconds
-while one is being written, is closed. When the last connection
-that acted in a session closes, the attack it began and its walk or follow
-end.
+| Error | Meaning |
+|---|---|
+| `-32602` | The parameters are not what the method takes; the message says which. |
+| `-32001`, `-32002`, `-32003` | No token yet; more access needed; the action budget is spent. |
+| `-32004` | No such session, or it is connecting to the server: nothing was done. |
+| `-32005` | No answer in time. "Nothing was done" means it never will be; else read the state before asking again. |
+| `-32007` | The agent is held; the message says how that ends. |
+| `-32008` | No plugin offers that service. |
+| `-32009` | The plugin's service refused the request; the message is its reason. |
+| `-32010` | The plugin failed while answering, did not answer within 10 seconds, or answered too much to carry. In the first two cases the client has stopped it. |
 
-`attack` swings or shoots once the power bar reaches `power`, and goes on by
-itself while the character's auto-repeat attack option is on.
-`go_to` with a `cell` and no `elevation` walks to the ground there. `state`
-shows the open question, the server's (with its `context`) or the client's
-own (`context` null); `answer` without `context` answers it.
+A connection that leaves 4096 lines unread, or reads nothing for 10 seconds
+while one is being written, is closed. When the last connection that acted in
+a session closes, the attack it began and its walk or follow end.
+
+- `attack` swings or shoots once the power bar reaches `power`, and goes on by
+  itself while the character's auto-repeat attack option is on.
+- `go_to` with a `cell` and no `elevation` walks to the ground there.
+- `state` shows the open question, the server's (with its `context`) or the
+  client's own (`context` null); `answer` without `context` answers it.
+- `appraise` asks the server; its answer is the event `object.appraised`
+  (`failed` true when it could not be appraised). `item` then tells the rest,
+  and its `appraised` whether there is more to learn.
+
+**Plugins.** `plugin.call` with `{"service": "<plugin id>/<name>", "request":
+{...}}` hands the request to a plugin's service as JSON, from the caller
+`openac.agent`, and answers with the service's JSON (an answer that is not
+JSON comes as `{"text", "notice"}`). A plugin that does what needs speed or a
+map is worth asking before fighting or travelling step by step: where they are
+installed, MossTank's `acdream.mosstank/control` fights, heals, buffs and
+loots, and GoArrow's `openac.goarrow/control` travels; `{"op": "help"}` tells
+what either takes. What a plugin publishes about itself is read with
+`plugin.status` and told as the event `plugin.status`.
+
+**Holding the agent.** The player types `/agent pause` in the game window's
+chat or at the console: the agent's attack and walk end, and from then on it
+may read and stop (`stop`, `attack.stop`, `trade.decline`, `trade.end`),
+nothing else, until `/agent resume`. `/agent` alone says how it stands. The
+hold outlives a lost connection to the server, is written to the audit file,
+and is lifted by nobody but the player: not by the agent, a plugin or another
+client. What a plugin does (a bot the agent started) goes on. An agent holds
+itself with `agent.pause`. Either way it is told by the event `agent`.
 
 **Events.** `events.subscribe` starts `event` notifications
 (`{"session", "seq", "t", "kind", "data"}`); `bridge.info` lists every kind
@@ -351,8 +400,12 @@ finished uses), an agent is told:
   again), `enchantment_expiring` (a minute left, once for each casting that
   lasts longer than that) and `enchantment_lost`. Cooldowns are not told.
 - **The rest:** `contract_changed` (a new stage, or it can be taken again),
-  `teleported` (`from`, `to`) and `stuck` (a walk with no route, blocked,
-  lost, or replanned three times).
+  `teleported` (`from`, `to`), `stuck` (a walk with no route, blocked,
+  lost, or replanned three times), `plugin.status` (`owner`, `key`, `value`;
+  at most once a second for each) and `agent` (`held`, `by`, `why`). A blocked
+  walk says what stopped it: the object (`blocked_by`; `blocked_by_struck`
+  when the character ran into it), the cell with the wall
+  (`blocked_by_cell`), or the server (`server_corrections`).
 
 Events are kept from the start, whether or not anyone listens: the last 2000
 of objects (`object` and the kinds under it), and the last 2000 of everything
@@ -363,9 +416,15 @@ else. Object updates are kept only while someone asks for them.
   This is how an agent reconnects.
 - `events.replay` (`after`, `limit`, `kinds`, `object_updates`) answers those
   after a number without subscribing; `more` true: ask again after the last.
-- `missed` true in either answer means that something asked for is no longer
+- `events.wait` with `{"kinds": ["kill", "died"], "timeout": 20}` is answered
+  by the next event of those kinds, after the number `after` if one is given,
+  or with no events when the time is up (seconds; 30 unless said, at most 60).
+  Its answer comes when the event does: the connection goes on answering what
+  is asked meanwhile, so match answers by `id`. A connection has one wait; a
+  second ends the first, which is answered with `replaced` true.
+- `missed` true in any of these answers means that something asked for is no longer
   kept, so read the state anew.
-- Both answers and `bridge.info` carry `epoch`, which is another number each
+- All of them and `bridge.info` carry `epoch`, which is another number each
   time the client starts, and `newest`, the number of the last event
   (`bridge.info`: by session). Numbers from another `epoch` mean nothing.
 
@@ -376,14 +435,16 @@ else. Object updates are kept only while someone asks for them.
 ```
 
 `openac agent-mcp` serves the same methods as a Model Context Protocol
-server on standard input and output (method dots become underscores, plus an
-`events` tool), for AI clients that start their tools as programs; it reads
+server on standard input and output (method dots become underscores, plus the
+tools `events` and `wait_for_event`), for AI clients that start their tools as programs; it reads
 `OPENAC_AGENT_BRIDGE` and `OPENAC_AGENT_TOKEN` to reach the running client.
 The client may start after it, and end and start again: the adapter connects
 at the next tool call. `events` takes the same kinds. It keeps the latest 1000
 events, and the latest 1000 of objects apart from them (asked for with
 `"kinds": ["object"]`); object updates are heard from the first time they are
-named.
+named. `wait_for_event` answers with the next event of its `kinds` since the
+agent's last action; another call ends it early (`interrupted` true), and one
+the AI client cancels is not answered.
 
 ## Diagnostics
 
@@ -445,6 +506,7 @@ form, `openac run --console`, `openac --session-config --console`). In
 | console `/chars`, `/enter [character]`, `/logoff`, `/reconnect`, `/delete <character>` then `/delete yes`, `/restore [character]`, `/cancel`, `/nextlogin <character>\|off`, `/create [heritage <id>\|gender <key\|male\|female>\|template <n>\|attr <str\|end\|coord\|quick\|focus\|self> <n>\|lock <attr> on\|off\|train\|spec\|untrain <skill id>\|look <slot> <n>\|look hat none\|shade <slot> <0..1>\|town <n>\|name <name>\|slot <n>\|finish [confirm]\|ack\|random [look\|clothes]]` | `openac` (both forms; `@<id>` addresses one session) | — | Character selection, creation and the session's life. A character is a `0x`hex id, `#n` (the server's list index) or a name, any case. `/chars`, `/logoff`, `/reconnect` and `/cancel` take no word: another session is addressed as `@<id> /logoff` (a trailing word such as `/logoff h` is refused with the usage, never read as a session). `/chars` prints the selection screen (the highlighted character marked `>`, characters pending deletion last); `/logoff` logs the character off back to character selection on the same connection (a new generation; the log-out hold is 3 s, 23 s for a player killer); `/enter` enters with the named or highlighted character; `/delete` opens the confirmation and `/delete yes` sends it (the server keeps the character pending deletion for its delete time, 1 h on ACEmulator, and `/restore` brings it back meanwhile); `/nextlogin` enters that character by itself after the next `/logoff`; `/reconnect` logs off, disconnects, waits 2.5 s for the server to release the account and connects again, entering the configured character (or waiting at character selection when none was given). The first `/create` of a creation (`/create` alone included) rolls a whole character first, heritage, gender, look, clothing, template and town, as the creation window does when it opens, so nothing is left unchosen; `random` rolls again. `/create` alone prints the creation state; `finish` sends it (refused locally without a name, heritage and gender, with attribute points left unless `confirm`, or with every slot taken) and a created character enters the world at once. Look slots: `eyes`, `nose`, `mouth`, `hair`, `haircolor`, `eyecolor`, `hat`, `hatcolor`, `shirt`, `shirtcolor`, `pants`, `pantscolor`, `shoes`, `shoescolor`; shade slots: `skin`, `hair`, `hat`, `shirt`, `pants`, `shoes`. Creation choices come from the dats' character-generation table (none without the dats). |
 | console `/walk [back] [secs\|<n>m]`, `/run [back] [secs\|<n>m]`, `/strafe left\|right [secs\|<n>m]`, `/turn [left\|right] <degrees>`, `/turn to <heading>`, `/jump [power]`, `/stop`, `/autorun`, `/posture ready\|sit\|crouch\|sleep`, `/where` | `openac` (both forms; `@<id>` addresses one session) | — | Move the character as held keys would (the same commands a window's keys send). A bare amount is seconds for walk, run and strafe (`5m` metres, `5s` seconds) and degrees for a turn (negative turns left); no amount keeps going until `/stop` (at most 30 s). A move ends when covered, blocked (no progress for 1.5 s) or interrupted, and prints `move\|strafe\|turn <how>: <metres or degrees> in <seconds>`. `/jump` charges for `power` seconds (default a full 1.0) and jumps. `/stop` ends autorun, held keys and every move. `/where` prints the character's cell, position, heading, ground contact, speed and resident landblocks (the server's `@myloc` prints the server's view). Refusals print `-- movement: ...`. Without the dats the character cannot move (the console says so at start). |
 | chat `/nav go to [target \| 0xID \| name \| CELL [X Y Z] \| [X Y Z] \| 24.3N 101.1W] [within M]`, `/nav stand on ...`, `/nav follow [target \| 0xID \| name] [M]`, `/nav stop`, `/nav status`, `/nav grid`, `/nav route ...`, `/nav debug [on\|off]`, `/nav debug file PATH\|off`; `/motor walk\|run [forward\|backward] [AMOUNT]`, `/motor strafe left\|right [AMOUNT]`, `/motor turn left\|right [DEG]`, `/motor turn to HEADING`, `/motor jump [POWER]`, `/motor stop [travel\|strafe\|turn]`, `/motor status` (moves joined with `+`) | `openac` (both forms; typed at the console or in a window's chat box) | debug off | Walks the client plans and walks itself: to an object (the selection, an id, or the nearest of that name within 1000 m), a place (as `/loc` prints it, a bracketed point in the character's own cell, or map coordinates on the ground), onto an object's top, or after a player; grids are built and routes searched on worker threads; doors on the way are appraised and used. A walk ends when it arrives, finds no route, is blocked, stopped, or the player moves the character. Moves the client carries out are `/motor`'s: an AMOUNT is metres (degrees for a turn), or seconds written `20s`. Answers go to chat; `/nav debug` also writes how each walk starts and ends and its full narration to chat (lines start `[nav] `) and, with `file`, to a file (UTC timestamps; `~` is the home folder). The console also prints `walk <n>: <state>` as a walk changes and `nav: <line>` for what the walk says about its grids and routes. `/nav grid` and `/nav route` say there is nothing to draw on. |
+| chat `/agent pause`, `/agent resume`, `/agent` | `openac` (every form; typed at the console or in a window's chat box) | not paused | Holds the [agent bridge](#the-agent-bridge)'s agent in this session, lets it act again, or says how it stands. |
 | console `/options`, `/option <name\|id> on\|off`, `/saveoptions` | `openac` (both forms) | — | List the 53 character options on and off; change one as the options panel does (options the game saves at once go out at once, the rest with the next block save: before log off, 480 s after the first unsaved change, or `/saveoptions`; never before the character description has set them). Names as in the game (`ListenToGeneralChat`, `DisplayTimeStamps`, ...), any case. |
 | console chat lines | `openac` (both forms) | — | Every other line is typed into the session's chat box and routed as a window's chat box routes it: plain text says it; `/say`, `/tell <name>, <text>` (also `/t`, `/w`, `/send`, `/whisper`), `/r` (`/reply`, `/rp`), `/rt` (`/retell`), `/emote` (`/e`, `/em`, `/me`, or a leading `:` / `;`), channels `/f` `/a` `/ab` `/m` `/p` `/v` `/c` and rooms `/general` `/trade` `/lfg` `/roleplay` `/society` `/olthoi` (with their aliases), `/friends [add\|remove\|online\|old]`, `/squelch`, `/unsquelch`, `/filter`, `/unfilter`, `/messagetypes`, `/chat on\|off`, `/notell on\|off`, `/afk`, `/consent who\|clear\|remove\|on\|off`, `/join`, `/leave`, `/day`, `/lockui`, `/permit`, `/age`, `/birth`, `/ls`, `/mp`, `/pka`, `/pla`, `/pklite`, `/hr`, `/hom`, `/alh`, `/hslist`, `/index`, `/clist`, `/on`, `/off`, `/version`, `/endurance`, `/emotes`, `/clear`, `/log [file]`, `/help [verb]` (also `/?`; the game's own help text), the `/allegiance` and `/house` management subcommands (officers, titles, bans, chat, lock, MOTD, guests, storage, boot, hooks, open and close); any other `/verb` or `@verb` goes to the server as `@verb` (the server's admin commands). Incoming chat prints worded as the chat box shows it, behind a class tag (`[say]`, `[tell]`, `[msg]`, ...; channel lines carry their own `[Name]`); status-overlay text prints behind `[client]`; the console's own notices behind `-- `. The console stands in for the main chat window: a text class that window's default filter hides is not printed, and when standard output is a terminal each chat line is written in the window's colour for its class and notices are dimmed. A line goes through the session's one chat entry (its talk focus and tell target decide where plain text goes; the last 100 lines are kept for recall), and an empty line sends whatever draft the entry holds. `/status` (or `@status`) prints the session's generation, where it is in its life and where the character stands, on every host. `/title` is accepted and does nothing. |
 | `/log [file]` (chat) | `openac` (both forms) | off | Copies every chat line, worded, to `file` (`.txt` added when it has no extension), appending; a bare name lands in `<data folder>/logs/`; `/log` alone stops. |

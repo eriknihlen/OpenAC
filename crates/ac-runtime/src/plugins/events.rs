@@ -87,7 +87,7 @@ pub struct PluginServices {
     /// The known-spell lists plugins read, and their revision.
     pub(super) known_spells: super::magic::KnownSpells,
     /// The creature a plugin-driven swing was armed at, 0 for none.
-    pub(super) armed_attack_target: u32,
+    pub(crate) armed_attack_target: u32,
     /// The plugin holding combat control, if one does.
     pub(super) combat_control: Option<String>,
     /// The trade and vendor as last reported, and the plugin vendor lists.
