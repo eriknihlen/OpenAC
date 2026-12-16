@@ -2,9 +2,10 @@
 //! `tests/AcDream.Runtime.Tests/Gameplay/RuntimeTradeAutomationTests.cs`
 //! and `RuntimeVendorAutomationTests.cs`.
 
-use ac_core::items::{ItemType, ItemUseable, PublicWeenieFlags, WeenieData};
+use ac_core::items::{EquipMask, ItemType, ItemUseable, PublicWeenieFlags, WeenieData};
 use ac_plugin::abi::Event;
 use ac_plugin::abi::calls;
+use ac_plugin::abi::items::EquipRequest;
 use ac_plugin::abi::trade::{
     TradeEvent, TradeStatus, VendorEvent, VendorStatus, VendorTransaction, VendorTransactionKind,
 };
@@ -13,6 +14,7 @@ use ac_proto::{GameEventType, Inbound};
 use super::events_tests::described;
 use super::tests::{CLOCKS, PLAYER, call, in_world, with_binding};
 use super::trade;
+use crate::inventory::shop::NOT_ENOUGH_ROOM;
 use crate::inventory::{SIDE_PARTNER, SIDE_SELF};
 use crate::session::{Outbox, SessionState};
 use crate::world::tests::game_event;
@@ -23,6 +25,7 @@ const OTHER_VENDOR: u32 = 0x7000_0004;
 const OTHER: u32 = 0x5000_00CC;
 const GEM: u32 = 0x8000_0001;
 const ORE: u32 = 0x8000_0002;
+const SWORD: u32 = 0x8000_0003;
 
 fn server(state: &mut SessionState, event: GameEventType, payload: &[u32]) {
     let body = game_event(event, payload);
@@ -924,6 +927,108 @@ fn a_transaction_the_server_carries_out_has_succeeded() {
         server(&mut state, GameEventType::USE_DONE, &[0]);
         next_pass(&mut state);
         assert_eq!(vendor_events(&mut state), [ended(kind, None)]);
+        assert!(vendor_events(&mut state).is_empty());
+    }
+}
+
+/// How many items the player's main pack holds at most.
+fn main_pack_slots(state: &mut SessionState, slots: i32) {
+    state.world.ingest_item(&WeenieData {
+        guid: PLAYER,
+        items_capacity: Some(slots),
+        ..WeenieData::default()
+    });
+}
+
+// A purchase the client itself will not make is not sent, so no answer
+// will come for it: the plugin hears why at once, can try again, and keeps
+// its list (OpenAC `RuntimeVendorAutomation.BuyAll` leaves nothing pending
+// and the list whole when nothing was dispatched). It is refused, not busy:
+// waiting does not empty a pack.
+#[test]
+fn a_purchase_with_no_room_for_it_is_refused_and_nothing_is_pending() {
+    let mut outbox = Outbox::new();
+    let mut state = vendor_to_trade_with(&mut outbox);
+    main_pack_slots(&mut state, 1);
+    let before = outbox.len();
+    with_binding(&mut state, &mut outbox, |b| {
+        call::<calls::VendorAddBuy>(b, &(LISTING, 1));
+        for _ in 0..2 {
+            let bought = call::<calls::VendorBuyAll>(b, &());
+            assert_eq!(bought.status, VendorStatus::Refused);
+            assert_eq!(bought.notice.as_deref(), Some(NOT_ENOUGH_ROOM));
+            let vendor = call::<calls::VendorState>(b, &());
+            assert!(!vendor.is_busy);
+            assert_eq!(vendor.buy_list, [(LISTING, 1)]);
+        }
+    });
+    assert_eq!(outbox.len(), before, "nothing went out");
+    assert!(vendor_events(&mut state).is_empty());
+
+    // With room again the same list is bought.
+    main_pack_slots(&mut state, 102);
+    with_binding(&mut state, &mut outbox, |b| {
+        assert_eq!(
+            call::<calls::VendorBuyAll>(b, &()).status,
+            VendorStatus::Sent
+        );
+        let vendor = call::<calls::VendorState>(b, &());
+        assert!(vendor.is_busy);
+        assert!(vendor.buy_list.is_empty());
+    });
+    assert_eq!(outbox.len(), before + 1);
+}
+
+// An item still being wielded holds a purchase or a sale up even when no
+// request is in flight. That passes, so the answer is busy; nothing is sent
+// and the lists stay.
+#[test]
+fn a_transaction_while_an_item_is_being_wielded_is_busy_and_not_sent() {
+    for kind in [VendorTransactionKind::Buy, VendorTransactionKind::Sell] {
+        let mut outbox = Outbox::new();
+        let mut state = vendor_to_trade_with(&mut outbox);
+        state.world.ingest_item(&WeenieData {
+            guid: SWORD,
+            name: Some("Sword".into()),
+            item_type: Some(ItemType::MELEE_WEAPON),
+            container_id: Some(PLAYER),
+            valid_locations: Some(EquipMask::MELEE_WEAPON),
+            ..WeenieData::default()
+        });
+        with_binding(&mut state, &mut outbox, |b| {
+            call::<calls::EquipmentEquip>(
+                b,
+                &EquipRequest {
+                    object_id: SWORD,
+                    location: 0,
+                },
+            );
+        });
+        // A refusal naming the player answers the request, not the wield.
+        server(
+            &mut state,
+            GameEventType::INVENTORY_SERVER_SAVE_FAILED,
+            &[PLAYER, 0],
+        );
+        next_pass(&mut state);
+        assert!(state.inventory.transactions().can_begin_request());
+        assert!(state.inventory.is_wield_busy());
+
+        let before = outbox.len();
+        with_binding(&mut state, &mut outbox, |b| {
+            call::<calls::VendorAddBuy>(b, &(LISTING, 1));
+            call::<calls::VendorAddSell>(b, &GEM);
+            let answer = match kind {
+                VendorTransactionKind::Buy => call::<calls::VendorBuyAll>(b, &()),
+                VendorTransactionKind::Sell => call::<calls::VendorSellAll>(b, &()),
+            };
+            assert_eq!(answer.status, VendorStatus::Busy, "{kind:?}");
+            let vendor = call::<calls::VendorState>(b, &());
+            assert!(!vendor.is_busy);
+            assert_eq!(vendor.buy_list, [(LISTING, 1)]);
+            assert_eq!(vendor.sell_list, [GEM]);
+        });
+        assert_eq!(outbox.len(), before, "nothing went out");
         assert!(vendor_events(&mut state).is_empty());
     }
 }
