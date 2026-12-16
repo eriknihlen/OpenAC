@@ -896,6 +896,74 @@ fn a_server_object_stands_in_the_way_until_it_turns_ethereal() {
     assert!(!rig.movement.collision.is_registered(local));
 }
 
+/// The world forgets `guid` as it does an object out of range too long.
+fn expire(rig: &mut Rig, guid: u32) {
+    let key = rig.world.object(guid).unwrap().key();
+    let mark = rig.world.change_count();
+    rig.world.expire(crate::world::liveness::ExpiryCandidate {
+        key,
+        guid,
+        generation: key.incarnation,
+    });
+    assert!(rig.world.object(guid).is_none());
+    rig.movement.observe_expiry(&mut rig.world, mark);
+}
+
+/// An object the client forgets on its own stops nothing, though its
+/// landblock stays resident.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_forgotten_object_stands_in_nobodys_way() {
+    const POST: u32 = 0x7000_0124;
+    let mut rig = Rig::entered();
+    let at = place_still_object(&mut rig, POST, 4.0);
+    let local = rig.world.object(POST).unwrap().key().local_id;
+    assert!(rig.movement.collision.is_registered(local));
+
+    expire(&mut rig, POST);
+    assert!(!rig.movement.collision.is_registered(local));
+    assert!(
+        rig.movement
+            .engine()
+            .shadows
+            .capture_entries_for(local)
+            .is_empty()
+    );
+
+    rig.command(run(2.0));
+    rig.frames(180);
+    let (through, _, _) = rig.body();
+    assert!(
+        through.y > at.y + 1.0,
+        "the body runs through where it stood: {through}, object {at}"
+    );
+}
+
+/// A forgotten creature's body and collision both go.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_forgotten_creature_leaves_neither_body_nor_collision() {
+    const CREATURE: u32 = 0x8000_0124;
+    let mut rig = Rig::entered();
+    creature_beside(&mut rig, CREATURE, 4.0, None);
+    rig.frames(2);
+    let local = rig.world.object(CREATURE).unwrap().key().local_id;
+    assert!(rig.movement.remotes.contains_key(&local));
+    assert!(rig.movement.collision.is_registered(local));
+
+    expire(&mut rig, CREATURE);
+    assert!(!rig.movement.remotes.contains_key(&local));
+    assert!(!rig.movement.collision.is_registered(local));
+    rig.frames(2);
+    assert!(
+        rig.movement
+            .engine()
+            .shadows
+            .capture_entries_for(local)
+            .is_empty()
+    );
+}
+
 /// A server object with no motion (so nothing simulates it) `metres`
 /// north of the body.
 fn place_still_object(rig: &mut Rig, guid: u32, metres: f32) -> Vec3 {
