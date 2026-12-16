@@ -6,6 +6,10 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::Receiver;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ac_agent_wire::AUTH_PATIENCE;
+use ac_host::json_line::to_line;
 
 const TOKEN: &str = "a-test-token-long-enough-1234";
 

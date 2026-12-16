@@ -14,6 +14,7 @@ repository = "https://github.com/eriknihlen/OpenAC"
 
 [workspace.dependencies]
 # Internal crates.
+ac-agent-wire = { path = "crates/ac-agent-wire" }
 ac-bits = { path = "crates/ac-bits" }
 # The clock: std's natively, the page's in a browser.
 ac-clock = { path = "crates/ac-clock" }

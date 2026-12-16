@@ -7,7 +7,8 @@
 //! - [`PathSet::resolve`]: the install root and the folders beneath it;
 //!   [`layout`]: the session and log folders under it.
 //! - [`StatusWriter`]: a session's status file, one JSON line per event.
-//! - [`json`]: the strict JSON reader and writer both documents use.
+//! - [`json`]: the strict JSON reader and writer both documents use;
+//!   [`json_line`]: JSON made by the program, one document a line.
 //! - [`local_time::LocalZone`]: the player's local time zone, for the times
 //!   the client and the launcher show.
 //! - [`ExitCode`]: the client's exit codes.
@@ -27,6 +28,7 @@ pub mod desktop_entry;
 pub mod exit;
 pub mod install_lease;
 pub mod json;
+pub mod json_line;
 pub mod layout;
 pub mod local_time;
 pub mod paths;

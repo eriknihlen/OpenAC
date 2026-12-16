@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# What the agent bridge shares with the launcher's.
+ac-agent-wire.workspace = true
 ac-net.workspace = true
 # The session runner.
 ac-runtime = { workspace = true, features = ["host"] }

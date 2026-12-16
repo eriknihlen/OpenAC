@@ -204,6 +204,7 @@ fn session(id: &str, account: &str, character: &str, windowed: bool) -> Launcher
         state: LauncherActivityState::InWorld,
         status: "In world".into(),
         exit_code: None,
+        ending: None,
         error: None,
         created_at: UNIX_EPOCH + Duration::from_secs(1_000),
         exit_reason: None,

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use ac_host::json::{Member, Node, Value, write_string};
+use ac_host::json::{Member, Node, Value};
 use ac_plugin_abi::Event;
 use ac_plugin_abi::combat::{AttackHeight, CombatMode};
 use ac_plugin_abi::magic::SpellList;
@@ -1340,126 +1340,15 @@ fn purchases(node: Option<&Node>) -> Result<Vec<(u32, i32)>, AgentError> {
 
 // --- JSON values ------------------------------------------------------------
 
-/// `null`.
-#[must_use]
-pub fn null() -> Node {
-    Node::made(Value::Null)
-}
-
-/// `true` or `false`.
-#[must_use]
-pub fn boolean(value: bool) -> Node {
-    Node::made(Value::Bool(value))
-}
-
-/// An integer.
-#[must_use]
-pub fn integer(value: impl Into<i128>) -> Node {
-    Node::made(Value::Number(value.into().to_string()))
-}
-
-/// A number; `null` when it is not finite.
-#[must_use]
-pub fn number(value: f64) -> Node {
-    if value.is_finite() {
-        Node::made(Value::Number(format!("{value}")))
-    } else {
-        null()
-    }
-}
-
-/// A single-precision number, written as short as it reads back; `null`
-/// when it is not finite.
-#[must_use]
-pub fn number32(value: f32) -> Node {
-    if value.is_finite() {
-        Node::made(Value::Number(format!("{value}")))
-    } else {
-        null()
-    }
-}
-
-/// Text.
-#[must_use]
-pub fn text(value: &str) -> Node {
-    Node::made(Value::String(value.to_owned()))
-}
+// The builders both the client and the launcher make their JSON with.
+pub use ac_host::json_line::{
+    array, boolean, integer, null, number, number32, object, optional, text, to_line,
+};
 
 /// A value's [`snake_name`] as text.
 #[must_use]
 pub fn name<T: Debug>(value: T) -> Node {
     Node::made(Value::String(snake_name(value)))
-}
-
-/// `value`, or `null`.
-#[must_use]
-pub fn optional<T>(value: Option<T>, make: impl FnOnce(T) -> Node) -> Node {
-    value.map_or_else(null, make)
-}
-
-/// A list.
-#[must_use]
-pub fn array(items: impl IntoIterator<Item = Node>) -> Node {
-    Node::made(Value::Array(items.into_iter().collect()))
-}
-
-/// An object, members in the order given.
-#[must_use]
-pub fn object<'a>(members: impl IntoIterator<Item = (&'a str, Node)>) -> Node {
-    Node::made(Value::Object(
-        members
-            .into_iter()
-            .map(|(name, value)| Member {
-                name: name.to_owned(),
-                value,
-                at: value_at(),
-            })
-            .collect(),
-    ))
-}
-
-fn value_at() -> ac_host::json::Position {
-    ac_host::json::Position { line: 0, column: 0 }
-}
-
-/// `node` as one line of JSON (no spaces, no newlines), for a line-based
-/// transport.
-#[must_use]
-pub fn to_line(node: &Node) -> String {
-    let mut out = String::new();
-    write_compact(&mut out, node);
-    out
-}
-
-fn write_compact(out: &mut String, node: &Node) {
-    match &node.value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(raw) => out.push_str(raw),
-        Value::String(text) => write_string(out, text),
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_compact(out, item);
-            }
-            out.push(']');
-        }
-        Value::Object(members) => {
-            out.push('{');
-            for (i, member) in members.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_string(out, &member.name);
-                out.push(':');
-                write_compact(out, &member.value);
-            }
-            out.push('}');
-        }
-    }
 }
 
 /// An id as `0x` and eight hex digits, beside the number, for people
