@@ -309,6 +309,16 @@ pub trait Orchestration: Send + Sync {
     ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
         not_offered()
     }
+    /// Logs an account in and out again to save its characters; blocks,
+    /// and answers how many there are.
+    fn refresh_characters(
+        &self,
+        _server_name: &str,
+        _account_name: &str,
+        _stop_timeout: Duration,
+    ) -> Result<usize, OrchestratorError> {
+        not_offered()
+    }
     /// Ends the restart on an account; false when there is none.
     fn cancel_restart(&self, _server_name: &str, _account_name: &str) -> bool {
         false
@@ -606,6 +616,14 @@ impl Orchestration for LauncherOrchestrator {
         timeout: Duration,
     ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
         LauncherOrchestrator::restart_session(self, session_id, timeout)
+    }
+    fn refresh_characters(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        stop_timeout: Duration,
+    ) -> Result<usize, OrchestratorError> {
+        LauncherOrchestrator::refresh_characters(self, server_name, account_name, stop_timeout)
     }
     fn cancel_restart(&self, server_name: &str, account_name: &str) -> bool {
         LauncherOrchestrator::cancel_restart(self, server_name, account_name)

@@ -295,6 +295,15 @@ pub enum StatRef {
     Name(String),
 }
 
+/// Whom a tell goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TellTo {
+    /// Someone the client knows, by object id.
+    Id(u32),
+    /// A player by name, wherever they are.
+    Name(String),
+}
+
 /// Which items an `inventory` request lists.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ItemQuery {
@@ -554,7 +563,7 @@ pub enum AgentRequest {
     /// Tell a player or creature something.
     Tell {
         /// Who.
-        target: u32,
+        target: TellTo,
         /// What.
         text: String,
     },
@@ -1263,10 +1272,17 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "tell",
         access: Access::Act,
-        doc: "Tell a player or creature something.",
+        doc: "Tell a player anywhere something, by name, or a player or creature here, by id. \
+              When nobody online has the name, the server says so in chat.",
         params: &[
-            param("id", ParamKind::Id, true, "Who."),
-            param("text", ParamKind::Text, true, "What."),
+            param("name", ParamKind::Text, false, "The player's whole name."),
+            param("id", ParamKind::Id, false, "Or the object's id."),
+            param(
+                "text",
+                ParamKind::Text,
+                true,
+                "What, as plain words on one line.",
+            ),
         ],
     },
     Method {
@@ -1720,10 +1736,23 @@ impl AgentRequest {
                 }
                 Self::Say(text)
             }
-            "tell" => Self::Tell {
-                target: p.required_id("id")?,
-                text: p.required_text("text")?,
-            },
+            "tell" => {
+                let target = p.id_or_name("id", TellTo::Id, |name| {
+                    TellTo::Name(name.trim().to_owned())
+                })?;
+                let text = p.required_text("text")?;
+                let named = match &target {
+                    TellTo::Name(name) => name.as_str(),
+                    TellTo::Id(_) => "",
+                };
+                if text.trim().is_empty() || text.chars().chain(named.chars()).any(char::is_control)
+                {
+                    return Err(AgentError::bad_params(
+                        "text must be one line that is not empty, and name one line",
+                    ));
+                }
+                Self::Tell { target, text }
+            }
             "command" => {
                 let line = p.required_text("line")?;
                 if line.trim().is_empty() || line.contains(['\n', '\r']) {
@@ -2392,7 +2421,7 @@ mod tests {
             // These take one of two parameters, neither required alone.
             if matches!(
                 method.name,
-                "cast" | "go_to" | "spell" | "advance" | "fellowship.do"
+                "cast" | "go_to" | "spell" | "advance" | "fellowship.do" | "tell"
             ) {
                 assert!(request.is_err(), "{}", method.name);
                 continue;
@@ -2432,6 +2461,35 @@ mod tests {
             Access::Command
         );
         assert!(Access::Read < Access::Act && Access::Act < Access::Command);
+    }
+
+    #[test]
+    fn a_tell_goes_to_a_name_or_an_id_on_one_line() {
+        assert_eq!(
+            parse("tell", r#"{"name":" Far Friend ","text":"/quit"}"#).unwrap(),
+            AgentRequest::Tell {
+                target: TellTo::Name("Far Friend".into()),
+                text: "/quit".into()
+            }
+        );
+        assert_eq!(
+            parse("tell", r#"{"id":7,"text":"hello"}"#).unwrap(),
+            AgentRequest::Tell {
+                target: TellTo::Id(7),
+                text: "hello".into()
+            }
+        );
+        for wrong in [
+            r#"{"text":"hello"}"#,
+            r#"{"id":7,"name":"Bob","text":"hello"}"#,
+            r#"{"name":" ","text":"hello"}"#,
+            r#"{"name":"Bob\n/quit","text":"hello"}"#,
+            r#"{"name":"Bob","text":"hello\n/quit"}"#,
+            r#"{"name":"Bob","text":" "}"#,
+        ] {
+            let error = parse("tell", wrong).unwrap_err();
+            assert_eq!(error.code, codes::BAD_PARAMS, "{wrong}");
+        }
     }
 
     #[test]

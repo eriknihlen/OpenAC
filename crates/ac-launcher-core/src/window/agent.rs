@@ -24,7 +24,7 @@ use super::install_dialog::{InstallDialogRequest, PluginInstallDialog};
 use super::launcher::{LauncherWindow, merged_plugins};
 use super::plugin_requests::update_request;
 use super::plugins::PluginComposition;
-use crate::orchestration::LauncherActivityKind;
+use crate::orchestration::LauncherSessionSnapshot;
 use crate::plugins::{InstalledPluginSource, PluginReleaseChannel};
 use crate::profiles::LaunchMode;
 use crate::status::KnownServerCatalog;
@@ -132,10 +132,9 @@ const CLOSING: &str = "The launcher is closing.";
 const BUSY: &str = "The launcher is busy; try again when it is done.";
 const PLUGINS_BUSY: &str = "Plugin work is already running; try again when it is done.";
 const PLUGIN_DIALOG: &str = "The player has a plugin dialog open in the launcher.";
-/// How a program gets an account's characters saved: any login reports them,
-/// and one without a character stops at the character screen.
-pub const SAVE_CHARACTERS: &str = "Log in once to save the account's characters: client.start \
-                                   with windowed true and no character; accounts then lists them.";
+/// How a program gets an account's characters saved.
+pub const SAVE_CHARACTERS: &str =
+    "client.refresh_characters logs in once and saves the account's characters.";
 const NO_PLUGINS: &str = "This launcher manages no plugins.";
 const NOT_IDLE: &str =
     "Every client must be stopped first, and no start, stop or restart under way.";
@@ -230,7 +229,7 @@ impl LauncherWindow {
     }
 
     /// The first half of Stop all: starts on their way are cancelled,
-    /// relaunches and restarts dropped. Answers the play sessions still
+    /// relaunches and restarts dropped. Answers the sessions still
     /// running, which the caller stops.
     pub fn drop_starts(&mut self) -> Vec<String> {
         self.drop_pending_starts();
@@ -239,9 +238,7 @@ impl LauncherWindow {
             .map(|snapshot| snapshot.sessions)
             .unwrap_or_default()
             .into_iter()
-            .filter(|session| {
-                session.kind == LauncherActivityKind::Play && session.is_process_or_start_active()
-            })
+            .filter(LauncherSessionSnapshot::is_process_or_start_active)
             .map(|session| session.session_id)
             .collect()
     }

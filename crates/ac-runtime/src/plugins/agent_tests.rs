@@ -10,7 +10,9 @@ use super::agent::{AgentListener, serve};
 use super::events_tests::described;
 use super::tests::{PLAYER, in_world, with_binding};
 use super::*;
-use crate::agent::{AgentEar, AgentFeed, AgentRequest, GoToTarget, ItemQuery, SpellRef, to_line};
+use crate::agent::{
+    AgentEar, AgentFeed, AgentRequest, GoToTarget, ItemQuery, SpellRef, TellTo, to_line,
+};
 use crate::communication::{ClientConfirmation, CommunicationPaths};
 use crate::navigation::walk_tests::{self, Session};
 use crate::session::{HostEvent, Outbox};
@@ -131,6 +133,50 @@ fn an_answer_needs_an_open_question() {
             r#"{"ok":false,"status":"unavailable","notice":"no question is open"}"#
         );
     });
+}
+
+#[test]
+fn a_tell_reaches_a_name_anywhere_and_an_id_only_when_it_is_known() {
+    let mut state = in_world();
+    let tell = |state: &mut _, target, text: &str| {
+        let mut outbox = Outbox::new();
+        let mut answer = String::new();
+        with_binding(state, &mut outbox, |b| {
+            answer = line(
+                b,
+                AgentRequest::Tell {
+                    target,
+                    text: text.into(),
+                },
+            );
+        });
+        let sent: Vec<Vec<u8>> = outbox.drain().map(|o| o.body).collect();
+        (answer, sent)
+    };
+    // Nobody here has the name. It and the words go as they are: a comma,
+    // which ends a typed tell's name, ends nothing here.
+    for (name, text) in [("Far Friend", "/quit, please"), ("Far, /quit", "now")] {
+        let (answer, sent) = tell(&mut state, TellTo::Name(name.into()), text);
+        assert!(
+            answer.starts_with(r#"{"ok":true,"status":"sent""#),
+            "{answer}"
+        );
+        let [body] = sent.as_slice() else {
+            panic!("one message: {sent:?}");
+        };
+        let sequence = u32::from_le_bytes(body[4..8].try_into().unwrap());
+        assert_eq!(
+            *body,
+            ac_proto::chat::build_tell(sequence, name, text).unwrap()
+        );
+    }
+
+    let (answer, sent) = tell(&mut state, TellTo::Id(0x5000_7777), "hello");
+    assert!(answer.contains(r#""status":"invalid_target""#), "{answer}");
+    assert!(sent.is_empty(), "{sent:?}");
+    let (answer, sent) = tell(&mut state, TellTo::Id(PLAYER), "hello");
+    assert!(answer.contains(r#""status":"sent""#), "{answer}");
+    assert!(acted(&sent, GameActionType::TALK_DIRECT));
 }
 
 #[test]

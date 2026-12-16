@@ -148,6 +148,21 @@ impl PluginBinding<'_> {
         )
     }
 
+    /// Tells the player `name` something, wherever they are. Whether it was
+    /// sent.
+    pub(super) fn chat_tell_player(&mut self, name: &str, text: &str) -> bool {
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        self.state.tell_player(
+            name,
+            text,
+            link.outbox,
+            link.active,
+            link.clocks.wall_unix_ms,
+        )
+    }
+
     /// Every retained line above `after` (OpenAC `CaptureMessages`).
     pub(super) fn chat_captured(&self, after: u64) -> Vec<ChatLine> {
         self.state

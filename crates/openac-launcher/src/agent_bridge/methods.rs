@@ -234,7 +234,8 @@ pub(super) const METHODS: &[Method] = &[
     method(
         "client.start",
         Act,
-        "starts the client as the launcher's Play does; answers once its process runs",
+        "starts the client as the launcher's Play does; answers once its process runs. Without a \
+         character, given or selected, it opens the character screen, which needs a window",
         &[
             CLIENT,
             may(
@@ -261,6 +262,13 @@ pub(super) const METHODS: &[Method] = &[
         Act,
         "stops the running client and starts the same character the same way, waiting out the \
          server's hold on the account; any Stop ends it. operation.finished reports the end",
+        &[CLIENT],
+    ),
+    method(
+        "client.refresh_characters",
+        Act,
+        "logs the stopped client in without a character, saves the characters the server lists, \
+         and logs it out; operation.finished reports the end",
         &[CLIENT],
     ),
     method(
@@ -379,8 +387,7 @@ pub(super) const METHODS: &[Method] = &[
     method(
         "account.add",
         Manage,
-        "adds an account to a server; log in once to save its characters: client.start with \
-         windowed true and no character",
+        "adds an account to a server; client.refresh_characters then saves its characters",
         &[
             need("server", Text, "the server"),
             need("account", Text, "the account name"),
