@@ -9,7 +9,8 @@ use ac_plugin::abi::CharacterInfo;
 use ac_plugin::abi::character::{
     ActiveEnchantment, AdvancementKind, AdvancementRequest, AdvancementResult, AdvancementStatus,
     Attribute, CharacterExperience, MAX_EXPERIENCE_COST, MAX_SKILL_CREDITS, OptionResult,
-    OptionStatus, Skill, Training, Vital,
+    OptionStatus, RankAdvancement, RankAdvancementResult, RankAdvancementStatus, Skill, Training,
+    Vital,
 };
 use ac_plugin::abi::world::ObjectClass;
 
@@ -404,6 +405,87 @@ impl PluginBinding<'_> {
                 Some("the client declined it".to_owned()),
             ),
             Ran::NoConnection => answer(AdvancementStatus::Unavailable, None),
+        }
+    }
+
+    /// Price a spend by ranks and check the character can pay, as the
+    /// character window does before it lights a raise button (API 1.18);
+    /// with `send`, send it when it passes. Refused while the server has not
+    /// answered the last spend.
+    pub(super) fn character_advance_ranks(
+        &mut self,
+        request: RankAdvancement,
+        send: bool,
+    ) -> RankAdvancementResult {
+        use crate::character::advancement::{Advance, Refusal, StatKind, plan};
+        use RankAdvancementStatus as S;
+        let advance = match request.kind {
+            AdvancementKind::TrainSkill => Advance::Train {
+                skill: request.stat_id,
+            },
+            kind => Advance::Raise {
+                kind: match kind {
+                    AdvancementKind::Attribute => StatKind::Attribute,
+                    AdvancementKind::Vital => StatKind::Vital,
+                    _ => StatKind::Skill,
+                },
+                id: request.stat_id,
+                ranks: request.ranks,
+            },
+        };
+        let planned = if self.in_world() {
+            self.state.plan_advance(|facts| plan(facts, advance))
+        } else {
+            Err(Refusal::NotInWorld)
+        };
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(refusal) => {
+                let (status, cost, name) = match &refusal {
+                    Refusal::NotInWorld | Refusal::NoExperienceTable => (S::Unavailable, 0, None),
+                    Refusal::UnknownStat { .. } | Refusal::AmbiguousSkill { .. } => {
+                        (S::UnknownStat, 0, None)
+                    }
+                    Refusal::AwaitingAnswer { .. } => (S::AwaitingAnswer, 0, None),
+                    Refusal::AlreadyTrained(name) | Refusal::NotTrainable(name) => {
+                        (S::NotTrainable, 0, Some(name.clone()))
+                    }
+                    Refusal::NotTrained(name) => (S::NotTrained, 0, Some(name.clone())),
+                    Refusal::NoRanks => (S::NoRanks, 0, None),
+                    Refusal::AtMaximum(name) => (S::AtMaximum, 0, Some(name.clone())),
+                    Refusal::NotEnoughExperience { name, cost, .. } => {
+                        (S::NotEnoughExperience, *cost, Some(name.clone()))
+                    }
+                    Refusal::NotEnoughCredits { name, cost, .. } => {
+                        (S::NotEnoughCredits, *cost, Some(name.clone()))
+                    }
+                };
+                return RankAdvancementResult {
+                    status,
+                    cost,
+                    ranks: 0,
+                    name,
+                    notice: Some(refusal.to_string()),
+                };
+            }
+        };
+        let answer = |status, notice| RankAdvancementResult {
+            status,
+            cost: planned.cost,
+            ranks: planned.ranks,
+            name: Some(planned.name.clone()),
+            notice,
+        };
+        if !send {
+            return answer(S::Affordable, None);
+        }
+        match self.run(SessionCommand::Character(planned.command)) {
+            Ran::Done => {
+                self.state.spend_sent(&planned);
+                answer(S::Sent, Some(planned.describe()))
+            }
+            Ran::Refused(_) => answer(S::Refused, Some("the client declined it".to_owned())),
+            Ran::NoConnection => answer(S::Unavailable, Some("no connection".to_owned())),
         }
     }
 

@@ -6,7 +6,7 @@
 use ac_plugin_abi::calls;
 use ac_plugin_abi::character::{
     ActiveEnchantment, AdvancementKind, AdvancementRequest, AdvancementResult, Attribute,
-    CharacterExperience, OptionResult, Skill, Vital,
+    CharacterExperience, OptionResult, RankAdvancement, RankAdvancementResult, Skill, Vital,
 };
 use ac_plugin_abi::combat::{
     AttackHeight, AttackRequest, CombatMode, CombatResult, CombatSnapshot, CombatTarget,
@@ -81,6 +81,62 @@ impl Host<'_> {
             stat_id,
             cost,
         })
+    }
+
+    /// What raising a stat by `ranks` costs in experience, or training a
+    /// skill in credits ([`AdvancementKind::TrainSkill`]; `ranks` is not
+    /// read), priced as the character window prices its raise buttons (the
+    /// experience table's curves, the skill table's training cost), and
+    /// whether the character can pay: `Affordable`, or why not. Nothing is
+    /// sent. A vital is named by its maximum's id (1 health, 3 stamina, 5
+    /// mana). `AwaitingAnswer` while the server has not answered the last
+    /// spend (see [`Self::advance_ranks`]). Needs API 1.18.
+    pub fn advance_price(
+        &mut self,
+        kind: AdvancementKind,
+        stat_id: u32,
+        ranks: u32,
+    ) -> RankAdvancementResult {
+        self.call::<calls::CharacterAdvancePrice>(&RankAdvancement {
+            kind,
+            stat_id,
+            ranks,
+        })
+    }
+
+    /// Raise a stat by `ranks`, or train a skill, priced and checked as
+    /// [`Self::advance_price`] does; sent when the character can pay
+    /// (`Sent`), else why not. Unlike [`Self::advance`], the client works
+    /// out the cost.
+    ///
+    /// One spend goes at a time, over all plugins and the console's `/train`
+    /// and `/raise`: until the server answered the last one, this and
+    /// [`Self::advance_price`] answer `AwaitingAnswer` and send nothing; ask
+    /// again on a later tick. The answer is the stat's change (for training,
+    /// with the credits it took). A spend the server refuses without a word
+    /// counts as answered when the unassigned experience (for training, the
+    /// skill credits) next goes up; leaving the world ends the wait too.
+    /// What the character window or [`Self::advance`] sends is not waited
+    /// for. Needs API 1.18.
+    pub fn advance_ranks(
+        &mut self,
+        kind: AdvancementKind,
+        stat_id: u32,
+        ranks: u32,
+    ) -> RankAdvancementResult {
+        self.call::<calls::CharacterAdvanceRanks>(&RankAdvancement {
+            kind,
+            stat_id,
+            ranks,
+        })
+    }
+
+    /// Train an untrained skill with skill credits ([`Self::advance_ranks`]
+    /// with [`AdvancementKind::TrainSkill`], one spend at a time). The
+    /// credits are spent at once: the character window asks the player to
+    /// confirm a training first, this does not. Needs API 1.18.
+    pub fn train_skill(&mut self, skill_id: u32) -> RankAdvancementResult {
+        self.advance_ranks(AdvancementKind::TrainSkill, skill_id, 0)
     }
 
     /// Every character option by name, with its value.

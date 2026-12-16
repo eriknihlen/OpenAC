@@ -561,6 +561,7 @@ impl CharacterCommand {
     }
 }
 
+pub mod advancement;
 mod seeder;
 pub use seeder::{OptionsSeeder, SeedStep};
 

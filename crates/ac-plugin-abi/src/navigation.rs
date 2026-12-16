@@ -304,14 +304,30 @@ wire_record! {
         pub replans: i32,
         /// What it is doing, or why it ended.
         pub reason: Option<String>,
-        /// On a blocked walk, the object (a door that would not open)
-        /// beside the spot it stuck; else 0.
+        /// On a blocked walk, the object the character ran into, else the
+        /// one (a door that would not open) beside the spot it stuck;
+        /// else 0. `blocked_by_object_struck` tells them apart.
         pub blocked_by_object_id: u32,
         /// Grows whenever the reported walk or its state changes.
         pub revision: i64,
         /// Who asked for the walk under way: a plugin's id, or `player`;
         /// none once no walk is under way.
         pub owner: Option<String>,
+        /// On a blocked walk, the cell whose wall or other fixed geometry
+        /// (terrain, a building, scenery, a ledge) the character ran into as
+        /// it stuck; else 0. An object in `blocked_by_object_id` then only
+        /// stands beside the spot. Added in API 1.18.
+        since (1, 18) pub blocked_by_cell_id: u32,
+        /// On a blocked walk, how many times the server put the character
+        /// somewhere else (a forced position or a teleport) as it stuck;
+        /// else 0. With this and `blocked_by_cell_id` 0 and
+        /// `blocked_by_object_struck` false, the client does not know what
+        /// stopped it. Added in API 1.18.
+        since (1, 18) pub server_corrections: u32,
+        /// On a blocked walk, whether the character really ran into
+        /// `blocked_by_object_id`; false when that object only stands
+        /// beside the spot or in the way of every route. Added in API 1.18.
+        since (1, 18) pub blocked_by_object_struck: bool,
     }
 }
 
@@ -494,5 +510,67 @@ wire_record! {
         pub handle: u32,
         /// What the plugin needs the character for now; empty for nothing.
         pub reason: String,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ApiVersion;
+    use crate::wire::{Wire, Writer};
+
+    /// A plugin built for API 1.17 is sent the walk report as that version
+    /// had it: the bytes end with the owner, none of what 1.18 added.
+    #[test]
+    fn a_1_17_plugin_gets_the_walk_report_without_what_1_18_added() {
+        let report = GoToReport {
+            sequence: 12,
+            state: GoToState::Blocked,
+            object_id: 0x5000_0001,
+            remaining_meters: 4.5,
+            replans: 3,
+            reason: Some("blocked".to_owned()),
+            blocked_by_object_id: 0x7000_0002,
+            revision: 9,
+            owner: Some("player".to_owned()),
+            blocked_by_cell_id: 0x0007_0145,
+            server_corrections: 2,
+            blocked_by_object_struck: true,
+        };
+        let mut old = Writer::new();
+        report.sequence.encode(&mut old);
+        report.state.encode(&mut old);
+        report.object_id.encode(&mut old);
+        report.remaining_meters.encode(&mut old);
+        report.replans.encode(&mut old);
+        report.reason.encode(&mut old);
+        report.blocked_by_object_id.encode(&mut old);
+        report.revision.encode(&mut old);
+        report.owner.encode(&mut old);
+
+        let v1_17 = ApiVersion::new(1, 17);
+        let sent = report.to_bytes_at(v1_17);
+        assert_eq!(sent, old.into_bytes());
+        assert_eq!(
+            GoToReport::from_bytes_at(&sent, v1_17).unwrap(),
+            GoToReport {
+                blocked_by_cell_id: 0,
+                server_corrections: 0,
+                blocked_by_object_struck: false,
+                ..report.clone()
+            }
+        );
+        // The event carries it the same way.
+        let event = |version| {
+            crate::Event::NavigationChanged(report.clone())
+                .to_bytes_at(version)
+                .len()
+        };
+        let added = size_of::<u32>() * 2 + 1;
+        assert_eq!(event(ApiVersion::new(1, 18)) - event(v1_17), added);
+        assert_eq!(
+            GoToReport::from_bytes_at(&report.to_bytes(), crate::API_CURRENT).unwrap(),
+            report
+        );
     }
 }

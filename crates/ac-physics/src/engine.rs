@@ -89,6 +89,8 @@ pub struct ResolveResult {
     pub collision_normal_valid: bool,
     /// The outward normal of what it hit.
     pub collision_normal: Vec3,
+    /// The object that normal belongs to, 0 for the environment.
+    pub collision_normal_object_id: u32,
     /// The sweep succeeded (else the body should hold where it was).
     pub ok: bool,
     /// The orientation it ended with.
@@ -117,6 +119,7 @@ impl Default for ResolveResult {
             is_on_ground: false,
             collision_normal_valid: false,
             collision_normal: Vec3::ZERO,
+            collision_normal_object_id: 0,
             ok: true,
             orientation: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
             in_contact: false,
@@ -1223,6 +1226,7 @@ impl PhysicsEngine {
                 ..ResolveResult::default()
             }
         };
+        result.collision_normal_object_id = ci.collision_normal_object_id;
         result.last_collided_object_id = ci.last_collided_object_guid.unwrap_or(0);
         result.collided_with_environment = ci.collided_with_environment;
         result

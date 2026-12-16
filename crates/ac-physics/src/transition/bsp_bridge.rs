@@ -91,15 +91,18 @@ impl BspTransition for BspContext<'_> {
     }
 
     fn set_collide(&mut self, normal: Vec3) {
-        self.transition.sphere_path.set_collide(normal);
+        let object_id = self.transition.collision_info.tested_object_id;
+        self.transition.sphere_path.set_collide(normal, object_id);
     }
 
     fn set_neg_poly_hit(&mut self, step_up: bool, normal: Vec3) {
         // Kept as found, as OpenAC does; retail stores it negated.
+        let object_id = self.transition.collision_info.tested_object_id;
         let sp = &mut self.transition.sphere_path;
         sp.neg_poly_hit = true;
         sp.neg_step_up = step_up;
         sp.neg_collision_normal = normal;
+        sp.neg_poly_object_id = object_id;
     }
 
     fn step_sphere_up(&mut self, normal: Vec3) -> TransitionState {

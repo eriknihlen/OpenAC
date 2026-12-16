@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use ac_plugin::abi::calls;
 use ac_plugin::abi::items::{
-    EquipRequest, EquipmentStatus, ItemAmount, ItemResult, ItemStatus, MergeRequest, MoveRequest,
-    PickupRequest, SalvageRequest,
+    EquipRequest, EquipmentStatus, InventoryCompletion, ItemAmount, ItemResult, ItemStatus,
+    MergeRequest, MoveRequest, PickupRequest, SalvageRequest,
 };
 
 use super::tests::{CLOCKS, PLAYER, call, in_world, with_binding};
@@ -2084,6 +2084,9 @@ const MELEE_SLOT: u32 = 0x0010_0000;
 const AXE: u32 = 0x8000_0004;
 const PACKS_FULL: &str = "Backpack is completely full!";
 
+/// One item command a plugin makes.
+type ItemCall = fn(&mut PluginBinding<'_>) -> ItemResult;
+
 /// [`packed`] with an axe in the weapon hand and a main pack of `slots`
 /// places, three of which the gem, the kit and the sword take.
 fn axe_in_hand(slots: i8) -> SessionState {
@@ -2202,7 +2205,7 @@ fn a_use_that_needs_room_in_a_full_pack_is_refused_in_the_screens_words() {
         w.weenie_class_id = 7;
         w.container_id = None;
     });
-    let uses: [(&str, fn(&mut PluginBinding<'_>) -> ItemResult); 3] = [
+    let uses: [(&str, ItemCall); 3] = [
         ("put away", |b| call::<calls::ItemsUse>(b, &AXE)),
         ("use", |b| call::<calls::ItemsUse>(b, &LOOSE)),
         ("activate", |b| call::<calls::WorldActivate>(b, &LOOSE)),
@@ -2251,7 +2254,7 @@ fn an_item_command_while_an_item_is_being_wielded_is_busy_and_not_sent() {
     const TOOL: u32 = 0x8000_0007;
     const GEM2: u32 = 0x8000_0008;
     const DOOR: u32 = 0x7000_0020;
-    let commands: [(&str, fn(&mut PluginBinding<'_>) -> ItemResult); 9] = [
+    let commands: [(&str, ItemCall); 9] = [
         ("use", |b| call::<calls::ItemsUse>(b, &GEM)),
         ("apply", |b| call::<calls::ItemsApply>(b, &(KIT, PLAYER))),
         ("move", |b| {
@@ -2424,4 +2427,171 @@ fn a_pickup_that_does_not_go_out_is_refused_or_busy_as_its_cause_is() {
         assert_eq!(pickup(b).status, ItemStatus::Busy);
     });
     assert!(outbox.is_empty());
+}
+
+/// A plugin's request for an owned stack of five.
+#[derive(Debug, Clone, Copy)]
+enum StackRequest {
+    /// All of it into a side pack.
+    Move,
+    /// Two of it into a side pack.
+    Split,
+    /// Two of it onto another stack.
+    Merge,
+}
+
+/// The stack that stays in the main pack for a merge to add to.
+const OTHER_GEMS: u32 = 0x8000_0042;
+
+/// A main pack with two stacks of gems and a side pack.
+fn with_stacks_and_a_side_pack() -> SessionState {
+    let mut state = in_world();
+    for guid in [GEM, OTHER_GEMS] {
+        state.world.apply(&owned(guid, "Gem", 0x800, |w| {
+            w.weenie_class_id = 100;
+            w.max_stack_size = Some(25);
+        }));
+    }
+    state.world.apply(&pack_in(SIDE_PACK, PLAYER));
+    state.world.drain_changes().for_each(drop);
+    state
+}
+
+/// The plugin makes the request, and it goes out.
+fn send_request(state: &mut SessionState, outbox: &mut Outbox, request: StackRequest) {
+    let result = with_binding(state, outbox, |b| match request {
+        StackRequest::Move => call::<calls::ItemsMove>(b, &put(GEM, SIDE_PACK, 0, 0)),
+        StackRequest::Split => call::<calls::ItemsMove>(b, &put(GEM, SIDE_PACK, 2, 0)),
+        StackRequest::Merge => call::<calls::ItemsMerge>(
+            b,
+            &MergeRequest {
+                source_id: GEM,
+                target_id: OTHER_GEMS,
+                amount: 2,
+            },
+        ),
+    });
+    assert_eq!(result.status, ItemStatus::Started, "{request:?}");
+    assert_eq!(sent(outbox).len(), 1, "{request:?}");
+}
+
+/// A message from the server, and the session's next pass.
+fn server(state: &mut SessionState, message: &ac_proto::Inbound<'_>) {
+    state.apply(message, &mut Outbox::new(), true, CLOCKS);
+    state.advance_movement(&mut Outbox::new(), true, CLOCKS);
+}
+
+/// The server's answer to an inventory request, as a game event.
+fn inventory_event(state: &mut SessionState, event: ac_proto::GameEventType, payload: &[u32]) {
+    let body = crate::world::tests::game_event(event, payload);
+    server(state, &ac_proto::Inbound::parse(&body).unwrap());
+}
+
+/// The server refuses the request with `error`.
+fn refuse_request(state: &mut SessionState, error: u32) {
+    let refused = ac_proto::GameEventType::INVENTORY_SERVER_SAVE_FAILED;
+    inventory_event(state, refused, &[GEM, error]);
+}
+
+/// The server does what was asked: the stack is in the side pack, or two
+/// smaller.
+fn carry_out(state: &mut SessionState, request: StackRequest) {
+    match request {
+        StackRequest::Move => inventory_event(
+            state,
+            ac_proto::GameEventType::INVENTORY_PUT_OBJ_IN_CONTAINER,
+            &[GEM, SIDE_PACK, 0, 0],
+        ),
+        StackRequest::Split | StackRequest::Merge => server(
+            state,
+            &ac_proto::Inbound::SetStackSize(ac_proto::SetStackSize {
+                sequence: 1,
+                guid: GEM,
+                stack_size: 3,
+                value: 3,
+            }),
+        ),
+    }
+}
+
+/// The last inventory request that ended, the same from both states that
+/// carry it.
+fn last_ended(state: &mut SessionState) -> InventoryCompletion {
+    with_binding(state, &mut Outbox::new(), |b| {
+        let items = call::<calls::ItemsState>(b, &());
+        assert!(!items.is_busy, "the request has ended");
+        let loot = call::<calls::LootState>(b, &());
+        assert_eq!(
+            items.last_inventory_completion,
+            loot.last_inventory_completion
+        );
+        items.last_inventory_completion
+    })
+}
+
+// The server refuses most moves, splits and merges with no error code in
+// the refusal, so the code alone reads as "no error": the plugin is told of
+// the refusal itself. One that does carry a code says both.
+#[test]
+fn a_refused_request_is_told_from_one_carried_out_also_without_a_code() {
+    const TOO_BUSY: u32 = 0x001D;
+    for request in [StackRequest::Move, StackRequest::Split, StackRequest::Merge] {
+        let mut outbox = Outbox::new();
+        let mut state = with_stacks_and_a_side_pack();
+        assert!(!last_ended(&mut state).refused, "nothing has ended yet");
+        for error in [0, TOO_BUSY] {
+            send_request(&mut state, &mut outbox, request);
+            refuse_request(&mut state, error);
+            let refused = last_ended(&mut state);
+            assert_eq!(refused.source_id, GEM);
+            assert_eq!(refused.weenie_error, error);
+            assert!(refused.refused, "{request:?}, refused with {error:#x}");
+        }
+
+        send_request(&mut state, &mut outbox, request);
+        carry_out(&mut state, request);
+        let carried_out = last_ended(&mut state);
+        assert_eq!(carried_out.source_id, GEM);
+        assert_eq!(carried_out.weenie_error, 0);
+        assert!(!carried_out.refused, "{request:?}, carried out");
+    }
+}
+
+// `refused` came with API 1.19: a plugin built for API 1.18 is sent both
+// states that carry the record as they were then. In the loot state the
+// record is not the last field, so what follows it must still read right.
+#[test]
+fn an_older_plugin_gets_the_ended_request_without_the_refusal() {
+    use ac_plugin::abi::items::{ItemState, LootState};
+    use ac_plugin::abi::{API_CURRENT, ApiVersion, Import, Wire};
+    use ac_plugin::api::{Caller, SessionApi};
+    let mut outbox = Outbox::new();
+    let mut state = with_stacks_and_a_side_pack();
+    send_request(&mut state, &mut outbox, StackRequest::Move);
+    refuse_request(&mut state, 0);
+    with_binding(&mut state, &mut outbox, |b| {
+        let v1_18 = ApiVersion::new(1, 18);
+        let mut ask = |import, version| {
+            let caller = Caller {
+                plugin_id: "test.plugin",
+                api_version: version,
+            };
+            b.call(caller, import, &().to_bytes()).unwrap()
+        };
+        let older = ask(Import::ItemsState, v1_18);
+        let newer = ask(Import::ItemsState, API_CURRENT);
+        assert_eq!(older.len() + 1, newer.len());
+        let mut expected = ItemState::from_bytes(&newer).unwrap();
+        assert!(expected.last_inventory_completion.refused);
+        expected.last_inventory_completion.refused = false;
+        assert_eq!(ItemState::from_bytes_at(&older, v1_18).unwrap(), expected);
+
+        let older = ask(Import::LootState, v1_18);
+        let newer = ask(Import::LootState, API_CURRENT);
+        assert_eq!(older.len() + 1, newer.len());
+        let mut expected = LootState::from_bytes(&newer).unwrap();
+        assert!(expected.last_inventory_completion.refused);
+        expected.last_inventory_completion.refused = false;
+        assert_eq!(LootState::from_bytes_at(&older, v1_18).unwrap(), expected);
+    });
 }

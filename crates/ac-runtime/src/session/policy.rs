@@ -447,6 +447,7 @@ mod tests {
             state: crate::movement::ScriptedMoveState::Completed,
             covered: 0.0,
             elapsed_seconds: 0.0,
+            block: None,
         })
     }
 
@@ -531,6 +532,7 @@ mod tests {
             state: ScriptedMoveState::Lost,
             covered: 3.0,
             elapsed_seconds: 0.2,
+            block: None,
         });
         assert!(policy.observe(&lost).is_empty());
         let sent = policy.observe(&arrived(2, 0x0007_0145));

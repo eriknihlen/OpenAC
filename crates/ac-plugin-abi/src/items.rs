@@ -360,8 +360,13 @@ wire_record! {
         pub kind: InventoryCommandKind,
         /// The item.
         pub source_id: u32,
-        /// The server's error code, 0 for none.
+        /// The server's error code, 0 for none. A refusal often carries none,
+        /// so 0 does not mean the request was carried out: read
+        /// [`Self::refused`] for that.
         pub weenie_error: u32,
+        /// The server refused the request; false when it carried it out, and
+        /// while no request has ended. Added in API 1.19.
+        since (1, 19) pub refused: bool,
     }
 }
 
