@@ -502,13 +502,14 @@ remembered in `launcher-agent.json` (`{"enabled", "access",
 | `OPENAC_LAUNCHER_BRIDGE` | off | Where the launcher listens: a port (`47900`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Any address that is not this computer's loopback is refused. A setting that is wrong leaves the bridge off and says why in the launcher's log and settings; the launcher runs on. No `agent.json` is written. |
 | `OPENAC_LAUNCHER_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file. |
 | `OPENAC_LAUNCHER_ACCESS` | `read` | The most a connection may do: `read`, `act` (clients) or `manage` (servers, accounts, plugins, settings, updates). |
-| `OPENAC_LAUNCHER_ACTIONS_PER_MINUTE` | `30` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted, and what only stops something (`client.stop`, `clients.stop_all`, `clients.cancel_starts`, `update.cancel`) is never refused for it. |
-| `OPENAC_LAUNCHER_AUDIT` | `launcher-agent-audit.jsonl` in the launcher's log folder | The audit file: one JSON line per action (taken or refused: time, connection, method, parameters, outcome), per operation that ended, and per connection's coming, authentication and going. A password's and a logon command's value is written as `(hidden)`. |
+| `OPENAC_LAUNCHER_ACTIONS_PER_MINUTE` | `30` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads and `client.connect` are not counted, and what only stops something (`client.stop`, `clients.stop_all`, `clients.cancel_starts`, `update.cancel`) is never refused for it. |
+| `OPENAC_LAUNCHER_AUDIT` | `launcher-agent-audit.jsonl` in the launcher's log folder | The audit file: one JSON line per action (taken or refused: time, connection, method, parameters, outcome), per operation that ended, and per connection's coming, authentication and going. `client.connect` is written only when it handed out a connection or the access refused it. A password's and a logon command's value is written as `(hidden)`. |
 
 The wire, the connection limits and `auth` are the client bridge's.
 `bridge.info` lists every method with its parameters and whether this bridge
 allows it. A client is a saved account row, named `<server>/<account>` (one
-session per account at a time).
+session per account at a time); every request, row and event calls it
+`client`, as the game tools do.
 
 | Access | Methods |
 |---|---|
@@ -523,6 +524,9 @@ session per account at a time).
 - `events.subscribe` starts `event` notifications `{"seq", "t", "kind",
   "data"}`: `client.changed` (a row as `clients` lists it), `client.removed`
   and `operation.finished`.
+- A new account has no saved characters. `client.start` with `windowed: true`
+  and no `character` logs in to the character screen, which saves them;
+  `accounts` then lists them.
 - `client.restart` logs the client out, waits out the server's hold on the
   account (30 s after an end that was no clean logout), starts the same
   character with or without a window as it was, and tries again after the

@@ -334,7 +334,7 @@ impl Fleet {
                 text_of(member(row, "state")) != Some("stopped")
                     || text_of(member(row, "underway")).is_some()
             })
-            .filter_map(|row| text_of(member(row, "id")).map(str::to_owned))
+            .filter_map(|row| text_of(member(row, "client")).map(str::to_owned))
             .collect())
     }
 
@@ -359,11 +359,35 @@ impl Fleet {
         }
     }
 
+    /// Why the client `id` cannot be played now, by what the launcher says
+    /// it is doing; nothing when it runs.
+    fn not_playable(&mut self, id: &str) -> Result<(), String> {
+        let clients = self.ask_launcher("clients", &object([]))?;
+        let Some(row) = items(Some(&clients))
+            .iter()
+            .find(|row| text_of(member(row, "client")) == Some(id))
+        else {
+            return Err("no such client: launcher_clients lists them".into());
+        };
+        let state = text_of(member(row, "state")).unwrap_or_default();
+        Err(match (state, text_of(member(row, "underway"))) {
+            ("stopped" | "stopping", Some("restart")) => {
+                "it is restarting, which can take a minute: try again in a moment"
+            }
+            ("starting", _) | ("stopped", Some("start")) => "it is starting: try again in a moment",
+            ("stopping", _) => "it is logging out: launcher_client_start starts it again",
+            ("stopped", _) => "it is not running: launcher_client_start starts it",
+            _ => return Ok(()),
+        }
+        .into())
+    }
+
     /// The client `id`, connected: through the launcher when it was not, or
     /// when its last connection ended.
     fn client(&mut self, id: &str) -> Result<&mut Adapter, String> {
         if !self.clients.get(id).is_some_and(is_connected) {
-            let answer = self.ask_launcher("client.connect", &object([("id", text(id))]))?;
+            self.not_playable(id)?;
+            let answer = self.ask_launcher("client.connect", &object([("client", text(id))]))?;
             let told = |name| text_of(member(&answer, name));
             let (Some(address), Some(token)) = (told("address"), told("token")) else {
                 return Err(told("notice")

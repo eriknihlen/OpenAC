@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ac_agent_wire::{RpcError, codes};
-use ac_host_core::json::Node;
+use ac_host_core::json::{Member, Node, Value};
 use ac_host_core::json_line::{
     array, bool_member, boolean, integer, null, object, optional, text, to_line,
 };
@@ -132,7 +132,7 @@ impl Row<'_> {
     fn summary(&self, action: Option<&str>) -> Node {
         let session = self.live_session();
         object([
-            ("id", text(&self.id)),
+            ("client", text(&self.id)),
             ("server", text(self.server)),
             ("account", text(&self.account.account_name)),
             ("character", optional(self.character(), text)),
@@ -208,10 +208,14 @@ impl Row<'_> {
                 ("agent_bridge", text(agent)),
             ])
         });
-        object([
-            ("client", self.summary(action)),
-            ("newest_session", session),
-        ])
+        let mut row = self.summary(action);
+        if let Value::Object(members) = &mut row.value {
+            members.push(Member {
+                value: session,
+                ..Member::made("newest_session", Value::Null)
+            });
+        }
+        row
     }
 }
 
@@ -292,7 +296,7 @@ impl RowWatch {
         gone.sort();
         events.extend(
             gone.iter()
-                .map(|id| ("client.removed", object([("id", text(id))]))),
+                .map(|id| ("client.removed", object([("client", text(id))]))),
         );
         events
     }
@@ -332,7 +336,7 @@ impl Hub {
                 rows(&state).iter().map(|row| row.summary(action(row))),
             ));
         }
-        let row = find_row(&state, args.needed("id"))?;
+        let row = find_row(&state, args.needed("client"))?;
         let orchestrator = &self.launcher.orchestrator;
         match method {
             "client.status" => {
@@ -395,7 +399,7 @@ impl Hub {
             _ => {}
         }
         let state = self.state()?;
-        let row = find_row(&state, args.needed("id"))?;
+        let row = find_row(&state, args.needed("client"))?;
         match method {
             "client.start" => self.start(&row, args, connection),
             "client.stop" => Ok(self.stop(&row, connection)),

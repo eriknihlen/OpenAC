@@ -38,13 +38,13 @@ use ac_agent_wire::{
 };
 use ac_host_core::json::{Member, Node, Value};
 use ac_host_core::json_line::{
-    array, boolean, integer, member, null, object, optional, text, text_member,
+    array, bool_member, boolean, integer, member, null, object, optional, text, text_member,
 };
 use ac_launcher_core::profiles::{ClientAgentAccess, LauncherAgentAccess};
 use ac_launcher_core::window::agent::{Done, WindowCaller};
 use ac_launcher_core::window::{LauncherWindow, Orchestration};
 
-use methods::Args;
+use methods::{Args, Cost};
 
 /// Turns the bridge on: the loopback address (or just the port, on
 /// 127.0.0.1) to listen on.
@@ -510,7 +510,7 @@ fn handle(
                     allowed.access.name()
                 ),
             ))
-        } else if !method.stops && !lock(&hub.budget).take(Instant::now()) {
+        } else if method.cost == Cost::Action && !lock(&hub.budget).take(Instant::now()) {
             Err(RpcError::new(
                 codes::BUDGET_SPENT,
                 format!(
@@ -522,7 +522,14 @@ fn handle(
             hub.act(method.name, &args, connection)
         }
     });
-    hub.audit_action(connection, name, &args, &outcome);
+    let told = match (&outcome, method.cost) {
+        (Ok(answer), Cost::Look) => bool_member(Some(answer), "ok") == Some(true),
+        (Err(error), Cost::Look) => error.code == codes::NOT_PERMITTED,
+        _ => true,
+    };
+    if told {
+        hub.audit_action(connection, name, &args, &outcome);
+    }
     outcome
 }
 

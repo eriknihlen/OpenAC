@@ -55,7 +55,7 @@ const INFO: &str = r#"{"access":"act","client_access":"act","methods":[
     {"name":"clients","access":"read","allowed":true,"doc":"every client","params":[]},
     {"name":"client.connect","access":"act","allowed":true,"doc":"where","params":[]},
     {"name":"client.start","access":"act","allowed":true,"doc":"starts one","params":[
-        {"name":"id","type":"text","required":true,"doc":"which"},
+        {"name":"client","type":"text","required":true,"doc":"which"},
         {"name":"windowed","type":"bool","required":false,"doc":"with a window"}]},
     {"name":"plugin.channel","access":"act","allowed":true,"doc":"which releases","params":[
         {"name":"channel","type":"choice","choices":["stable","beta"],"required":true,"doc":""},
@@ -73,13 +73,13 @@ fn launcher(alpha: Arc<Mutex<Option<SocketAddr>>>, running: &'static [&'static s
             "clients" => {
                 let rows: Vec<String> = running
                     .iter()
-                    .map(|id| format!(r#"{{"id":"{id}","state":"running"}}"#))
-                    .chain([r#"{"id":"World/idle","state":"stopped"}"#.to_owned()])
+                    .map(|id| format!(r#"{{"client":"{id}","state":"running"}}"#))
+                    .chain([r#"{"client":"World/idle","state":"stopped"}"#.to_owned()])
                     .collect();
                 format!("[{}]", rows.join(","))
             }
             "client.connect" => {
-                let id = text_of(member(params, "id")).unwrap();
+                let id = text_of(member(params, "client")).unwrap();
                 match *alpha.lock().unwrap() {
                     Some(address) if id == "World/alpha" => format!(
                         r#"{{"ok":true,"address":"{address}","token":"{CLIENT_TOKEN}","session":"s1"}}"#
@@ -177,10 +177,10 @@ fn the_launchers_methods_are_tools_made_from_what_it_says_of_them() {
     let start = to_line(find(&tools, "launcher_client_start").unwrap());
     assert!(start.contains(r#""readOnlyHint":false"#), "{start}");
     assert!(
-        start.contains(r#""id":{"type":"string","description":"which"}"#),
+        start.contains(r#""client":{"type":"string","description":"which"}"#),
         "{start}"
     );
-    assert!(start.contains(r#""required":["id"]"#), "{start}");
+    assert!(start.contains(r#""required":["client"]"#), "{start}");
     let channel = to_line(find(&tools, "launcher_plugin_channel").unwrap());
     for part in [
         r#""enum":["stable","beta"]"#,
@@ -225,9 +225,9 @@ fn a_launcher_tool_reaches_the_launcher() {
         use_tool(
             &mut fleet,
             "launcher_client_start",
-            r#"{"id":"World/alpha"}"#
+            r#"{"client":"World/alpha"}"#
         ),
-        r#"{"ok":true,"asked":{"id":"World/alpha"}}"#
+        r#"{"ok":true,"asked":{"client":"World/alpha"}}"#
     );
     let refused = use_tool(&mut fleet, "launcher_account_remove", "{}");
     assert!(refused.starts_with("error: "), "{refused}");
@@ -322,11 +322,11 @@ fn launcher_of(clients: Vec<(&'static str, SocketAddr)>) -> Answers {
         "clients" => {
             let rows = clients
                 .iter()
-                .map(|(id, _)| object([("id", text(id)), ("state", text("running"))]));
+                .map(|(id, _)| object([("client", text(id)), ("state", text("running"))]));
             Some(to_line(&array(rows)))
         }
         "client.connect" => {
-            let id = text_of(member(params, "id")).unwrap();
+            let id = text_of(member(params, "client")).unwrap();
             let (_, address) = clients.iter().find(|(known, _)| *known == id)?;
             Some(format!(
                 r#"{{"ok":true,"address":"{address}","token":"{CLIENT_TOKEN}","session":"s1"}}"#
@@ -479,12 +479,12 @@ fn the_launchers_events_have_the_games_shape() {
         ("seq", number(7)),
         ("t", number(5)),
         ("kind", text("client.removed")),
-        ("data", object([("id", text("World/alpha"))])),
+        ("data", object([("client", text("World/alpha"))])),
     ]));
     let events = use_tool(&mut fleet, "launcher_events", r#"{"kinds":["client"]}"#);
     assert!(
         events.contains(
-            r#""events":[{"n":1,"t":5,"kind":"client.removed","data":{"id":"World/alpha"}}]"#
+            r#""events":[{"n":1,"t":5,"kind":"client.removed","data":{"client":"World/alpha"}}]"#
         ),
         "{events}"
     );
@@ -539,8 +539,8 @@ fn a_client_that_is_restarting_is_not_forgotten() {
     let answers: Answers = Arc::new(move |method, params| {
         if method == "clients" {
             return Some(
-                r#"[{"id":"World/alpha","state":"running","underway":null},
-                    {"id":"World/beta","state":"stopped","underway":"restart"}]"#
+                r#"[{"client":"World/alpha","state":"running","underway":null},
+                    {"client":"World/beta","state":"stopped","underway":"restart"}]"#
                     .replace('\n', " "),
             );
         }
@@ -549,5 +549,56 @@ fn a_client_that_is_restarting_is_not_forgotten() {
     let (mut fleet, folder) = fleet("restarting", answers);
     let said = use_tool(&mut fleet, "state", "{}");
     assert!(said.contains("World/alpha, World/beta"), "{said}");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// What a client is doing is read, which costs the agent nothing; only one
+/// that runs is asked where it listens.
+#[test]
+fn a_client_that_cannot_be_played_yet_is_told_of_and_not_connected_to() {
+    let row = Arc::new(Mutex::new(String::new()));
+    let connects = Arc::new(AtomicU64::new(0));
+    let inner = launcher(Arc::new(Mutex::new(Some(client("up")))), &["World/alpha"]);
+    let answers: Answers = {
+        let (row, connects) = (Arc::clone(&row), Arc::clone(&connects));
+        Arc::new(move |method, params| match method {
+            "clients" => Some(format!(
+                r#"[{{"client":"World/alpha",{}}}]"#,
+                row.lock().unwrap()
+            )),
+            "client.connect" => {
+                connects.fetch_add(1, Ordering::SeqCst);
+                inner(method, params)
+            }
+            _ => inner(method, params),
+        })
+    };
+    let (mut fleet, folder) = fleet("doing", answers);
+    let alpha = r#"{"client":"World/alpha"}"#;
+    for (doing, says) in [
+        (
+            r#""state":"stopped","underway":null"#,
+            "launcher_client_start",
+        ),
+        (r#""state":"stopped","underway":"start""#, "is starting"),
+        (r#""state":"starting","underway":null"#, "try again"),
+        (r#""state":"stopping","underway":"stop""#, "logging out"),
+        (r#""state":"stopped","underway":"restart""#, "restarting"),
+    ] {
+        *row.lock().unwrap() = doing.to_owned();
+        for _ in 0..3 {
+            let said = use_tool(&mut fleet, "state", alpha);
+            assert!(said.starts_with("error: World/alpha: "), "{said}");
+            assert!(said.contains(says), "{doing}: {said}");
+        }
+    }
+    let nobody = use_tool(&mut fleet, "state", r#"{"client":"World/nobody"}"#);
+    assert!(nobody.contains("no such client"), "{nobody}");
+    assert_eq!(connects.load(Ordering::SeqCst), 0);
+    *row.lock().unwrap() = r#""state":"running","underway":null"#.to_owned();
+    for _ in 0..3 {
+        assert!(use_tool(&mut fleet, "state", alpha).contains(r#""who":"up""#));
+    }
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
     let _ = std::fs::remove_dir_all(folder);
 }

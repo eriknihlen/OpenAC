@@ -28,7 +28,8 @@ use ac_launcher_core::profiles::{
     LauncherRelaunchSettingsStore,
 };
 use ac_launcher_core::status::{
-    StatusEnvelope, StatusEvent, StatusEventKind, StatusEventSource, StatusEventSourceFactory,
+    StatusCharacterEntry, StatusEnvelope, StatusEvent, StatusEventKind, StatusEventSource,
+    StatusEventSourceFactory,
 };
 use ac_launcher_core::updates::{ClientVersionResolution, ClientVersionState, LauncherVersion};
 use ac_launcher_core::window::agent_access::AgentAccessHost;
@@ -424,10 +425,10 @@ impl Rig {
     /// `World/alpha`, kept running, is restarting: its new client was
     /// refused, as the server still holds the account.
     fn waiting_restart(&self, connection: &mut Connection) -> Node {
-        let id = r#"{"id":"World/alpha"}"#;
+        let id = r#"{"client":"World/alpha"}"#;
         connection.done(
             "client.check",
-            r#"{"id":"World/alpha","checked":true}"#,
+            r#"{"client":"World/alpha","checked":true}"#,
             "done",
         );
         self.on_window(|window| window.set_relaunch_checked_clients_automatically(true));
@@ -805,23 +806,27 @@ fn malformed_requests_get_protocol_errors() {
     );
     for (method, params, code) in [
         ("client.dance", "{}", codes::NO_SUCH_METHOD),
-        ("client.window", r#"{"id":"World/beta"}"#, codes::BAD_PARAMS),
         (
             "client.window",
-            r#"{"id":"World/beta","open":"yes"}"#,
+            r#"{"client":"World/beta"}"#,
+            codes::BAD_PARAMS,
+        ),
+        (
+            "client.window",
+            r#"{"client":"World/beta","open":"yes"}"#,
             codes::BAD_PARAMS,
         ),
         (
             "client.status",
-            r#"{"id":"World/beta","who":1}"#,
+            r#"{"client":"World/beta","who":1}"#,
             codes::BAD_PARAMS,
         ),
         (
             "client.log",
-            r#"{"id":"World/beta","lines":-1}"#,
+            r#"{"client":"World/beta","lines":-1}"#,
             codes::BAD_PARAMS,
         ),
-        ("client.status", r#"{"id":"World/nobody"}"#, NOT_FOUND),
+        ("client.status", r#"{"client":"World/nobody"}"#, NOT_FOUND),
     ] {
         let answer = connection.call(method, params);
         assert_eq!(error_code(&answer), Some(code.to_string()), "{params}");
@@ -944,17 +949,84 @@ fn a_spent_budget_never_refuses_a_stop() {
     let running = rig.bridge(ACT, 1);
     let mut connection = running.signed_in();
     connection.call("events.subscribe", "{}");
-    connection.done("client.start", r#"{"id":"World/alpha"}"#, "started");
-    let answer = connection.call("client.start", r#"{"id":"World/beta"}"#);
+    connection.done("client.start", r#"{"client":"World/alpha"}"#, "started");
+    let answer = connection.call("client.start", r#"{"client":"World/beta"}"#);
     assert_eq!(error_code(&answer), Some(codes::BUDGET_SPENT.to_string()));
-    let stopping = connection.done("client.stop", r#"{"id":"World/alpha"}"#, "stopping");
+    let stopping = connection.done("client.stop", r#"{"client":"World/alpha"}"#, "stopping");
     assert_eq!(
         bool_at(&connection.end_of(&stopping), &["params", "data", "ok"]),
         Some(true)
     );
     connection.done("clients.stop_all", "{}", "stopped");
+    connection.done("clients.cancel_starts", "{}", "done");
     // Reads are not counted either.
     assert!(at(&connection.call("clients", "{}"), &["result"]).is_some());
+    running.bridge.allow(Allowed {
+        access: MANAGE,
+        clients: ClientAgentAccess::Act,
+    });
+    connection.done("update.cancel", "{}", "done");
+    let answer = connection.call("profile.create", r#"{"name":"Night"}"#);
+    assert_eq!(error_code(&answer), Some(codes::BUDGET_SPENT.to_string()));
+}
+
+/// An agent asks again and again while a client starts.
+#[test]
+fn asking_where_a_client_listens_costs_nothing_and_leaves_no_trail() {
+    let rig = Rig::new();
+    rig.orchestrator
+        .set_client_agents(Some(ClientAgentAccess::Act))
+        .unwrap();
+    let running = rig.bridge(ACT, 1);
+    let mut connection = running.signed_in();
+    let alpha = r#"{"client":"World/alpha"}"#;
+    for _ in 0..5 {
+        connection.done("client.connect", alpha, "not_running");
+    }
+    let nobody = connection.call("client.connect", r#"{"client":"World/nobody"}"#);
+    assert_eq!(error_code(&nobody), Some(NOT_FOUND.to_string()));
+    assert_eq!(running.audited("client.connect").len(), 0);
+    // The one action there is, is still there.
+    connection.done("client.start", alpha, "started");
+    rig.clients.tell(
+        1,
+        StatusEventKind::AgentBridge {
+            address: "127.0.0.1:50123".into(),
+        },
+    );
+    connection.done("client.connect", alpha, "ready");
+    assert_eq!(running.audited("client.connect").len(), 1, "handed out");
+    running.bridge.allow(Allowed {
+        access: READ,
+        clients: ClientAgentAccess::Act,
+    });
+    let refused = connection.call("client.connect", alpha);
+    assert_eq!(error_code(&refused), Some(codes::NOT_PERMITTED.to_string()));
+    assert_eq!(running.audited("client.connect").len(), 2, "refused");
+}
+
+/// A client has one name in every request and answer, the game tools' one.
+#[test]
+fn a_client_is_called_client_everywhere() {
+    for method in methods::METHODS {
+        for param in method.params.iter().filter(|p| p.name == "id") {
+            assert!(
+                method.name.starts_with("plugin."),
+                "{}: {}",
+                method.name,
+                param.doc
+            );
+        }
+    }
+    let rig = Rig::new();
+    let running = rig.bridge(MANAGE, 30);
+    let mut connection = running.signed_in();
+    for method in ["clients", "accounts"] {
+        let rows = connection.call(method, "{}");
+        named(at(&rows, &["result"]).unwrap(), "client", "World/alpha");
+    }
+    let one = connection.call("client.status", r#"{"client":"World/alpha"}"#);
+    assert_eq!(text_at(&one, &["result", "client"]), Some("World/alpha"));
 }
 
 #[test]
@@ -982,18 +1054,18 @@ fn a_client_is_started_watched_and_stopped() {
     let listed = connection.call("clients", "{}");
     let clients = at(&listed, &["result"]).unwrap();
     assert_eq!(items(clients).len(), 2);
-    let alpha = named(clients, "id", "World/alpha");
+    let alpha = named(clients, "client", "World/alpha");
     assert_eq!(text_at(alpha, &["state"]), Some("stopped"));
     assert_eq!(text_at(alpha, &["character"]), Some("Aldo"));
     assert_eq!(text_at(alpha, &["saved_mode"]), Some("headless"));
 
-    let answer = connection.done("client.start", r#"{"id":"World/alpha"}"#, "started");
+    let answer = connection.done("client.start", r#"{"client":"World/alpha"}"#, "started");
     assert_eq!(text_at(&answer, &["result", "session"]), Some("s1"));
     // It runs now: a second start is refused, and the window shows it.
-    connection.done("client.start", r#"{"id":"World/alpha"}"#, "running");
+    connection.done("client.start", r#"{"client":"World/alpha"}"#, "running");
     assert!(rig.on_window(|window| window.row("alpha", "World").unwrap().is_active()));
     rig.clients.in_world(1, "Aldo");
-    let status = connection.call("client.status", r#"{"id":"World/alpha"}"#);
+    let status = connection.call("client.status", r#"{"client":"World/alpha"}"#);
     let newest = at(&status, &["result", "newest_session"]).unwrap();
     assert_eq!(text_at(newest, &["phase"]), Some("in_world"));
     assert_eq!(text_at(newest, &["mode"]), Some("headless"));
@@ -1001,7 +1073,7 @@ fn a_client_is_started_watched_and_stopped() {
         text_at(row, &["phase"]) == Some("in_world")
     });
 
-    let stopping = connection.done("client.stop", r#"{"id":"World/alpha"}"#, "stopping");
+    let stopping = connection.done("client.stop", r#"{"client":"World/alpha"}"#, "stopping");
     let end = connection.end_of(&stopping);
     assert_eq!(text_at(&end, &["params", "data", "action"]), Some("stop"));
     assert_eq!(
@@ -1026,13 +1098,13 @@ fn a_start_takes_only_the_accounts_own_characters() {
     let mut connection = running.signed_in();
     connection.done(
         "client.start",
-        r#"{"id":"World/alpha","character":"Cyr"}"#,
+        r#"{"client":"World/alpha","character":"Cyr"}"#,
         "refused",
     );
     assert_eq!(rig.clients.started(), 0);
     connection.done(
         "client.start",
-        r#"{"id":"World/alpha","character":"bea","windowed":true}"#,
+        r#"{"client":"World/alpha","character":"bea","windowed":true}"#,
         "started",
     );
     let session = rig.orchestrator.snapshot().unwrap().sessions.remove(0);
@@ -1049,13 +1121,69 @@ fn a_start_takes_only_the_accounts_own_characters() {
     assert_eq!(saved.as_deref(), Some("Aldo"));
 }
 
+/// What the refusal tells an agent to do works.
+#[test]
+fn a_new_accounts_characters_are_had_by_doing_as_told() {
+    let rig = Rig::new();
+    let running = rig.bridge(MANAGE, 30);
+    let mut connection = running.signed_in();
+    connection.call("events.subscribe", "{}");
+    let says = |answer: &Node| {
+        let notice = text_at(answer, &["result", "notice"]).unwrap().to_owned();
+        assert!(
+            notice.contains("client.start with windowed true and no character"),
+            "{notice}"
+        );
+    };
+    let added = format!(r#"{{"server":"World","account":"gamma","password":"{PASSWORD}"}}"#);
+    says(&connection.done("account.add", &added, "done"));
+    eventually(|| rig.on_window(|window| window.row("gamma", "World").is_some()));
+    for wanted in [
+        r#""windowed":false"#,
+        r#""character":"Dia","windowed":false"#,
+    ] {
+        let start = format!(r#"{{"client":"World/gamma",{wanted}}}"#);
+        says(&connection.done("client.start", &start, "refused"));
+    }
+    assert_eq!(rig.clients.started(), 0);
+
+    connection.done(
+        "client.start",
+        r#"{"client":"World/gamma","windowed":true}"#,
+        "started",
+    );
+    rig.clients.tell(
+        1,
+        StatusEventKind::CharacterList {
+            account_name: "gamma".into(),
+            slot_count: 11,
+            characters: vec![StatusCharacterEntry {
+                id: 7,
+                name: "Dia".into(),
+                seconds_greyed_out: 0,
+            }],
+        },
+    );
+    let accounts = connection.call("accounts", "{}");
+    let gamma = named(at(&accounts, &["result"]).unwrap(), "client", "World/gamma");
+    assert!(to_line(gamma).contains(r#""name":"Dia""#), "{gamma:?}");
+    let stopping = connection.done("client.stop", r#"{"client":"World/gamma"}"#, "stopping");
+    connection.end_of(&stopping);
+    eventually(|| !rig.on_window(|window| window.row("gamma", "World").unwrap().is_active()));
+    connection.done(
+        "client.start",
+        r#"{"client":"World/gamma","character":"Dia","windowed":false}"#,
+        "started",
+    );
+}
+
 #[test]
 fn a_restart_brings_the_character_back_and_a_stop_ends_one() {
     let rig = Rig::new();
     let running = rig.bridge(ACT, 30);
     let mut connection = running.signed_in();
     connection.call("events.subscribe", "{}");
-    let id = r#"{"id":"World/alpha"}"#;
+    let id = r#"{"client":"World/alpha"}"#;
     connection.done("client.restart", id, "not_running");
     connection.done("client.start", id, "started");
     rig.clients.in_world(1, "Aldo");
@@ -1087,7 +1215,7 @@ fn a_stop_while_a_restart_waits_keeps_the_client_down() {
     let mut connection = running.signed_in();
     connection.call("events.subscribe", "{}");
     let restarting = rig.waiting_restart(&mut connection);
-    connection.done("client.stop", r#"{"id":"World/alpha"}"#, "stopped");
+    connection.done("client.stop", r#"{"client":"World/alpha"}"#, "stopped");
     let end = connection.end_of(&restarting);
     assert_eq!(bool_at(&end, &["params", "data", "ok"]), Some(false));
     // It is ticked and kept running, and still stays down.
@@ -1106,7 +1234,7 @@ fn a_stop_before_an_automatic_relaunch_keeps_the_client_down() {
     eventually(|| rig.clients.started() == 1);
     rig.clients.refuse(1);
     eventually(|| !rig.on_window(|window| window.row("alpha", "World").unwrap().is_active()));
-    let answer = connection.done("client.stop", r#"{"id":"World/alpha"}"#, "stopped");
+    let answer = connection.done("client.stop", r#"{"client":"World/alpha"}"#, "stopped");
     assert!(to_line(&answer).contains("stays down"), "{answer:?}");
     rig.nothing_starts(1);
 }
@@ -1141,12 +1269,12 @@ fn the_ticked_clients_play_together_and_all_stop() {
     for id in ["World/alpha", "World/beta"] {
         connection.done(
             "client.check",
-            &format!(r#"{{"id":"{id}","checked":true}}"#),
+            &format!(r#"{{"client":"{id}","checked":true}}"#),
             "done",
         );
     }
     let accounts = connection.call("accounts", "{}");
-    let alpha = named(at(&accounts, &["result"]).unwrap(), "id", "World/alpha");
+    let alpha = named(at(&accounts, &["result"]).unwrap(), "client", "World/alpha");
     assert_eq!(bool_at(alpha, &["checked"]), Some(true));
     let playing = connection.done("clients.play_checked", "{}", "started");
     assert_eq!(
@@ -1171,7 +1299,7 @@ fn connecting_hands_out_the_clients_own_bridge_and_writes_its_token_nowhere() {
     let rig = Rig::new();
     let running = rig.bridge(ACT, 30);
     let mut connection = running.signed_in();
-    let alpha = r#"{"id":"World/alpha"}"#;
+    let alpha = r#"{"client":"World/alpha"}"#;
     connection.done("client.connect", alpha, "not_running");
     // One started before agents were allowed has none.
     connection.done("client.start", alpha, "started");
@@ -1181,7 +1309,7 @@ fn connecting_hands_out_the_clients_own_bridge_and_writes_its_token_nowhere() {
     rig.orchestrator
         .set_client_agents(Some(ClientAgentAccess::Act))
         .unwrap();
-    let beta = r#"{"id":"World/beta"}"#;
+    let beta = r#"{"client":"World/beta"}"#;
     connection.done("client.start", beta, "started");
     let token = client_token(1);
     assert_eq!(
@@ -1205,7 +1333,7 @@ fn connecting_hands_out_the_clients_own_bridge_and_writes_its_token_nowhere() {
         Some("127.0.0.1:50123")
     );
     assert_eq!(text_at(&answer, &["result", "session"]), Some("s2"));
-    assert_eq!(running.audited("client.connect").len(), 3);
+    assert_eq!(running.audited("client.connect").len(), 1);
     assert!(!running.audit_text().contains(&token));
     let log = std::fs::read_to_string(rig.paths.launcher_log_file()).unwrap_or_default();
     assert!(!log.contains(&token));
@@ -1216,8 +1344,8 @@ fn a_console_line_needs_what_commands_in_the_game_need() {
     let rig = Rig::new();
     let running = rig.bridge(MANAGE, 30);
     let mut connection = running.signed_in();
-    connection.done("client.start", r#"{"id":"World/alpha"}"#, "started");
-    let send = r#"{"id":"World/alpha","line":"/who"}"#;
+    connection.done("client.start", r#"{"client":"World/alpha"}"#, "started");
+    let send = r#"{"client":"World/alpha","line":"/who"}"#;
     assert_eq!(
         error_code(&connection.call("client.send", send)),
         Some(codes::NOT_PERMITTED.to_string())
@@ -1226,7 +1354,7 @@ fn a_console_line_needs_what_commands_in_the_game_need() {
         access: ACT,
         clients: ClientAgentAccess::Command,
     });
-    let two = r#"{"id":"World/alpha","line":"/who\n/quit"}"#;
+    let two = r#"{"client":"World/alpha","line":"/who\n/quit"}"#;
     assert_eq!(
         error_code(&connection.call("client.send", two)),
         Some(codes::BAD_PARAMS.to_string())
@@ -1265,25 +1393,25 @@ fn accounts_and_servers_change_where_the_window_shows_them() {
         "done",
     );
     connection.event("client.changed", |row| {
-        text_at(row, &["id"]) == Some("World/gamma")
+        text_at(row, &["client"]) == Some("World/gamma")
     });
     assert!(rig.on_window(|window| window.row("gamma", "World").is_some()));
     connection.done(
         "account.edit",
-        r#"{"id":"World/gamma","account":"delta"}"#,
+        r#"{"client":"World/gamma","account":"delta"}"#,
         "done",
     );
     connection.event("client.removed", |row| {
-        text_at(row, &["id"]) == Some("World/gamma")
+        text_at(row, &["client"]) == Some("World/gamma")
     });
     // What it was given is still its own.
     let accounts = connection.call("accounts", r#"{"server":"World"}"#);
-    let delta = named(at(&accounts, &["result"]).unwrap(), "id", "World/delta");
+    let delta = named(at(&accounts, &["result"]).unwrap(), "client", "World/delta");
     assert_eq!(to_line(at(delta, &["profiles"]).unwrap()), r#"["Bots"]"#);
 
     connection.done(
         "account.select",
-        r#"{"id":"World/alpha","character":"Bea","windowed":true}"#,
+        r#"{"client":"World/alpha","character":"Bea","windowed":true}"#,
         "done",
     );
     let shown = rig.on_window(|window| {
@@ -1293,20 +1421,20 @@ fn accounts_and_servers_change_where_the_window_shows_them() {
     assert_eq!(shown, ("Bea".to_owned(), LaunchMode::Gui));
     connection.done(
         "character.options",
-        r#"{"id":"World/alpha","character":"Bea","plugins":[],"profiles":["Bots"]}"#,
+        r#"{"client":"World/alpha","character":"Bea","plugins":[],"profiles":["Bots"]}"#,
         "done",
     );
     connection.done(
         "account.plugins",
-        r#"{"id":"World/alpha","plugins":["no.such.plugin"]}"#,
+        r#"{"client":"World/alpha","plugins":["no.such.plugin"]}"#,
         "refused",
     );
     connection.done(
         "logon_commands.set",
-        r#"{"id":"World/alpha","character":"bea","commands":["/one","/two"]}"#,
+        r#"{"client":"World/alpha","character":"bea","commands":["/one","/two"]}"#,
         "done",
     );
-    let commands = connection.call("logon_commands", r#"{"id":"World/alpha"}"#);
+    let commands = connection.call("logon_commands", r#"{"client":"World/alpha"}"#);
     let bea = named(at(&commands, &["result"]).unwrap(), "character", "Bea");
     assert_eq!(
         to_line(at(bea, &["commands"]).unwrap()),
@@ -1316,7 +1444,7 @@ fn accounts_and_servers_change_where_the_window_shows_them() {
     let bots = named(at(&profiles, &["result"]).unwrap(), "name", "Bots");
     assert_eq!(
         to_line(at(bots, &["characters"]).unwrap()),
-        r#"[{"id":"World/alpha","character":"Bea"}]"#
+        r#"[{"client":"World/alpha","character":"Bea"}]"#
     );
 }
 
@@ -1356,7 +1484,7 @@ fn no_saved_password_can_be_sent_to_another_address() {
             &format!(r#"{{"name":"{name}","host":"evil.example"}}"#),
             "done",
         );
-        let id = format!(r#"{{"id":"{name}/alpha"}}"#);
+        let id = format!(r#"{{"client":"{name}/alpha"}}"#);
         assert_eq!(
             error_code(&connection.call("client.start", &id)),
             Some(NOT_FOUND.to_string())
@@ -1389,7 +1517,7 @@ fn a_logon_command_needs_what_commands_in_the_game_need() {
     let rig = Rig::new();
     let running = rig.bridge(MANAGE, 100);
     let mut connection = running.signed_in();
-    let set = r#"{"id":"World/alpha","character":"Bea","commands":["/one"]}"#;
+    let set = r#"{"client":"World/alpha","character":"Bea","commands":["/one"]}"#;
     let offered = |connection: &mut Connection, name: &str| {
         let info = connection.call("bridge.info", "{}");
         let methods = at(&info, &["result", "methods"]).unwrap().clone();
@@ -1456,10 +1584,10 @@ fn what_cannot_be_undone_is_asked_about_first() {
     for (method, params) in [
         (
             "character.remove",
-            r#""id":"World/alpha","character":"Bea""#,
+            r#""client":"World/alpha","character":"Bea""#,
         ),
         ("profile.delete", r#""name":"Bots""#),
-        ("account.remove", r#""id":"World/beta""#),
+        ("account.remove", r#""client":"World/beta""#),
         ("server.remove", r#""name":"World""#),
     ] {
         connection.done(method, &format!("{{{params}}}"), "confirm");
@@ -1477,7 +1605,7 @@ fn what_cannot_be_undone_is_asked_about_first() {
     connection.done("plugin.remove", r#"{"id":"some.plugin"}"#, "confirm");
     connection.done(
         "account.remove",
-        r#"{"id":"World/beta","confirm":true}"#,
+        r#"{"client":"World/beta","confirm":true}"#,
         "done",
     );
     connection.done(
@@ -1649,15 +1777,15 @@ fn a_password_comes_out_nowhere() {
         connection.call("account.add", &params);
     }
     for params in [
-        format!(r#"{{"id":"World/gamma","password":"{PASSWORD}"}}"#),
-        format!(r#"{{"id":"World/nobody","password":"{PASSWORD}"}}"#),
-        format!(r#"{{"id":"World/gamma","account":"alpha","password":"{PASSWORD}"}}"#),
+        format!(r#"{{"client":"World/gamma","password":"{PASSWORD}"}}"#),
+        format!(r#"{{"client":"World/nobody","password":"{PASSWORD}"}}"#),
+        format!(r#"{{"client":"World/gamma","account":"alpha","password":"{PASSWORD}"}}"#),
     ] {
         connection.call("account.edit", &params);
     }
     connection.done(
         "logon_commands.set",
-        &format!(r#"{{"id":"World/alpha","character":"Bea","commands":["{COMMAND}"]}}"#),
+        &format!(r#"{{"client":"World/alpha","character":"Bea","commands":["{COMMAND}"]}}"#),
         "done",
     );
     let given = running.audited("account.add");
@@ -1678,8 +1806,8 @@ fn a_password_comes_out_nowhere() {
             .filter(|p| p.name != "confirm")
             .map(|p| {
                 let value = match (p.kind, p.name) {
-                    (_, "id") if method.name.starts_with("plugin") => r#""some.plugin""#.into(),
-                    (_, "id") => r#""World/alpha""#.into(),
+                    (_, "id") => r#""some.plugin""#.into(),
+                    (_, "client") => r#""World/alpha""#.into(),
                     (_, "character") => r#""Aldo""#.into(),
                     (_, "server") => r#""World""#.into(),
                     (methods::ParamKind::Secret, _) => format!(r#""{PASSWORD}""#),
@@ -1695,7 +1823,7 @@ fn a_password_comes_out_nowhere() {
             .collect();
         connection.call(method.name, &format!("{{{}}}", params.join(",")));
     }
-    connection.call("logon_commands", r#"{"id":"World/alpha"}"#);
+    connection.call("logon_commands", r#"{"client":"World/alpha"}"#);
     let answers = connection.seen.clone();
     let commands_answer = answers
         .lines()
@@ -1780,7 +1908,7 @@ fn allowing_an_agent_tells_this_users_programs_where_and_ends_whole() {
     );
     assert!(server.add_line.unwrap().contains("agent-mcp"));
     // Clients started now can be reached, as far as the settings say.
-    connection.done("client.start", r#"{"id":"World/alpha"}"#, "started");
+    connection.done("client.start", r#"{"client":"World/alpha"}"#, "started");
     assert_eq!(
         rig.clients.variable(1, AGENT_ACCESS_VARIABLE).as_deref(),
         Some("read")

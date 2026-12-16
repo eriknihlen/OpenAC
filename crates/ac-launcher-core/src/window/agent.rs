@@ -132,6 +132,10 @@ const CLOSING: &str = "The launcher is closing.";
 const BUSY: &str = "The launcher is busy; try again when it is done.";
 const PLUGINS_BUSY: &str = "Plugin work is already running; try again when it is done.";
 const PLUGIN_DIALOG: &str = "The player has a plugin dialog open in the launcher.";
+/// How a program gets an account's characters saved: any login reports them,
+/// and one without a character stops at the character screen.
+pub const SAVE_CHARACTERS: &str = "Log in once to save the account's characters: client.start \
+                                   with windowed true and no character; accounts then lists them.";
 const NO_PLUGINS: &str = "This launcher manages no plugins.";
 const NOT_IDLE: &str =
     "Every client must be stopped first, and no start, stop or restart under way.";
@@ -184,6 +188,17 @@ impl LauncherWindow {
             None => row.character_name().map(str::to_owned),
         };
         let windowed = windowed.unwrap_or(row.selected_launch_mode == RowLaunchMode::Graphical);
+        if !windowed && character.is_none() {
+            let saved = row
+                .character_choices
+                .iter()
+                .any(|choice| choice != CHARACTER_SELECT);
+            return Err(if saved {
+                "Without a window it needs a character: name one of the account's.".into()
+            } else {
+                format!("This account has no saved characters yet. {SAVE_CHARACTERS}")
+            });
+        }
         let mode = match (windowed, &character) {
             (false, _) => LaunchMode::Headless,
             (true, Some(_)) => LaunchMode::Gui,
@@ -558,9 +573,6 @@ fn row_character(row: &super::accounts::AccountServerRow, name: &str) -> Result<
         .find(|choice| choice.eq_ignore_ascii_case(name.trim()))
         .cloned()
         .ok_or_else(|| {
-            format!(
-                "'{name}' is not a saved character of this account (a login saves the account's \
-                 characters)."
-            )
+            format!("'{name}' is not a saved character of this account. {SAVE_CHARACTERS}")
         })
 }

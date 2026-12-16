@@ -19,7 +19,7 @@ use ac_launcher_core::plugins::{
     InstalledPluginSource, PermissionDeclaration, PluginReleaseChannel,
 };
 use ac_launcher_core::window::add_server::AddServerDialog;
-use ac_launcher_core::window::agent::SettingsChange;
+use ac_launcher_core::window::agent::{SAVE_CHARACTERS, SettingsChange};
 use ac_launcher_core::window::install_dialog::{
     InstallDialogRequest, PluginInstallDialog, describe_permission,
 };
@@ -174,7 +174,7 @@ fn one_line(name: &str, value: Option<&str>) -> Result<(), RpcError> {
 
 fn account_node(id: &str, account: &LauncherAccountSnapshot, checked: Option<bool>) -> Node {
     object([
-        ("id", text(id)),
+        ("client", text(id)),
         ("server", text(&account.server_name)),
         ("account", text(&account.account_name)),
         ("checked", optional(checked, boolean)),
@@ -528,7 +528,7 @@ impl Hub {
                                     .filter(|character| carries(&character.profiles, name))
                                     .map(|character| {
                                         object([
-                                            ("id", text(&row.id)),
+                                            ("client", text(&row.id)),
                                             ("character", text(&character.name)),
                                         ])
                                     })
@@ -781,11 +781,14 @@ impl Hub {
                     None => Ok(()),
                 });
             return Ok(with(
-                told(added, "added; its characters appear after its first login"),
-                [("id", text(&client_id(server, account)))],
+                told(
+                    added,
+                    &format!("added; it has no saved characters yet. {SAVE_CHARACTERS}"),
+                ),
+                [("client", text(&client_id(server, account)))],
             ));
         }
-        let row = find_row(&state, args.needed("id"))?;
+        let row = find_row(&state, args.needed("client"))?;
         let (server, account) = (row.server, row.account.account_name.as_str());
         match method {
             "account.edit" => {
@@ -805,7 +808,7 @@ impl Hub {
                 );
                 Ok(with(
                     told(changed, "changed"),
-                    [("id", text(&client_id(server, name.unwrap_or(account))))],
+                    [("client", text(&client_id(server, name.unwrap_or(account))))],
                 ))
             }
             "account.remove" => {

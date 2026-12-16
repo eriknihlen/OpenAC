@@ -82,14 +82,27 @@ pub(super) struct Param {
     pub doc: &'static str,
 }
 
+/// What a method above `read` takes of the action budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cost {
+    /// One action.
+    Action,
+    /// Nothing: it only ends what is under way, and an agent that has spent
+    /// its budget must still be able to stop.
+    Stop,
+    /// Nothing: it changes nothing. It is asked for over and over while a
+    /// client starts, so only what it handed out, and a refusal for the
+    /// access, is audited.
+    Look,
+}
+
 /// One method, as `bridge.info` lists it.
 #[derive(Debug)]
 pub(super) struct Method {
     pub name: &'static str,
     pub access: Access,
-    /// It only ends what is under way: never refused for the action budget,
-    /// as an agent that has spent it must still be able to stop.
-    pub stops: bool,
+    /// Whether the action budget counts it and refuses it.
+    pub cost: Cost,
     pub doc: &'static str,
     pub params: &'static [Param],
 }
@@ -121,7 +134,7 @@ const fn method(
     Method {
         name,
         access,
-        stops: false,
+        cost: Cost::Action,
         doc,
         params,
     }
@@ -131,7 +144,7 @@ const fn stop(name: &'static str, doc: &'static str, params: &'static [Param]) -
     Method {
         name,
         access: Access::Act,
-        stops: true,
+        cost: Cost::Stop,
         doc,
         params,
     }
@@ -140,11 +153,7 @@ const fn stop(name: &'static str, doc: &'static str, params: &'static [Param]) -
 use Access::{Act, Manage, Read};
 use ParamKind::{Bool, Choice, Integer, Secret, SecretTexts, Text, Texts};
 
-const ID: Param = need(
-    "id",
-    Text,
-    "the client: <server>/<account>, as clients lists it",
-);
+const CLIENT: Param = need("client", Text, "<server>/<account>, as clients lists it");
 const PLUGIN: Param = need("id", Text, "the plugin id, as plugins lists it");
 const CHARACTER: Param = need("character", Text, "one of the account's characters");
 const CONFIRM: Param = may(
@@ -210,14 +219,14 @@ pub(super) const METHODS: &[Method] = &[
         "client.status",
         Read,
         "one client's row and its newest session: status line, exit, stop, window",
-        &[ID],
+        &[CLIENT],
     ),
     method(
         "client.log",
         Read,
         "the newest lines of a client's console: chat, the status box, typed lines and answers",
         &[
-            ID,
+            CLIENT,
             may("lines", Integer, "how many; default 100, at most 1000"),
             may("verbose", Bool, "every line the client wrote, its log too"),
         ],
@@ -227,7 +236,7 @@ pub(super) const METHODS: &[Method] = &[
         Act,
         "starts the client as the launcher's Play does; answers once its process runs",
         &[
-            ID,
+            CLIENT,
             may(
                 "character",
                 Text,
@@ -245,40 +254,44 @@ pub(super) const METHODS: &[Method] = &[
         "a graceful logout, then a kill after 30 s, as the launcher's Stop; also ends a restart \
          and a relaunch, so that the client stays down. \
          operation.finished reports the end",
-        &[ID],
+        &[CLIENT],
     ),
     method(
         "client.restart",
         Act,
         "stops the running client and starts the same character the same way, waiting out the \
          server's hold on the account; any Stop ends it. operation.finished reports the end",
-        &[ID],
+        &[CLIENT],
     ),
     method(
         "client.window",
         Act,
         "opens or closes the running client's game window without a restart",
-        &[ID, need("open", Bool, "true: graphical; false: headless")],
+        &[
+            CLIENT,
+            need("open", Bool, "true: graphical; false: headless"),
+        ],
     ),
-    method(
-        "client.connect",
-        Act,
-        "where the running client's own agent bridge listens, its token and its session, to play \
-         in it",
-        &[ID],
-    ),
+    Method {
+        name: "client.connect",
+        access: Act,
+        cost: Cost::Look,
+        doc: "where the running client's own agent bridge listens, its token and its session, to \
+              play in it",
+        params: &[CLIENT],
+    },
     method(
         "client.send",
         Act,
         "types one line into the client's console; only when game clients allow commands",
-        &[ID, need("line", Text, "the line")],
+        &[CLIENT, need("line", Text, "the line")],
     ),
     method(
         "client.check",
         Act,
         "ticks or unticks the client for clients.play_checked and for keeping checked clients \
          running (which starts it when that is on)",
-        &[ID, need("checked", Bool, "ticked or not")],
+        &[CLIENT, need("checked", Bool, "ticked or not")],
     ),
     method(
         "clients.play_checked",
@@ -366,7 +379,8 @@ pub(super) const METHODS: &[Method] = &[
     method(
         "account.add",
         Manage,
-        "adds an account to a server; its characters appear after its first login",
+        "adds an account to a server; log in once to save its characters: client.start with \
+         windowed true and no character",
         &[
             need("server", Text, "the server"),
             need("account", Text, "the account name"),
@@ -379,7 +393,7 @@ pub(super) const METHODS: &[Method] = &[
         Manage,
         "changes an account's name (its client must be stopped), password or profiles",
         &[
-            ID,
+            CLIENT,
             may("account", Text, "another name"),
             may("password", Secret, "another password; never shown again"),
             may("profiles", Texts, "its profiles, all of them"),
@@ -389,20 +403,20 @@ pub(super) const METHODS: &[Method] = &[
         "account.remove",
         Manage,
         "removes an account from its server with its characters and their settings",
-        &[ID, CONFIRM],
+        &[CLIENT, CONFIRM],
     ),
     method(
         "account.plugins",
         Manage,
         "the plugins every character on the account starts with, unless it has its own list",
-        &[ID, need("plugins", Texts, "plugin ids, all of them")],
+        &[CLIENT, need("plugins", Texts, "plugin ids, all of them")],
     ),
     method(
         "account.select",
         Manage,
         "what the client's row starts; its client must be stopped",
         &[
-            ID,
+            CLIENT,
             may(
                 "character",
                 Text,
@@ -416,7 +430,7 @@ pub(super) const METHODS: &[Method] = &[
         Manage,
         "a character's own plugin list, or its account's, and the profiles it is in",
         &[
-            ID,
+            CLIENT,
             CHARACTER,
             may(
                 "plugins",
@@ -435,13 +449,13 @@ pub(super) const METHODS: &[Method] = &[
         "character.remove",
         Manage,
         "forgets a character and its settings; the next login to the account brings it back",
-        &[ID, CHARACTER, CONFIRM],
+        &[CLIENT, CHARACTER, CONFIRM],
     ),
     method(
         "logon_commands",
         Manage,
         "the commands each of the account's characters runs after it logs in",
-        &[ID],
+        &[CLIENT],
     ),
     method(
         "logon_commands.set",
@@ -449,7 +463,7 @@ pub(super) const METHODS: &[Method] = &[
         "sets the commands a character runs, in order, after it logs in; needs the command access \
          in the game, as client.send does",
         &[
-            ID,
+            CLIENT,
             CHARACTER,
             need("commands", SecretTexts, "the commands, all of them"),
         ],
@@ -601,7 +615,7 @@ pub(super) const METHODS: &[Method] = &[
     Method {
         name: "update.cancel",
         access: Manage,
-        stops: true,
+        cost: Cost::Stop,
         doc: "cancels an update being downloaded",
         params: &[],
     },
