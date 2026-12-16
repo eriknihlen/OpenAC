@@ -552,7 +552,14 @@ impl ClientObjectTable {
     /// missing from the owner's inventory mean it is no longer owned.
     #[must_use]
     pub fn has_complete_inventory(&self, owner_id: u32) -> bool {
-        if owner_id == 0 || !self.pending_moves.is_empty() {
+        self.pending_moves.is_empty() && self.has_listed_inventory(owner_id)
+    }
+
+    /// The server's listings cover `owner_id` and every pack nested in it,
+    /// whether or not a local move is waiting for the server.
+    #[must_use]
+    pub fn has_listed_inventory(&self, owner_id: u32) -> bool {
+        if owner_id == 0 {
             return false;
         }
         let mut pending = vec![owner_id];

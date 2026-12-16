@@ -1111,10 +1111,11 @@ fn gameplay_lines(event: &GameplayEvent, session: Option<&str>) -> Vec<String> {
         GameplayEvent::Health { guid, percent: p } => {
             vec![say(format!("health of 0x{guid:08X}: {}", percent(*p)))]
         }
-        // The chat lines say it already.
+        // Said by a chat line or the next event already.
         GameplayEvent::CombatNotice(_)
         | GameplayEvent::Killed(_)
-        | GameplayEvent::AttackDone(_) => Vec::new(),
+        | GameplayEvent::AttackDone(_)
+        | GameplayEvent::DeathSeen(_) => Vec::new(),
         GameplayEvent::CreatureDied(guid) => vec![say(format!("0x{guid:08X} died"))],
         GameplayEvent::LocalPlayerDied(message) => vec![say(format!("you died: {message}"))],
         GameplayEvent::Vitae(view) => {

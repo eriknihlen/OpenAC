@@ -45,7 +45,7 @@ fn read_at(
         watch
             .observe(b, Duration::from_secs_f64(seconds))
             .iter()
-            .map(|(kind, data)| format!("{kind} {}", to_line(data)))
+            .map(|(kind, data)| format!("{} {}", kind.name(), to_line(data)))
             .collect()
     })
 }
@@ -553,6 +553,73 @@ fn an_item_gained_names_the_container_it_was_in_not_the_one_open() {
 }
 
 #[test]
+fn unlike_items_of_one_class_are_told_one_by_one() {
+    const SECOND: u32 = 0x8000_0006;
+    const THIRD: u32 = 0x8000_0007;
+    let mut state = carrying(&[(BLADE, SWORD, 1)]);
+    let mut watch = AgentWatch::default();
+    read(&mut watch, &mut state, 1.0);
+    let line = |kind: &str, id: u32, more: &str| {
+        format!(r#"{kind} {{"id":{id},"name":"Sword","wcid":350,"stack":1{more}}}"#)
+    };
+    let from_none = r#","from_container":null"#;
+    // One sword for another: as many as before, but not the same.
+    remove(&mut state, BLADE);
+    apply(&mut state, &item(SECOND, SWORD, PLAYER, 1));
+    assert_eq!(
+        read(&mut watch, &mut state, 2.0),
+        [
+            line("item_lost", BLADE, ""),
+            line("item_gained", SECOND, from_none)
+        ]
+    );
+    // Two for one: both are told.
+    remove(&mut state, SECOND);
+    apply(&mut state, &item(THIRD, SWORD, PLAYER, 1));
+    apply(&mut state, &item(THIRD + 1, SWORD, PACK, 1));
+    assert_eq!(
+        read(&mut watch, &mut state, 3.0),
+        [
+            line("item_lost", SECOND, ""),
+            line("item_gained", THIRD, from_none),
+            line("item_gained", THIRD + 1, from_none),
+        ]
+    );
+}
+
+#[test]
+fn a_move_the_server_never_answers_delays_the_items_but_does_not_silence_them() {
+    let mut state = carrying(&[(STACK, TAPER, 10), (BLADE, SWORD, 1)]);
+    let mut watch = AgentWatch::default();
+    read(&mut watch, &mut state, 1.0);
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let moved = b.items_move(ac_plugin::abi::items::MoveRequest {
+            object_id: BLADE,
+            container_id: PACK,
+            amount: 0,
+            placement: 0,
+        });
+        assert_eq!(moved.status, ac_plugin::abi::items::ItemStatus::Started);
+        assert!(!b.items_inventory_complete(), "it waits for the server");
+    });
+    set_stack(&mut state, 1, STACK, 9);
+    for second in [2.0, 6.0, 11.9] {
+        assert_eq!(read(&mut watch, &mut state, second), NOTHING, "{second}");
+    }
+    assert_eq!(
+        read(&mut watch, &mut state, 12.0),
+        [r#"item_count_changed {"name":"Taper","wcid":691,"from":10,"to":9}"#]
+    );
+    // Still no answer: what follows does not wait as long again.
+    set_stack(&mut state, 2, STACK, 8);
+    assert_eq!(
+        read(&mut watch, &mut state, 13.0),
+        [r#"item_count_changed {"name":"Taper","wcid":691,"from":9,"to":8}"#]
+    );
+}
+
+#[test]
 fn what_a_login_lists_and_describes_late_was_not_gained() {
     let mut state = in_world();
     let mut description = empty_description();
@@ -723,13 +790,34 @@ fn worded(event: GameEventType, words: &str, rest: impl FnOnce(&mut ac_bits::Wri
     body
 }
 
-/// Applies `body`: what a listener hears of it, its chat lines apart.
-fn fought(state: &mut SessionState, body: &[u8]) -> (Vec<String>, Vec<String>) {
+/// A chat line: its text, its kind, its tint and its text class.
+type Shown = (String, ChatKind, Option<CombatLineKind>, LogTextType);
+
+fn shown(text: &str, tint: CombatLineKind, class: LogTextType) -> Vec<Shown> {
+    vec![(text.to_owned(), ChatKind::Combat, Some(tint), class)]
+}
+
+/// Applies `body`: what a listener hears of it, the chat apart, and the
+/// chat lines it makes.
+fn fought(state: &mut SessionState, body: &[u8]) -> (Vec<String>, Vec<Shown>) {
     state.drain_host_events();
     apply(state, &Inbound::parse(body).expect("a game event"));
-    heard_of(&state.drain_host_events())
-        .into_iter()
-        .partition(|line| !line.starts_with("chat "))
+    let events = state.drain_host_events();
+    let chat = events
+        .iter()
+        .filter_map(|event| match event {
+            HostEvent::Chat(line) => Some((
+                line.text.clone(),
+                line.kind,
+                line.combat_kind,
+                LogTextType::from_u32(line.log_text_type).expect("a text class"),
+            )),
+            _ => None,
+        })
+        .collect();
+    let mut told = heard_of(&events);
+    told.retain(|line| !line.starts_with("chat "));
+    (told, chat)
 }
 
 #[test]
@@ -749,10 +837,13 @@ fn a_hit_is_told_in_numbers_beside_its_chat_line() {
             r#"combat.hit {"dealt":true,"name":"Drudge","damage":37,"damage_type":"slashing","damage_bits":1,"critical":true,"damage_fraction":0.25}"#
         ]
     );
-    assert_eq!(chat.len(), 1, "{chat:?}");
-    assert!(
-        chat[0].contains("Drudge") && chat[0].contains("37 points"),
-        "{chat:?}"
+    assert_eq!(
+        chat,
+        shown(
+            "Critical hit!  You cut Drudge for 37 points of slashing damage!",
+            CombatLineKind::Info,
+            LogTextType::CombatSelf
+        )
     );
     let taken = worded(GameEventType::DEFENDER_NOTIFICATION, "Banderling", |w| {
         w.u32(0x18);
@@ -769,22 +860,31 @@ fn a_hit_is_told_in_numbers_beside_its_chat_line() {
             r#"combat.hit {"dealt":false,"name":"Banderling","damage":18,"damage_type":"cold/fire","damage_bits":24,"critical":false,"damage_fraction":0.125}"#
         ]
     );
-    assert_eq!(chat.len(), 1, "{chat:?}");
+    assert_eq!(
+        chat,
+        shown(
+            "Banderling hits your chest for 18 points of cold/fire damage!",
+            CombatLineKind::Warning,
+            LogTextType::CombatEnemy
+        )
+    );
 }
 
 #[test]
 fn an_evasion_says_whose_attack_it_was() {
     let mut state = in_world();
-    for (event, dealt, line) in [
+    for (event, dealt, line, class) in [
         (
             GameEventType::EVASION_ATTACKER_NOTIFICATION,
             true,
-            ac_core::chat::combat_text::evasion_attacker_line("Drudge"),
+            "Drudge evaded your attack.",
+            LogTextType::CombatSelf,
         ),
         (
             GameEventType::EVASION_DEFENDER_NOTIFICATION,
             false,
-            ac_core::chat::combat_text::evasion_defender_line("Drudge"),
+            "You evaded Drudge!",
+            LogTextType::CombatEnemy,
         ),
     ] {
         let (told, chat) = fought(&mut state, &worded(event, "Drudge", |_| {}));
@@ -794,8 +894,7 @@ fn an_evasion_says_whose_attack_it_was() {
                 r#"combat.evade {{"dealt":{dealt},"name":"Drudge"}}"#
             )]
         );
-        assert_eq!(chat.len(), 1);
-        assert!(chat[0].contains(&line), "{chat:?}");
+        assert_eq!(chat, shown(line, CombatLineKind::Info, class));
     }
 }
 
@@ -809,58 +908,124 @@ fn a_kill_and_the_end_of_an_attack_are_told() {
     );
     let (told, chat) = fought(&mut state, &killed);
     assert_eq!(told, [r#"kill {"text":"You flatten Drudge!"}"#]);
-    assert_eq!(chat.len(), 1);
-    assert!(chat[0].contains("You flatten Drudge!"), "{chat:?}");
-    // One that did not come off, and one that did.
-    for error in [0x36, 0] {
-        let done = game_event(GameEventType::ATTACK_DONE, &[error]);
-        let (told, _) = fought(&mut state, &done);
-        assert_eq!(told, [format!(r#"attack_done {{"error":{error}}}"#)]);
+    assert_eq!(
+        chat,
+        shown(
+            "You flatten Drudge!",
+            CombatLineKind::Info,
+            LogTextType::Default
+        )
+    );
+    // Between two swings of one attack, and at the end of it: the number
+    // that ends it is sent for a good attack too, so it is no failure.
+    for (code, ended) in [(0, false), (0x36, true)] {
+        let done = game_event(GameEventType::ATTACK_DONE, &[code]);
+        let (told, chat) = fought(&mut state, &done);
+        assert_eq!(
+            told,
+            [format!(r#"attack_done {{"ended":{ended},"code":{code}}}"#)]
+        );
+        assert_eq!(chat, []);
     }
 }
 
 #[test]
-fn a_creature_seen_dying_is_told() {
+fn a_death_seen_is_told_and_the_corpse_after_it_is_not() {
     const DRUDGE: u32 = 0x7000_0055;
     let mut state = in_world();
-    apply(
-        &mut state,
-        &described(
-            DRUDGE,
-            1,
-            "Drudge",
-            ItemType::CREATURE.bits(),
-            PublicWeenieFlags::ATTACKABLE.bits(),
-            Some(0xA9B4_0031),
-        ),
+    let creature = ItemType::CREATURE.bits();
+    let mut drudge = described(
+        DRUDGE,
+        1,
+        "Drudge",
+        creature,
+        PublicWeenieFlags::ATTACKABLE.bits(),
+        Some(0xA9B4_0031),
     );
+    apply(&mut state, &drudge);
     state.drain_host_events();
-    apply(&mut state, &crate::gameplay::tests::death_of(DRUDGE));
+    let death = crate::gameplay::tests::death_of(DRUDGE);
+    apply(&mut state, &death);
     assert_eq!(
         heard_of(&state.drain_host_events()),
         [format!(r#"creature_died {{"id":{DRUDGE}}}"#)]
     );
+    // The server makes the corpse a new object that lies dead from the
+    // start; so is every corpse that comes into view later.
+    let (Inbound::CreateObject(corpse), Inbound::UpdateMotion(death)) = (&mut drudge, death) else {
+        unreachable!()
+    };
+    corpse.guid = CORPSE;
+    corpse.physics.movement = Some(ac_proto::PhysicsMovement::Present {
+        raw: vec![0],
+        data: death.movement,
+        is_autonomous: false,
+    });
+    apply(&mut state, &drudge);
+    assert!(state.gameplay.deaths().is_dead(CORPSE));
+    assert_eq!(heard_of(&state.drain_host_events()), NOTHING);
+}
+
+/// The cast a listener hears answered by `errors`, the server's error
+/// messages, and then the use-done `done`.
+fn cast_answered(state: &mut SessionState, errors: &[u32], done: u32) -> Vec<String> {
+    state.drain_host_events();
+    for error in errors {
+        apply_event(state, GameEventType::WEENIE_ERROR, &[*error]);
+    }
+    apply_event(state, GameEventType::USE_DONE, &[done]);
+    let mut told = heard_of(&state.drain_host_events());
+    told.retain(|line| line.starts_with("cast_done"));
+    told
 }
 
 #[test]
-fn a_cast_is_told_as_the_server_answers_it() {
+fn a_cast_that_fizzled_is_not_told_as_cast() {
     let mut state = super::magic_tests::caster();
+    let cast = |state: &mut SessionState| {
+        let mut outbox = Outbox::new();
+        with_binding(state, &mut outbox, |b| {
+            let cast = AgentRequest::Cast {
+                spell: SpellRef::Id(42),
+                target: Some(super::magic_tests::CREATURE),
+            };
+            let answer = to_line(&serve(b, None, cast).expect("answered"));
+            assert!(answer.contains(r#""ok":true"#), "{answer}");
+        });
+    };
+    let done = |fizzled: bool, error: u32| {
+        format!(r#"cast_done {{"spell":42,"target":200,"fizzled":{fizzled},"error":{error}}}"#)
+    };
+    // The fizzle comes first, and then the use is done all the same.
+    cast(&mut state);
+    assert_eq!(cast_answered(&mut state, &[0x402], 0), [done(true, 0)]);
     let mut outbox = Outbox::new();
     with_binding(&mut state, &mut outbox, |b| {
-        let cast = AgentRequest::Cast {
-            spell: SpellRef::Id(42),
-            target: Some(super::magic_tests::CREATURE),
-        };
-        let answer = to_line(&serve(b, None, cast).expect("answered"));
-        assert!(answer.contains(r#""ok":true"#), "{answer}");
+        let seen = to_line(&serve(b, None, AgentRequest::State).expect("answered"));
+        assert!(
+            seen.contains(r#""last_cast":{"finished":1,"spell":42,"target":200,"fizzled":true"#),
+            "{seen}"
+        );
     });
-    let done = game_event(GameEventType::USE_DONE, &[0x402]);
-    let (told, _) = fought(&mut state, &done);
-    assert!(
-        told.iter()
-            .any(|line| line == r#"cast_done {"spell":42,"target":200,"error":1026}"#),
-        "{told:?}"
+    // The next one is a cast of its own.
+    cast(&mut state);
+    assert_eq!(cast_answered(&mut state, &[], 0), [done(false, 0)]);
+    // Another error is no fizzle.
+    cast(&mut state);
+    assert_eq!(cast_answered(&mut state, &[0x1D], 0), [done(false, 0)]);
+    cast(&mut state);
+    assert_eq!(
+        cast_answered(&mut state, &[0x402], 0x402),
+        [done(true, 0x402)]
     );
+    // A second cast refused at once is not the one that fizzled.
+    cast(&mut state);
+    cast(&mut state);
+    assert_eq!(
+        cast_answered(&mut state, &[0x402], 0x1D),
+        [done(false, 0x1D)]
+    );
+    assert_eq!(cast_answered(&mut state, &[], 0), [done(true, 0)]);
 }
 
 #[test]

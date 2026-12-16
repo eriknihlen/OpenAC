@@ -398,6 +398,9 @@ pub enum GameplayEvent {
     Killed(String),
     /// A creature died.
     CreatureDied(u32),
+    /// A creature in view was seen dying. Not told of a corpse that arrives
+    /// dead, which [`Self::CreatureDied`] counts too.
+    DeathSeen(u32),
     /// The player died; the death message.
     LocalPlayerDied(String),
     /// The vitae penalty changed (a death, a recovered percent) or was
@@ -907,6 +910,7 @@ impl Gameplay {
                 ) =>
             {
                 self.on_creature_died(update.guid, ctx);
+                self.events.push(GameplayEvent::DeathSeen(update.guid));
             }
             // A deleted corpse takes its death with it, window or not.
             Inbound::DeleteObject(delete) => {
@@ -977,6 +981,13 @@ impl Gameplay {
                         percent: update.health_percent,
                     });
                 }
+            }
+            // The communication owner words it, and counts one that does not
+            // parse.
+            GameEventType::WEENIE_ERROR
+                if ac_proto::chat::parse_weenie_error(payload) == Ok(magic::SPELL_FIZZLED) =>
+            {
+                self.cast.note_fizzle();
             }
             GameEventType::VICTIM_NOTIFICATION => {
                 let message = ac_proto::chat::parse_string_event(payload)?;

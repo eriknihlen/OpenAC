@@ -543,7 +543,7 @@ fn until_newest(client: &mut Client, sequence: u64) {
     panic!("event {sequence} never came");
 }
 
-fn derived(kind: &'static str) -> AgentFeed {
+fn derived(kind: EventKind) -> AgentFeed {
     AgentFeed::Derived {
         kind,
         data: object([]),
@@ -588,7 +588,7 @@ fn a_reconnecting_agent_replays_what_it_missed() {
     let mut client = authenticated(bridge.address);
     // Nobody listens: the events are kept all the same.
     feed.send(AgentFeed::Status("first".into())).unwrap();
-    feed.send(derived("level_up")).unwrap();
+    feed.send(derived(EventKind::LevelUp)).unwrap();
     feed.send(AgentFeed::Status("third".into())).unwrap();
     until_newest(&mut client, 3);
     let all = client.call("events.replay", "{}");
@@ -670,7 +670,7 @@ fn a_crowd_pushes_out_no_death_and_what_is_gone_is_said() {
         "object.appraised",
         object_change(ObjectChangeKind::IdentReceived),
     );
-    recent.keep(0, "level_up", derived("level_up"));
+    recent.keep(0, "level_up", derived(EventKind::LevelUp));
     for _ in 0..REPLAY_KEPT {
         recent.keep(
             0,
@@ -678,7 +678,7 @@ fn a_crowd_pushes_out_no_death_and_what_is_gone_is_said() {
             object_change(ObjectChangeKind::Created),
         );
     }
-    recent.keep(0, "stuck", derived("stuck"));
+    recent.keep(0, "stuck", derived(EventKind::Stuck));
     let replay = |after, kinds: &[&str]| {
         let kinds = kinds.iter().map(|k| (*k).to_owned()).collect();
         let filter = EventFilter::new(kinds, false).unwrap();
@@ -760,7 +760,7 @@ fn a_kind_list_keeps_a_subscriber_to_those_kinds() {
     let mut client = authenticated(bridge.address);
     client.call("events.subscribe", r#"{"kinds":["vital_low"]}"#);
     feed.send(AgentFeed::Status("not this".into())).unwrap();
-    feed.send(derived("vital_low")).unwrap();
+    feed.send(derived(EventKind::VitalLow)).unwrap();
     let line = to_line(&client.line());
     assert!(line.contains(r#""kind":"vital_low""#), "{line}");
     let info = to_line(&client.call("bridge.info", "{}"));
@@ -770,7 +770,7 @@ fn a_kind_list_keeps_a_subscriber_to_those_kinds() {
     assert_eq!(error_code(&refused), Some(codes::BAD_PARAMS));
     assert!(to_line(&refused).contains("vital_lost"));
     feed.send(AgentFeed::Status("nor this".into())).unwrap();
-    feed.send(derived("vital_low")).unwrap();
+    feed.send(derived(EventKind::VitalLow)).unwrap();
     let line = to_line(&client.line());
     assert!(line.contains(r#""kind":"vital_low""#), "{line}");
     let _ = std::fs::remove_file(&audit);
@@ -835,8 +835,8 @@ fn a_wait_is_answered_by_its_event_while_the_connection_goes_on() {
     let state = send(&mut client, "state", "{}");
     let first = client.line();
     assert_eq!(member(&first, "id").map(to_line), Some(state.to_string()));
-    ear.feed.send(derived("item_gained")).unwrap();
-    ear.feed.send(derived("level_up")).unwrap();
+    ear.feed.send(derived(EventKind::ItemGained)).unwrap();
+    ear.feed.send(derived(EventKind::LevelUp)).unwrap();
     let answer = answer_to(&mut client, wait);
     let events = to_line(member(result(&answer), "events").unwrap());
     assert!(
@@ -865,8 +865,8 @@ fn a_wait_ends_empty_when_its_time_is_up_or_another_takes_its_place() {
     let replaced = answer_to(&mut client, first);
     assert!(listed(&replaced).is_empty() && flag(&replaced, "replaced"));
     // The first one's event is nobody's now; the second's still comes.
-    ear.feed.send(derived("died")).unwrap();
-    ear.feed.send(derived("kill")).unwrap();
+    ear.feed.send(derived(EventKind::Died)).unwrap();
+    ear.feed.send(derived(EventKind::Kill)).unwrap();
     assert_eq!(listed(&answer_to(&mut client, second)), [2]);
 
     for wrong in [
@@ -895,13 +895,28 @@ fn a_wait_asks_the_session_for_what_it_waits_for() {
     let (bridge, listener) = bridge(Access::Read, 10, &audit);
     assert!(!heard(&listener).unwrap().object_updates);
     let mut client = authenticated(bridge.address);
+    let moved = |ear: &AgentEar| {
+        ear.feed
+            .send(object_change(ObjectChangeKind::Moved))
+            .unwrap();
+    };
     let wait = send(&mut client, "events.wait", r#"{"kinds":["object.moved"]}"#);
     let ear = heard(&listener).unwrap();
     assert!(ear.object_updates);
-    ear.feed
-        .send(object_change(ObjectChangeKind::Moved))
-        .unwrap();
-    assert_eq!(listed(&answer_to(&mut client, wait)), [1]);
+    moved(&ear);
+    let answer = answer_to(&mut client, wait);
+    assert!(!flag(&answer, "missed"));
+    let last = listed(&answer)[0];
+    assert!(!heard(&listener).unwrap().object_updates);
+    // Moves since then were not told, which the answer says; it still waits
+    // for the next one, as nothing would ever be told otherwise.
+    let params = format!(r#"{{"kinds":["object.moved"],"after":{last}}}"#);
+    let wait = send(&mut client, "events.wait", &params);
+    let ear = heard(&listener).unwrap();
+    assert!(ear.object_updates);
+    moved(&ear);
+    let answer = answer_to(&mut client, wait);
+    assert!(flag(&answer, "missed") && listed(&answer).len() == 1);
     assert!(!heard(&listener).unwrap().object_updates);
     send(&mut client, "events.wait", r#"{"kinds":["object.moved"]}"#);
     assert!(heard(&listener).unwrap().object_updates);
@@ -919,7 +934,7 @@ fn the_players_hold_is_audited() {
     for (held, by) in [(true, "player"), (false, "player"), (true, "agent")] {
         ear.feed
             .send(AgentFeed::Derived {
-                kind: "agent",
+                kind: EventKind::Agent,
                 data: object([("held", boolean(held)), ("changed_by", text(by))]),
             })
             .unwrap();
@@ -933,5 +948,52 @@ fn the_players_hold_is_audited() {
     assert_eq!(lines.len(), 2, "{written}");
     assert!(lines[0].contains("paused") && lines[0].contains("alpha"));
     assert!(lines[1].contains("resumed"));
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// Objects moving are told only while someone asks for them, so one that
+/// asked, went and came back has not heard those in between, and is told
+/// that it has not.
+#[test]
+fn moves_nobody_asked_for_are_missed_by_who_comes_back_for_them() {
+    use ac_plugin::abi::world::ObjectChangeKind;
+    const MOVES: &str = r#""object_updates":true"#;
+    let audit = audit_path("untold");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    assert!(!heard(&listener).unwrap().object_updates);
+    let subscribe = |client: &mut Client, after: Option<u64>, more: &str| {
+        let after = after.map_or_else(|| "null".to_owned(), |n| n.to_string());
+        let answer = client.call("events.subscribe", &format!(r#"{{"after":{after}{more}}}"#));
+        let newest = to_line(member(result(&answer), "newest").unwrap());
+        (newest.parse::<u64>().unwrap(), flag(&answer, "missed"))
+    };
+    let moves = format!(",{MOVES}");
+    let mut first = authenticated(bridge.address);
+    let (newest, missed) = subscribe(&mut first, None, &moves);
+    assert!(!missed);
+    let ear = heard(&listener).unwrap();
+    assert!(ear.object_updates);
+    // Nothing has come since: it is told everything, and misses nothing.
+    let (same, missed) = subscribe(&mut first, Some(newest), &moves);
+    assert_eq!((same, missed), (newest, false));
+    ear.feed
+        .send(object_change(ObjectChangeKind::Moved))
+        .unwrap();
+    let last = sequence_of(member(&first.line(), "params").unwrap());
+    drop(first);
+    assert!(!heard(&listener).unwrap().object_updates);
+    // While nobody asks, a replay of them is not whole either.
+    let mut again = authenticated(bridge.address);
+    let replay = again.call("events.replay", &format!(r#"{{"after":{last},{MOVES}}}"#));
+    assert!(flag(&replay, "missed"));
+    // Nothing else came meanwhile, so no number tells of the gap.
+    assert!(!subscribe(&mut again, Some(last), "").1, "no moves wanted");
+    let (newest, missed) = subscribe(&mut again, Some(last), &moves);
+    assert!(missed);
+    // From there on it has been told everything, also by a connection that
+    // comes while another keeps them coming.
+    let mut other = authenticated(bridge.address);
+    assert!(!subscribe(&mut other, Some(newest), &moves).1);
+    assert!(subscribe(&mut other, Some(last), &moves).1);
     let _ = std::fs::remove_file(&audit);
 }

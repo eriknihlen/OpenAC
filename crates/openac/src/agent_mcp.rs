@@ -15,13 +15,14 @@
 //! while by a thread of its own: the next request ends the wait, and the AI
 //! client's word that it has given the wait up ends it without an answer.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ac_host::json::{Node, Value};
@@ -55,8 +56,10 @@ const INSTRUCTIONS: &str = "Plays a character in a running OpenAC (Asheron's Cal
     Look first: `state` (character, vitals, place, what is open), `objects`, `hostiles`, \
     `inventory`; a member missing from a list's entry means none, no or 0. Every action answers \
     {ok, status, notice}: ok says it was taken, not that it is finished. How it ended shows in \
-    `wait_for_event` or `events` (attack_done, cast_done, use_completed, activation, navigation) \
-    and `state`. If ok is false the notice says why; `busy` means try again in a moment. \
+    `wait_for_event` or `events`, and `state`: `attack_done` with ended true when an attack is \
+    over (combat.hit, combat.evade and kill say how it went), `cast_done` with fizzled, \
+    `use_completed`, `activation`, `navigation`. If ok is false the notice says why; `busy` \
+    means try again in a moment. \
     You decide; let a plugin do what needs speed or a map, when one is there: `plugins` lists \
     their services, `plugin_call` uses one. For example acdream.mosstank/control fights, heals, \
     buffs and loots ({\"op\":\"help\"} first, then hunt), and openac.goarrow/control travels \
@@ -282,9 +285,12 @@ fn wait_tool(session: &Node) -> Node {
 #[derive(Default)]
 struct Kept {
     last: u64,
-    /// The number of the last reconnection: what happened before it, while
-    /// there was no connection, was not heard (0: none was).
+    /// The number of the last reconnection that came too late: some of what
+    /// happened before it was not heard (0: none was).
     reconnected: u64,
+    /// By session, how far its bridge was heard: which run of the client,
+    /// and the last number of that run.
+    heard: BTreeMap<String, (u64, u64)>,
     objects: Ring,
     others: Ring,
 }
@@ -306,6 +312,12 @@ struct Wanted {
 
 impl Kept {
     fn push(&mut self, event: Node) {
+        if let Some((_, number)) =
+            text_of(member(&event, "session")).and_then(|session| self.heard.get_mut(session))
+            && let Some(newest) = number_of(member(&event, "seq"))
+        {
+            *number = newest;
+        }
         self.last += 1;
         let object = text_of(member(&event, "kind")).is_some_and(|kind| kind_under(kind, "object"));
         let ring = if object {
@@ -321,7 +333,38 @@ impl Kept {
         ring.events.push_back((self.last, event));
     }
 
-    /// There is a connection again after one was lost.
+    /// The bridge's answer to a subscription: what it lists is heard, and
+    /// when something between it and the last connection is not, that is
+    /// told.
+    fn subscribed(&mut self, answer: &Node) {
+        let (Some(session), Some(run), Some(newest)) = (
+            text_of(member(answer, "session")),
+            number_of(member(answer, "epoch")),
+            number_of(member(answer, "newest")),
+        ) else {
+            return;
+        };
+        let missed = matches!(
+            member(answer, "missed").map(|n| &n.value),
+            Some(Value::Bool(true))
+        );
+        if self
+            .heard
+            .get(session)
+            .is_some_and(|(last, _)| *last != run || missed)
+        {
+            self.reconnect();
+        }
+        if let Some(Value::Array(events)) = member(answer, "events").map(|n| &n.value) {
+            for event in events {
+                self.push(event.clone());
+            }
+        }
+        // Numbers it was not told of are still behind it.
+        self.heard.insert(session.to_owned(), (run, newest));
+    }
+
+    /// There is a connection again, and something was not heard meanwhile.
     fn reconnect(&mut self) {
         self.push(object([
             ("kind", text(RECONNECTED)),
@@ -474,12 +517,17 @@ struct Link {
     answers: Receiver<Node>,
     gone: Arc<AtomicBool>,
     next_id: u64,
+    reading: Option<JoinHandle<()>>,
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        // The reading thread ends with it.
+        // The reading thread ends with it: what it still had is kept before
+        // the next connection asks for what came after.
         let _ = self.writer.shutdown(std::net::Shutdown::Both);
+        if let Some(reading) = self.reading.take() {
+            let _ = reading.join();
+        }
     }
 }
 
@@ -496,8 +544,10 @@ impl Link {
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         let (answer_to, answers) = mpsc::channel();
         let gone = Arc::new(AtomicBool::new(false));
+        // How far each session was heard before this connection.
+        let heard = shared.lock().kept.heard.clone();
         let (shared, ended) = (Arc::clone(shared), Arc::clone(&gone));
-        std::thread::Builder::new()
+        let reading = std::thread::Builder::new()
             .name("agent-mcp-bridge".into())
             .spawn(move || {
                 for line in BufReader::new(reader).lines() {
@@ -508,7 +558,13 @@ impl Link {
                     if text_of(member(&node, "method")) == Some("event") {
                         let event = member(&node, "params").cloned().unwrap_or_else(null);
                         shared.change(|inbox| inbox.kept.push(event));
-                    } else if answer_to.send(node).is_err() {
+                        continue;
+                    }
+                    // Here, as the events that follow it are read next.
+                    if let Some(result) = member(&node, "result") {
+                        shared.change(|inbox| inbox.kept.subscribed(result));
+                    }
+                    if answer_to.send(node).is_err() {
                         break;
                     }
                 }
@@ -521,6 +577,7 @@ impl Link {
             answers,
             gone,
             next_id: 0,
+            reading: Some(reading),
         };
         let mut ask = |method: &str, params| {
             link.call(method, params)
@@ -537,8 +594,21 @@ impl Link {
                 .collect(),
             _ => Vec::new(),
         };
+        // The numbers heard mean something to the same run only.
+        let run = if heard.is_empty() {
+            None
+        } else {
+            number_of(member(&ask("bridge.info", object([]))?, "epoch"))
+        };
         for session in &sessions {
-            ask("events.subscribe", subscription(session, object_updates))?;
+            let after = heard
+                .get(session)
+                .filter(|(last, _)| Some(*last) == run)
+                .map(|(_, number)| *number);
+            ask(
+                "events.subscribe",
+                subscription(session, object_updates, after),
+            )?;
         }
         Ok((link, access, sessions))
     }
@@ -598,11 +668,13 @@ impl Link {
 }
 
 /// What the adapter listens to a session with.
-fn subscription(session: &str, object_updates: bool) -> Node {
-    object([
+fn subscription(session: &str, object_updates: bool, after: Option<u64>) -> Node {
+    let mut params = vec![
         ("session", text(session)),
         ("object_updates", boolean(object_updates)),
-    ])
+    ];
+    params.extend(after.map(|after| ("after", integer(after))));
+    object(params)
 }
 
 /// The adapter: the bridge it speaks to, connected or not, and the events
@@ -665,9 +737,6 @@ impl Adapter {
                 access.name(),
                 sessions.join(", ")
             );
-            if self.access.is_some() {
-                self.shared.change(|inbox| inbox.kept.reconnect());
-            }
             self.access = Some(access);
             self.sessions = sessions;
             self.link = Some(link);
@@ -693,7 +762,7 @@ impl Adapter {
         if !self.object_updates {
             self.object_updates = true;
             for session in self.sessions.clone() {
-                self.call("events.subscribe", &subscription(&session, true))?;
+                self.call("events.subscribe", &subscription(&session, true, None))?;
             }
         }
         Ok(())
@@ -1426,6 +1495,96 @@ mod tests {
         });
         assert!(adapter.shared.next_line().unwrap().contains(r#""b""#));
         assert_eq!(adapter.shared.next_line(), None);
+    }
+
+    /// A lost connection to a client that goes on running costs nothing
+    /// its bridge still keeps; one to a client that started again does.
+    #[test]
+    fn a_connection_made_again_goes_on_where_the_last_one_ended() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut adapter = Adapter::new(&listener.local_addr().unwrap().to_string(), "t");
+        // Each connection: the run of the client, whether something is gone,
+        // the events the subscription lists and those told after it.
+        let connections: [(u64, bool, &[u64], &[u64]); 4] = [
+            (5, false, &[], &[3, 4]),
+            (5, false, &[5, 7], &[8]),
+            (5, true, &[12], &[]),
+            (6, false, &[], &[1]),
+        ];
+        let bridge = std::thread::spawn(move || {
+            let event = |n: &u64| {
+                ac_host::json::parse(
+                    format!(r#"{{"session":"alpha","seq":{n},"kind":"chat"}}"#).as_bytes(),
+                )
+                .unwrap()
+            };
+            let mut subscribed = Vec::new();
+            for (epoch, missed, listed, told) in connections {
+                let (stream, _) = listener.accept().unwrap();
+                let mut writer = stream.try_clone().unwrap();
+                for line in BufReader::new(stream).lines() {
+                    let request = ac_host::json::parse(line.unwrap().as_bytes()).unwrap();
+                    let method = text_of(member(&request, "method")).unwrap();
+                    let result = match method {
+                        "auth" => object([("access", text("act"))]),
+                        "sessions" => array([text("alpha")]),
+                        "bridge.info" => object([("epoch", integer(epoch))]),
+                        "events.subscribe" => {
+                            let params = member(&request, "params").unwrap();
+                            subscribed.push(number_of(member(params, "after")));
+                            object([
+                                ("session", text("alpha")),
+                                ("epoch", integer(epoch)),
+                                ("newest", integer(listed.last().copied().unwrap_or(0))),
+                                ("missed", boolean(missed)),
+                                ("events", array(listed.iter().map(event))),
+                            ])
+                        }
+                        "stop" => break,
+                        _ => null(),
+                    };
+                    let id = member(&request, "id").cloned().unwrap();
+                    let reply = object([("id", id), ("result", result)]);
+                    writeln!(writer, "{}", to_line(&reply)).unwrap();
+                    if method == "events.subscribe" {
+                        for n in told {
+                            let event = object([("method", text("event")), ("params", event(n))]);
+                            writeln!(writer, "{}", to_line(&event)).unwrap();
+                        }
+                    }
+                }
+            }
+            subscribed
+        });
+        // What the adapter has kept, after a call that the events told
+        // before its answer came ahead of.
+        let mut heard = |after: u64| {
+            assert!(!call(&mut adapter, "state").contains(r#""isError":true"#));
+            let inbox = adapter.shared.lock();
+            let (picked, last, missed) = inbox.kept.pick(&wanted(Some(after), 50, &[]));
+            let told: Vec<String> = picked
+                .iter()
+                .map(|(_, event)| {
+                    number_of(member(event, "seq")).map_or_else(
+                        || text_of(member(event, "kind")).unwrap().to_owned(),
+                        |n| n.to_string(),
+                    )
+                })
+                .collect();
+            drop(inbox);
+            let lost = call(&mut adapter, "stop");
+            assert!(lost.contains("may have done it"), "{lost}");
+            (told.join(" "), last, missed)
+        };
+        let (told, last, missed) = heard(0);
+        assert_eq!((told.as_str(), missed), ("3 4", false));
+        let (told, last, missed) = heard(last);
+        assert_eq!((told.as_str(), missed), ("5 7 8", false));
+        let (told, last, missed) = heard(last);
+        assert_eq!((told.as_str(), missed), ("bridge.reconnected 12", true));
+        let (told, _, missed) = heard(last);
+        assert_eq!((told.as_str(), missed), ("bridge.reconnected 1", true));
+        assert_eq!(bridge.join().unwrap(), [None, Some(4), Some(8), None]);
     }
 
     #[test]

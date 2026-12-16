@@ -266,7 +266,7 @@ fn an_appraisal_is_asked_for_once_and_a_failed_one_is_heard() {
             watch
                 .observe(b, Duration::from_secs(seconds))
                 .iter()
-                .map(|(kind, data)| format!("{kind} {}", to_line(data)))
+                .map(|(kind, data)| format!("{} {}", kind.name(), to_line(data)))
                 .collect::<Vec<_>>()
         })
     };

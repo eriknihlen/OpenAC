@@ -32,9 +32,16 @@ pub struct SpellCastCompletion {
     pub spell_id: u32,
     /// Its target (0 for none).
     pub target_id: u32,
-    /// The server's error (0 for success).
+    /// The server's error (0 for success, and for a fizzle it told of
+    /// before).
     pub weenie_error: u32,
+    /// The spell fizzled.
+    pub fizzled: bool,
 }
+
+/// The server's error for a spell that fizzled. It comes by itself as the
+/// spell fails; the use-done that ends the cast follows, mostly with 0.
+pub const SPELL_FIZZLED: u32 = 0x0402;
 
 impl SpellCastCompletion {
     /// The cast went through.
@@ -117,6 +124,8 @@ pub struct SpellCast {
     pending_spell: Option<u32>,
     pending_target: Option<u32>,
     outstanding_receipts: u64,
+    /// The server said that the cast under way fizzled.
+    fizzle_heard: bool,
     last_completion: SpellCastCompletion,
     last_result: Option<CastRequestResult>,
     requests: u64,
@@ -247,6 +256,7 @@ impl SpellCast {
         self.last_requested_spell = Some(spell_id);
         self.last_requested_target = target;
         if self.outstanding_receipts == 0 {
+            self.fizzle_heard = false;
             self.pending_spell = Some(spell_id);
             self.pending_target = target;
         } else if self.pending_spell != Some(spell_id) || self.pending_target != target {
@@ -272,6 +282,16 @@ impl SpellCast {
             return false;
         }
         self.outstanding_receipts -= 1;
+        // Any other error refuses a cast asked for meanwhile; the one that
+        // fizzled is still to be answered.
+        let fizzled = match weenie_error {
+            0 => std::mem::take(&mut self.fizzle_heard),
+            SPELL_FIZZLED => {
+                self.fizzle_heard = false;
+                true
+            }
+            _ => false,
+        };
         let Some(spell_id) = self.pending_spell else {
             return false;
         };
@@ -280,12 +300,18 @@ impl SpellCast {
             spell_id,
             target_id: self.pending_target.unwrap_or(0),
             weenie_error,
+            fizzled,
         };
         if self.outstanding_receipts == 0 {
             self.pending_spell = None;
             self.pending_target = None;
         }
         true
+    }
+
+    /// The server said that a spell of the player's fizzled.
+    pub fn note_fizzle(&mut self) {
+        self.fizzle_heard = true;
     }
 
     /// Forget everything (the session ended).
