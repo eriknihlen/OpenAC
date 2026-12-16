@@ -39,6 +39,11 @@ pub trait LauncherUi {
     /// The window is closing for good: stop background work.
     fn on_exit(&mut self) {}
 
+    /// A worker, or a program using the launcher's API, woke the window. It
+    /// is told at once, not with the next frame: a minimized window draws
+    /// none.
+    fn woken(&mut self) {}
+
     /// A frame finished; `capture` reads its pixels when the UI asked for a
     /// screenshot (see [`LauncherUi::wants_screenshot`]).
     fn frame_captured(&mut self, _image: CapturedFrame) {}
@@ -621,6 +626,7 @@ impl<U: LauncherUi> ApplicationHandler for ShellApp<U> {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        self.ui.woken();
         if let Some(open) = &self.window {
             open.window.request_redraw();
         }

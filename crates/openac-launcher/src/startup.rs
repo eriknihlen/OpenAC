@@ -25,6 +25,7 @@ use ac_launcher_core::updates::{
     LauncherSelfUpdateManager, LauncherUpdater, LauncherVersion, ReleaseManifestClient,
     self_update_bootstrap, suffix_for_current_os,
 };
+use ac_launcher_core::window::agent_access::{AgentAccessHost, AgentAccessParts};
 use ac_launcher_core::window::classic_migration::ClassicMigrationDialog;
 use ac_launcher_core::window::install_folder::InstallFolderParts;
 use ac_launcher_core::window::plugins::PluginComposition;
@@ -35,6 +36,7 @@ use ac_launcher_core::window::{
 use ac_launcher_net::UdpReachabilityProbe;
 use egui::{Align, Layout, RichText};
 
+use crate::agent_access::AgentAccess;
 use crate::app::LauncherApp;
 use crate::script;
 use crate::shell::{CapturedFrame, LauncherUi, Waker};
@@ -78,7 +80,7 @@ pub struct Prepared {
     apply_launcher_update: Option<ApplyLauncherUpdate>,
     install_folder: Option<InstallFolderParts>,
     control: Option<control::ControlServer>,
-    agent_bridge: Option<crate::agent_bridge::Bridge>,
+    agent_access: Arc<AgentAccess>,
     self_update_notice: Option<String>,
     launcher_update_waiting: Option<String>,
 }
@@ -281,6 +283,7 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
         OrchestratorParts {
             installation_status: Some("Checking installed game content…".into()),
             update_session_barrier: Some(versions.barrier().clone()),
+            agent_token: Some(Arc::new(crate::agent_access::new_token_text)),
             ..OrchestratorParts::default()
         },
     ));
@@ -315,7 +318,7 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
         },
     )?));
 
-    let client_version = {
+    let client_version: Arc<dyn Fn() -> Option<ClientVersionResolution> + Send + Sync> = {
         let versions = Arc::clone(&versions);
         let beside = context
             .launcher_directory
@@ -373,16 +376,25 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
         )?),
         None => None,
     };
-    // `OPENAC_LAUNCHER_BRIDGE`: the optional loopback endpoint a fleet agent
-    // manages this launcher's clients through; off unless set, it lives
-    // until the launcher ends.
-    let agent_bridge = {
-        let log = log.clone();
-        crate::agent_bridge::start_from_env(
-            Arc::new(Arc::clone(&shared)),
-            Some(paths.launcher_log_directory()),
-            Arc::new(move |line: &str| log.say(line)),
-        )
+    // Allow AI agent, or `OPENAC_LAUNCHER_BRIDGE`: the loopback endpoint an
+    // agent uses this launcher through. It starts once the window is there.
+    let agent_access = {
+        let resolve = Arc::clone(&client_version);
+        Arc::new(AgentAccess::new(
+            Arc::clone(&shared),
+            paths.clone(),
+            log.clone(),
+            Arc::new(move || {
+                let program = resolve()?
+                    .directory?
+                    .join(format!("openac{}", suffix_for_current_os()));
+                program.is_file().then_some(program)
+            }),
+            crate::agent_bridge::BridgeOptions::from_env(
+                |name| std::env::var(name).ok(),
+                Some(paths.launcher_log_directory()),
+            ),
+        ))
     };
     let install_folder = PathSet::default_root(&ac_host_core::SystemPlatform)
         .ok()
@@ -420,7 +432,7 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
         apply_launcher_update,
         install_folder,
         control,
-        agent_bridge,
+        agent_access,
         self_update_notice,
         launcher_update_waiting: self_update_bootstrap::waiting_update_text(&context.self_updates),
     })
@@ -430,7 +442,8 @@ pub fn prepare(context: &StartContext) -> Result<Prepared, String> {
 pub struct Running {
     app: LauncherApp,
     _control: Option<control::ControlServer>,
-    _agent_bridge: Option<crate::agent_bridge::Bridge>,
+    /// Ends with the launcher, its file too.
+    _agent_access: Arc<AgentAccess>,
 }
 
 impl Prepared {
@@ -464,15 +477,21 @@ impl Prepared {
             classic_migration: Some(ClassicMigrationDialog::new(
                 paths.vtank_profiles_directory(),
             )),
-            agent_access: None,
+            agent_access: Some(AgentAccessParts {
+                store: ac_launcher_core::profiles::LauncherAgentSettingsStore::for_paths(&paths),
+                host: Arc::clone(&self.agent_access) as Arc<dyn AgentAccessHost>,
+                set_by: self.agent_access.set_by(),
+            }),
         });
+        self.agent_access.attach(window.caller());
         window.initialize();
+        window.start_agent_access();
         window.self_update_notice = self.self_update_notice;
         window.launcher_update_waiting = self.launcher_update_waiting;
         Running {
             app: LauncherApp::new(window, self.shared, self.script),
             _control: self.control,
-            _agent_bridge: self.agent_bridge,
+            _agent_access: self.agent_access,
         }
     }
 }
@@ -674,6 +693,12 @@ impl LauncherUi for StartupApp {
     fn on_exit(&mut self) {
         if let Some(app) = self.running() {
             app.on_exit();
+        }
+    }
+
+    fn woken(&mut self) {
+        if let Some(app) = self.running() {
+            app.woken();
         }
     }
 

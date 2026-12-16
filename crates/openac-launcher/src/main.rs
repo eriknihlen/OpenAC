@@ -12,6 +12,7 @@
 //! write there, as OpenAC's do.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod agent_access;
 mod agent_bridge;
 mod app;
 mod mirror;

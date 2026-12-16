@@ -2657,6 +2657,7 @@ dependencies = [
 name = "openac-launcher"
 version = "0.2.25"
 dependencies = [
+ "ac-agent-wire",
  "ac-host-core",
  "ac-launcher-core",
  "ac-launcher-net",
