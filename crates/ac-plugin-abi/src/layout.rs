@@ -223,8 +223,10 @@ mod tests {
     /// `since`-marked variants and fields) again, and API 1.17 (an
     /// object's icon underlay on the world-object record: a
     /// `since`-marked field) again, and API 1.18 (a spend priced by ranks:
-    /// two imports) again.
-    const PUBLISHED: u64 = 0x9ba3_767c_c78a_43d8;
+    /// two imports; what a blocked walk ran into, whether that was the object
+    /// it names, and the server's corrections on the walk report: three
+    /// `since`-marked fields) again.
+    const PUBLISHED: u64 = 0xd3a2_7547_e31b_cfa3;
 
     /// The fingerprint API 1.17 was published with.
     const PUBLISHED_1_17: u64 = 0xfb8f_c7b3_46fd_1185;
@@ -245,22 +247,56 @@ mod tests {
     const API_1_18_IMPORTS: [Import; 2] =
         [Import::CharacterAdvancePrice, Import::CharacterAdvanceRanks];
 
-    /// API 1.18 added only imports, marked `since`: a plugin built for API
-    /// 1.17 keeps 1.18's core shape, lacks the imports, and has every other
-    /// import as it is now.
+    /// The core shape every plugin built for API 1.17 carries.
+    const API_1_17_CORE: u64 = 0x6d44_4a85_50b4_7d5f;
+
+    /// The calls API 1.18 changed, with the shape each had in API 1.17: the
+    /// walk report gained what a blocked walk ran into and the server's
+    /// corrections.
+    const API_1_17_CHANGED: [(Import, u64); 1] =
+        [(Import::NavigationGoToReport, 0x4b02_70c2_71a7_938b)];
+
+    /// An import's shape as API 1.17 had it: its shape before API 1.18
+    /// changed it, else its shape now.
+    fn shape_before_1_18(import: Import) -> u64 {
+        API_1_17_CHANGED
+            .iter()
+            .find(|(i, _)| *i == import)
+            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+    }
+
+    /// API 1.18 added fields at the end of the walk report (in the core
+    /// shape, through the navigation event, and in the call in
+    /// [`API_1_17_CHANGED`]), and two imports, all marked `since`. A plugin
+    /// built for API 1.17 keeps its core shape and its own shape for that
+    /// call, lacks the new imports, and has every other import as it is now.
     #[test]
     fn api_1_17_plugins_keep_their_core_and_import_shapes() {
         let v1_17 = ApiVersion::new(1, 17);
-        assert_eq!(core_shape(v1_17), CORE_SHAPE);
+        assert_eq!(core_shape(v1_17), API_1_17_CORE);
+        assert_ne!(CORE_SHAPE, API_1_17_CORE);
+        for (import, shape) in API_1_17_CHANGED {
+            assert_eq!(import.shape_at(v1_17), shape, "{import:?}");
+            assert_ne!(import.shape(), shape, "{import:?}");
+        }
         let section = PluginLayout::parse(&section_at(v1_17)).unwrap();
         for import in Import::ALL {
             let new = API_1_18_IMPORTS.contains(import);
             assert_eq!(import.since() == ApiVersion::new(1, 18), new, "{import:?}");
-            assert_eq!(import.shape_at(v1_17), import.shape(), "{import:?}");
-            let expected = (!new).then(|| import.shape());
-            assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
+            assert_eq!(
+                section.import_shape(import.name()),
+                (!new).then(|| shape_before_1_18(*import)),
+                "{import:?}"
+            );
+            assert_eq!(
+                import.shape_at(v1_17),
+                shape_before_1_18(*import),
+                "{import:?}"
+            );
         }
         assert_ne!(section_at(v1_17), LAYOUT_SECTION_BYTES);
+        assert_eq!(core_shape(API_CURRENT), CORE_SHAPE);
+        assert_eq!(section_at(API_CURRENT), LAYOUT_SECTION_BYTES.to_vec());
     }
 
     /// The fingerprint API 1.16 was published with.
@@ -289,12 +325,12 @@ mod tests {
     ];
 
     /// An import's shape as API 1.16 had it: its shape before API 1.17
-    /// changed it, else its shape now.
+    /// changed it, else its shape before API 1.18 did.
     fn shape_before_1_17(import: Import) -> u64 {
         API_1_16_CHANGED
             .iter()
             .find(|(i, _)| *i == import)
-            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+            .map_or_else(|| shape_before_1_18(import), |(_, shape)| *shape)
     }
 
     /// API 1.17 added a field at the end of the world-object record (in the

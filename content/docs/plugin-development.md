@@ -289,6 +289,11 @@ answered when the unassigned experience (for training, the skill credits)
 next goes up, and leaving the world ends the wait. What the character window or
 `Host::advance` sends is not waited for. A client older than 1.18 refuses to
 load a plugin that calls them.
+API 1.18 also added `blocked_by_cell_id`, `server_corrections` and
+`blocked_by_object_struck` at the end of `GoToReport`: what else the client
+saw stop a blocked walk, and whether the character really ran into the
+object the report names (see **Navigation** below). A plugin built for an
+older version is sent the report without them.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -665,6 +670,35 @@ still part of the dungeon. A cell with no floor of its own (`floor_z` is
 `None`) is never listed; the cell under it is. Doors are not in the grid, so
 a shut or locked door stops neither a reach search nor a preview. A walk
 opens a shut door when it reaches it and goes round a locked one.
+
+A walk that ends `Blocked` says what the client saw stop the character, so
+a plugin can react to each cause differently:
+
+- `blocked_by_object_id`: the object it ran into, such as a creature or a
+  closed door. When it ran into no object, this may still name one standing
+  beside the spot or in the way of every route. The object may have left
+  since.
+- `blocked_by_object_struck` (API 1.18): true only when the character really
+  ran into `blocked_by_object_id`. When it is false, the object only stands
+  nearby.
+- `blocked_by_cell_id` (API 1.18): it ran into a wall or other fixed
+  geometry (terrain, a building, scenery, a ledge) while in this cell. An
+  object named as well only stands beside the spot.
+- `server_corrections` (API 1.18): how many times the server put the
+  character somewhere else in the last moments of the walk. Only forced
+  positions and teleports count: the ordinary positions the server sends do
+  not move the character.
+
+When `blocked_by_object_struck` is false and the cell and the corrections
+are 0, the client does not know what stopped it. `reason` says the same in
+words.
+
+A character the server keeps putting back is not always `Blocked`. Ground it
+covers again after being put back counts as progress, so when it gets some
+way each time, the walk goes on without getting nearer (a walk has no time
+limit of its own), and a scripted move ends `TimeLimit` rather than
+`Blocked`. A plugin that must not wait for that watches `remaining_meters`
+and stops the walk itself.
 
 **Dungeon data.** `Host::dungeon_floorplan` and `Host::indoor_cells` read a
 landblock's cells from the game files once and keep them, so only the first

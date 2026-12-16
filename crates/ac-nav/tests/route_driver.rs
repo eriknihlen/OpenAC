@@ -254,6 +254,7 @@ impl SimulatedBody {
             request: MoveRequest::new(MoveDirection::Forward, MovePace::Run, 0.0),
             covered: 0.0,
             elapsed_seconds: 0.0,
+            hindrance: ac_nav::motor::MoveHindrance::default(),
         };
     }
 
@@ -273,6 +274,7 @@ impl SimulatedBody {
             request,
             covered: 0.0,
             elapsed_seconds: 0.0,
+            hindrance: ac_nav::motor::MoveHindrance::default(),
         }
     }
 

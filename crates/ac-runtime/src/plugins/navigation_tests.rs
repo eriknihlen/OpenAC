@@ -124,6 +124,9 @@ fn how_a_walk_stands_reaches_plugins_as_the_matching_state() {
             replans: 3,
             reason: "waiting: a plugin is running Attack".into(),
             blocked_by_object_id: 0x7000_0002,
+            blocked_by_object_struck: true,
+            blocked_by_cell_id: 0x0007_0145,
+            server_corrections: 2,
         },
         GoToState::Waiting,
         None,
@@ -137,6 +140,9 @@ fn how_a_walk_stands_reaches_plugins_as_the_matching_state() {
         Some("waiting: a plugin is running Attack")
     );
     assert_eq!(report.blocked_by_object_id, 0x7000_0002);
+    assert_eq!(report.blocked_by_cell_id, 0x0007_0145);
+    assert_eq!(report.server_corrections, 2);
+    assert!(report.blocked_by_object_struck);
 }
 
 // OpenAC `EveryMemberIsUnavailableUntilARuntimeIsBound`: with no connection

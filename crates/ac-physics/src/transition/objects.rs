@@ -165,12 +165,14 @@ impl Transition {
                     self.sphere_path.obstruction_ethereal = false;
                     return None;
                 };
-                self.bsp_find_collisions(
-                    engine,
-                    &physics.bsp,
-                    Placement::new(obj.rotation, obj.position),
-                    obj.scale,
-                )
+                self.crediting(obj.entity_id, |t| {
+                    t.bsp_find_collisions(
+                        engine,
+                        &physics.bsp,
+                        Placement::new(obj.rotation, obj.position),
+                        obj.scale,
+                    )
+                })
             }
             ShadowCollisionType::Sphere => {
                 if bsp_only_dispatch(obj.state) {
@@ -178,13 +180,15 @@ impl Transition {
                 }
                 let is_creature =
                     obj.state & 0x40 != 0 || obj.flags.contains(EntityCollisionFlags::IS_CREATURE);
-                self.sphere_collision(obj, engine, is_creature)
+                self.crediting(obj.entity_id, |t| {
+                    t.sphere_collision(obj, engine, is_creature)
+                })
             }
             ShadowCollisionType::Cylinder => {
                 if bsp_only_dispatch(obj.state) {
                     return None;
                 }
-                self.cylinder_collision(obj, engine)
+                self.crediting(obj.entity_id, |t| t.cylinder_collision(obj, engine))
             }
         };
 
@@ -363,7 +367,7 @@ impl Transition {
         if normalize_check_small(&mut n) {
             return TransitionState::Collided;
         }
-        self.sphere_path.set_collide(n);
+        self.sphere_path.set_collide(n, obj.entity_id);
         self.sphere_path.walk.walkable_allowance = LANDING_Z;
         TransitionState::Adjusted
     }
@@ -695,7 +699,7 @@ impl Transition {
         if normalize_check_small(&mut n) {
             return TransitionState::Collided;
         }
-        self.sphere_path.set_collide(n);
+        self.sphere_path.set_collide(n, obj.entity_id);
         self.sphere_path.walk.walkable_allowance = LANDING_Z;
         TransitionState::Adjusted
     }

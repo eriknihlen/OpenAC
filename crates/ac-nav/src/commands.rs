@@ -7,7 +7,7 @@ use glam::Vec3;
 
 use crate::automation::MapPosition;
 use crate::motor::{
-    MoveChannel, MoveDirection, MovePace, MoveRequest, MoveUnit, ScriptedMoveState,
+    MoveBlock, MoveChannel, MoveDirection, MovePace, MoveRequest, MoveUnit, ScriptedMoveState,
 };
 use crate::order::fixed;
 use crate::walk::{DEFAULT_ARRIVAL_METERS, DEFAULT_FOLLOW_METERS, WalkReport, WalkState};
@@ -538,7 +538,9 @@ pub fn parse_motor(arguments: &str) -> Result<MotorCommand, String> {
     Ok(MotorCommand::Moves(moves))
 }
 
-/// How a walk report reads in chat (`/nav status`).
+/// How a walk report reads in chat (`/nav status`). The reason of a blocked
+/// walk says what the client saw stop it; an object the reason does not name
+/// is added, as what blocked the walk only when the character ran into it.
 #[must_use]
 pub fn describe_walk(report: &WalkReport) -> String {
     let state = match report.state {
@@ -559,11 +561,14 @@ pub fn describe_walk(report: &WalkReport) -> String {
     } else {
         format!("{state} ({})", report.reason)
     };
-    if report.blocked_by_object_id != 0 {
-        text.push_str(&format!(
-            ", blocked by 0x{:08X}",
-            report.blocked_by_object_id
-        ));
+    let blocker = format!("0x{:08X}", report.blocked_by_object_id);
+    if report.blocked_by_object_id != 0 && !report.reason.contains(&blocker) {
+        let how = if report.blocked_by_object_struck {
+            "blocked by"
+        } else {
+            "beside"
+        };
+        text.push_str(&format!(", {how} {blocker}"));
     }
     if report.remaining_meters.is_finite() {
         text.push_str(&format!(", {} m left", fixed(report.remaining_meters, 1)));
@@ -571,9 +576,13 @@ pub fn describe_walk(report: &WalkReport) -> String {
     text
 }
 
-/// How one channel's latest move reads in chat (`/motor status`).
+/// How one channel's latest move reads in chat (`/motor status`), with what
+/// is known of why where it was blocked.
 #[must_use]
-pub fn describe_move(progress: &crate::motor::MoveChannelSnapshot) -> String {
+pub fn describe_move(
+    progress: &crate::motor::MoveChannelSnapshot,
+    block: Option<&MoveBlock>,
+) -> String {
     if progress.sequence == 0 {
         return "none".to_owned();
     }
@@ -596,9 +605,10 @@ pub fn describe_move(progress: &crate::motor::MoveChannelSnapshot) -> String {
         " m"
     };
     format!(
-        "{state} after {}{unit} in {} s",
+        "{state} after {}{unit} in {} s{}",
         trimmed(f64::from(progress.covered), 2),
-        trimmed(f64::from(progress.elapsed_seconds), 1)
+        trimmed(f64::from(progress.elapsed_seconds), 1),
+        block.map(MoveBlock::describe).unwrap_or_default()
     )
 }
 
@@ -829,11 +839,30 @@ mod tests {
             replans: 6,
             reason: "a door".to_owned(),
             blocked_by_object_id: 0x7A00_0001,
+            blocked_by_object_struck: true,
+            blocked_by_cell_id: 0,
+            server_corrections: 0,
         };
 
         assert_eq!(
             describe_walk(&report),
             "blocked (a door), blocked by 0x7A000001, 4.3 m left"
+        );
+        // One that only stands beside the spot did not block it.
+        assert_eq!(
+            describe_walk(&WalkReport {
+                blocked_by_object_struck: false,
+                ..report.clone()
+            }),
+            "blocked (a door), beside 0x7A000001, 4.3 m left"
+        );
+        // The reason already names it, and how it stood there.
+        assert_eq!(
+            describe_walk(&WalkReport {
+                reason: "stopped beside Chest (0x7A000001)".to_owned(),
+                ..report.clone()
+            }),
+            "blocked (stopped beside Chest (0x7A000001)), 4.3 m left"
         );
         assert_eq!(
             describe_walk(&WalkReport {
@@ -844,6 +873,34 @@ mod tests {
                 ..report
             }),
             "idle (a route was found)"
+        );
+    }
+
+    #[test]
+    fn a_blocked_move_reads_with_what_stopped_it() {
+        use crate::motor::{MoveChannelSnapshot, MoveObstacle};
+        let progress = MoveChannelSnapshot {
+            sequence: 1,
+            state: ScriptedMoveState::Blocked,
+            covered: 0.5,
+            elapsed_seconds: 1.5,
+            ..MoveChannelSnapshot::default()
+        };
+        let block = MoveBlock {
+            obstacle: Some(MoveObstacle::Object {
+                guid: 0x7A00_0077,
+                name: "Drudge".to_owned(),
+            }),
+            server_corrections: 1,
+        };
+        assert_eq!(
+            describe_move(&progress, Some(&block)),
+            "blocked after 0.5 m in 1.5 s, against Drudge (0x7A000077), put back by the server 1 \
+             time"
+        );
+        assert_eq!(
+            describe_move(&progress, None),
+            "blocked after 0.5 m in 1.5 s"
         );
     }
 }
