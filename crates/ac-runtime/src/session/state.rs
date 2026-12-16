@@ -37,7 +37,7 @@ use crate::gameplay::{
     GameTables, Gameplay, GameplayCommand, GameplayContext, GameplayEvent, GameplayNotice,
 };
 use crate::inventory::{
-    Inventory, InventoryEvent, ItemCommand, ItemContext, Notice, inventory_view,
+    Inventory, InventoryEvent, ItemAnswer, ItemCommand, ItemContext, Notice, inventory_view,
 };
 use crate::movement::Movement;
 use crate::navigation::{Navigation, NavigationContext};
@@ -1711,8 +1711,8 @@ impl SessionState {
                 self.drop_selection(amount, outbox, active, clocks);
             }
             SessionCommand::Item(item) => {
-                let item = self.with_selection(item);
-                self.run_item(&item, outbox, active, clocks);
+                self.item_command(item, outbox, active, clocks);
+                return None;
             }
             SessionCommand::Gameplay(GameplayCommand::Escape) => {
                 return self.escape(outbox, active, clocks);
@@ -1938,6 +1938,22 @@ impl SessionState {
         None
     }
 
+    /// [`Self::command`] for one item request, with its answer.
+    pub(crate) fn item_command(
+        &mut self,
+        item: ItemCommand,
+        outbox: &mut Outbox,
+        active: bool,
+        clocks: Clocks,
+    ) -> ItemAnswer {
+        self.wall_unix_ms = clocks.wall_unix_ms;
+        self.session_now = clocks.session;
+        let item = self.with_selection(item);
+        let answer = self.run_item(&item, outbox, active, clocks);
+        self.forward();
+        answer
+    }
+
     /// Let go of an object the client still believes in although the
     /// server stopped talking about it: it leaves exactly as a server
     /// delete of its current incarnation would take it (never the
@@ -2058,7 +2074,7 @@ impl SessionState {
             target: Some(ObjectRef::Guid(target)),
             amount,
         };
-        if self.run_item(&place, outbox, active, clocks) {
+        if self.run_item(&place, outbox, active, clocks).taken {
             let select = GameplayCommand::Select(ObjectRef::Guid(target));
             self.command(SessionCommand::Gameplay(select), outbox, active, clocks);
         }
@@ -2086,14 +2102,14 @@ impl SessionState {
         self.run_item(&place, outbox, active, clocks);
     }
 
-    /// Run one item request as a host command does; whether it went out.
+    /// Run one item request as a host command does.
     fn run_item(
         &mut self,
         item: &ItemCommand,
         outbox: &mut Outbox,
         active: bool,
         clocks: Clocks,
-    ) -> bool {
+    ) -> ItemAnswer {
         let mut ctx = ItemContext {
             world: &mut self.world,
             outbox,
@@ -2103,11 +2119,11 @@ impl SessionState {
             in_peace: self.gameplay.combat_mode() == CombatMode::NON_COMBAT,
             approach: Some(&mut self.movement),
         };
-        let sent = self.inventory.execute(item, &mut ctx);
+        let answer = self.inventory.execute(item, &mut ctx);
         self.inventory.observe(&mut ctx);
         self.begin_games(outbox, active, clocks);
         self.select_merged_stacks(outbox, active, clocks);
-        sent
+        answer
     }
 
     /// Each merge sent selects the stack it joins (a pickup that joins a

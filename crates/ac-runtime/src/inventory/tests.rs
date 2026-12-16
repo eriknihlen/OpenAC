@@ -161,7 +161,7 @@ impl Fixture {
     fn run(&mut self, command: ItemCommand) -> bool {
         let mut inventory = std::mem::take(&mut self.inventory);
         let mut ctx = self.ctx();
-        let sent = inventory.execute(&command, &mut ctx);
+        let sent = inventory.execute(&command, &mut ctx).taken;
         inventory.observe(&mut ctx);
         self.inventory = inventory;
         sent
@@ -1766,13 +1766,17 @@ fn nothing_is_sent_outside_the_world() {
         active: false,
         ..f.ctx()
     };
-    assert!(!inventory.execute(
-        &ItemCommand::Drop {
-            item: guid(SWORD),
-            amount: 0,
-        },
-        &mut ctx
-    ));
+    assert!(
+        !inventory
+            .execute(
+                &ItemCommand::Drop {
+                    item: guid(SWORD),
+                    amount: 0,
+                },
+                &mut ctx
+            )
+            .taken
+    );
     assert!(f.outbox.is_empty());
 }
 

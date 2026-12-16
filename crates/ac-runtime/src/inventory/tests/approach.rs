@@ -73,7 +73,7 @@ impl Fixture {
         let mut inventory = std::mem::take(&mut self.inventory);
         let mut ctx = self.ctx();
         ctx.approach = Some(body);
-        let sent = inventory.execute(&command, &mut ctx);
+        let sent = inventory.execute(&command, &mut ctx).taken;
         inventory.observe(&mut ctx);
         self.inventory = inventory;
         sent

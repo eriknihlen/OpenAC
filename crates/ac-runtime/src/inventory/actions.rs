@@ -26,8 +26,9 @@ use ac_proto::trade::{
 use ac_proto::vendor::{ItemAmount, build_buy, build_sell};
 
 use super::{
-    AppraisalOrigin, BackpackPlacement, InteractionMode, Inventory, InventoryEvent, ItemCommand,
-    ItemContext, Notice, ObjectRef, REQUEST_BUSY, VendorCommand, VendorViewReason, amount, shop,
+    AppraisalOrigin, BackpackPlacement, InteractionMode, Inventory, InventoryEvent, ItemAnswer,
+    ItemCommand, ItemContext, Notice, ObjectRef, REQUEST_BUSY, VendorCommand, VendorViewReason,
+    amount, shop,
 };
 use crate::character::option_id;
 use crate::world::{World, distance};
@@ -37,17 +38,30 @@ use ac_core::items::ClientObjectTable;
 pub const REQUEST_NOT_SENT: &str = "The request was not sent.";
 
 impl Inventory {
-    /// Run one item request. False when nothing was sent (the reason, if the
-    /// client gives one, is among the notices or events).
-    pub fn execute(&mut self, command: &ItemCommand, ctx: &mut ItemContext<'_>) -> bool {
+    /// Run one item request: whether the client took it, and what it said
+    /// about it.
+    pub fn execute(&mut self, command: &ItemCommand, ctx: &mut ItemContext<'_>) -> ItemAnswer {
         let notices_before = self.notices.len();
         let events_before = self.events.len();
-        let sent = self.run(command, ctx);
-        if !sent && self.notices.len() == notices_before && self.events.len() == events_before {
+        let taken = self.run(command, ctx);
+        if !taken && self.notices.len() == notices_before && self.events.len() == events_before {
             self.events
                 .push(InventoryEvent::Refused(REQUEST_NOT_SENT.to_owned()));
         }
-        sent
+        let refusal = self.events[events_before..].iter().find_map(|e| match e {
+            InventoryEvent::Refused(text) => Some(text),
+            _ => None,
+        });
+        let shown = || {
+            self.notices[notices_before..].iter().find_map(|n| match n {
+                Notice::Interface(text) => Some(text),
+                _ => None,
+            })
+        };
+        ItemAnswer {
+            taken,
+            said: refusal.or_else(shown).cloned(),
+        }
     }
 
     fn run(&mut self, command: &ItemCommand, ctx: &mut ItemContext<'_>) -> bool {
