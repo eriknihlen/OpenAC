@@ -2543,7 +2543,11 @@ impl LauncherWindow {
                         if !matches!(
                             result.state,
                             LauncherActivityState::Failed | LauncherActivityState::Cancelled
-                        ) && result.exit_code.is_none_or(|code| code == 0) =>
+                        ) && result.exit_code.is_none_or(|code| code == 0)
+                            && result
+                                .ending
+                                .as_ref()
+                                .is_none_or(|ending| ending.signal.is_none()) =>
                     {
                         started += 1;
                     }

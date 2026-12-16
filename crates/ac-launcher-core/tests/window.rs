@@ -19,8 +19,9 @@ use ac_launcher_core::net::{HttpError, HttpRequest, HttpResponse, HttpTransport}
 use ac_launcher_core::orchestration::{
     AccountCapabilities, LauncherAccountSnapshot, LauncherActivityKind, LauncherActivityState,
     LauncherCapability, LauncherCharacterSnapshot, LauncherExecutableSet, LauncherOrchestrator,
-    LauncherPlatformCapabilities, LauncherServerSnapshot, LauncherSessionSnapshot,
-    LauncherSessionWindow, LauncherStateSnapshot, OrchestratorError, StateChangedListener,
+    LauncherPlatformCapabilities, LauncherServerSnapshot, LauncherSessionEnding,
+    LauncherSessionSnapshot, LauncherSessionWindow, LauncherStateSnapshot, OrchestratorError,
+    StateChangedListener,
 };
 use ac_launcher_core::plugins::{Permission, PermissionDeclaration, PluginCatalog};
 use ac_launcher_core::profiles::{
@@ -187,6 +188,7 @@ fn session(state: LauncherActivityState) -> LauncherSessionSnapshot {
         exit_code: (state == LauncherActivityState::Exited).then_some(0),
         error: None,
         created_at: UNIX_EPOCH,
+        ending: None,
         exit_reason: None,
         exited_gracefully: false,
         server_message: None,
@@ -714,6 +716,43 @@ fn failed_startup_is_shown_in_its_row_and_not_counted_as_started() {
     assert!(row.has_launch_error());
     assert!(!row.is_active());
     assert!(row.can_play());
+}
+
+// A client that ended while its launch still ran counts as not started, by
+// its exit code or by the signal that killed it.
+#[test]
+fn a_client_that_died_at_once_is_not_counted_as_started() {
+    for (code, signal) in [(Some(0xC000_0005_u32.cast_signed()), None), (None, Some(9))] {
+        let fake = batch();
+        let mut window = create_started(&fake);
+        let (account, server) = row_keys(&window)[0].clone();
+        let dying = fake.clone();
+        let (row_account, row_server) = (account.clone(), server.clone());
+        *fake.launch_handler.lock().unwrap() = Some(Box::new(move |_| {
+            dying.set_session(|session| {
+                session.server_name = row_server.clone();
+                session.account_name = row_account.clone();
+                session.state = LauncherActivityState::Exited;
+                session.error = Some("It died".into());
+                session.exit_code = code;
+                session.ending = Some(LauncherSessionEnding {
+                    code,
+                    signal,
+                    hints: Vec::new(),
+                });
+            });
+            Ok(dying.session.lock().unwrap().clone().unwrap())
+        }));
+        window.launch_row(&account, &server);
+        window.poll();
+        assert!(
+            window.operation_status.contains("Started 0 of 1"),
+            "{}",
+            window.operation_status
+        );
+        let row = window.row(&account, &server).unwrap();
+        assert_eq!(row.launch_error.as_deref(), Some("It died"));
+    }
 }
 
 struct CountingHealth {

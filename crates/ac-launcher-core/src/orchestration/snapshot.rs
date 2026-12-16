@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use super::capabilities::LauncherPlatformCapabilities;
+use super::ending::LauncherSessionEnding;
 use crate::profiles::LaunchMode;
 
 /// One character row.
@@ -175,8 +176,11 @@ pub struct LauncherSessionSnapshot {
     pub state: LauncherActivityState,
     /// A line for the player.
     pub status: String,
-    /// The exit code, once known.
+    /// The exit code, once known: the client's own report of it, or the
+    /// process's while there is none.
     pub exit_code: Option<i32>,
+    /// How its process ended, once it was seen to end.
+    pub ending: Option<LauncherSessionEnding>,
     /// The last error, when there was one.
     pub error: Option<String>,
     /// When it was created.

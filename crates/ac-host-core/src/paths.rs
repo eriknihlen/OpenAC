@@ -50,6 +50,8 @@ pub const SESSION_CONFIG_FILE_NAME: &str = "session.json";
 pub const SESSION_STATUS_FILE_NAME: &str = "status.jsonl";
 /// A session folder's client log: the client's standard output and error.
 pub const SESSION_CLIENT_LOG_FILE_NAME: &str = "client.log";
+/// A session folder's note of how the client's process ended.
+pub const SESSION_EXIT_NOTE_FILE_NAME: &str = "client-exit.txt";
 /// A session folder's folder of plugin logs, one `<plugin id>.log` each.
 pub const SESSION_PLUGIN_LOGS_FOLDER_NAME: &str = "plugins";
 

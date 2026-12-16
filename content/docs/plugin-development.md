@@ -259,6 +259,36 @@ trade, one on the ground or in a chest. It is 0 when the description has
 none. A plugin can tell an item by its underlay (a rare's, say) before it
 is in its own pack. A plugin built for an older version is sent the record
 without it.
+API 1.18 added spends the client prices. `Host::advance(kind, stat_id,
+cost)` (API 1.0) sends whatever cost the plugin gives, so the plugin has to
+know the experience table. `Host::advance_price(kind, stat_id, ranks)`
+prices a raise of `ranks` ranks on the experience table's curves (what the
+rank it reaches costs, less what the stat already spent, as the character
+window prices its raise buttons; a raise past the top of the curve stops
+there), or a training (`AdvancementKind::TrainSkill`; `ranks` is not read)
+at the skill table's training cost in credits, and checks the character can
+pay, as the window does before it lights a button: `Affordable`, or why not
+(`NotTrained` for a skill raise on an untrained skill, `NotTrainable` for
+one trained already or with no training cost, `AtMaximum`,
+`NotEnoughExperience` and `NotEnoughCredits` with the cost, `UnknownStat`,
+`NoRanks`, `AwaitingAnswer` while the last spend is unanswered, `Unavailable`
+out of the world or without an experience table). Nothing is sent.
+`Host::advance_ranks(kind, stat_id, ranks)` makes the same checks and sends
+the spend as the window does (`Sent`), and `Host::train_skill(skill_id)`
+trains, at once: the character window asks the player to confirm a training
+first, this does not. The answer carries the cost, the ranks bought, the
+stat's name and a notice in words. A vital is named by its maximum's id (1
+health, 3 stamina, 5 mana). The client sends only training: specializing a
+skill is not something its character window does. One spend goes at a time,
+over all plugins and the console's `/train` and `/raise`: until the server
+answered the last one, both calls answer `AwaitingAnswer` and nothing is
+sent, so a plugin with several raises to make sends one, then tries the next
+on a later tick. The answer is the stat's change (for training, with the
+credits it took). A spend the server refuses without a word counts as
+answered when the unassigned experience (for training, the skill credits)
+next goes up, and leaving the world ends the wait. What the character window or
+`Host::advance` sends is not waited for. A client older than 1.18 refuses to
+load a plugin that calls them.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -871,7 +901,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.17",
+  "apiVersion": "1.18",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -887,7 +917,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.17"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.18"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

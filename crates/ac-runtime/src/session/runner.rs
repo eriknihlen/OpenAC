@@ -214,6 +214,9 @@ pub enum HostEvent {
     /// A command could not be carried out (it named nothing known, the
     /// client's checks refused it, or it named an ended generation).
     CommandRefused(String),
+    /// A [`SessionCommand::Advance`] went out: what it spends, in words
+    /// ("Training Melee Defense for 4 skill credits.").
+    Advanced(String),
     /// The player typed `/remoteac`: a request for the host that owns the
     /// session's relay link. It never reaches the server.
     RemoteCommand(crate::communication::remote_command::RemoteCommand),
