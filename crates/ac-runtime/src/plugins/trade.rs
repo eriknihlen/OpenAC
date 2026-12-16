@@ -162,13 +162,17 @@ pub fn follow(state: &mut SessionState) -> Vec<Event> {
         if completions.request_kind == Some(InventoryRequestKind::Shop)
             && let Some(kind) = watch.pending.take()
         {
-            let error = completions.request_error;
+            let notice = completions
+                .request_failed
+                .then(|| match completions.request_error {
+                    0 => "Vendor transaction failed.".to_owned(),
+                    error => format!("Vendor transaction failed (weenie error {error})."),
+                });
             out.push(Event::Vendor(VendorEvent::TransactionCompleted(
                 VendorTransaction {
                     kind,
-                    success: error == 0,
-                    notice: (error != 0)
-                        .then(|| format!("Vendor transaction failed (weenie error {error}).")),
+                    success: !completions.request_failed,
+                    notice,
                 },
             )));
         }

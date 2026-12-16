@@ -225,8 +225,76 @@ mod tests {
     /// `since`-marked field) again, and API 1.18 (a spend priced by ranks:
     /// two imports; what a blocked walk ran into, whether that was the object
     /// it names, and the server's corrections on the walk report: three
-    /// `since`-marked fields) again.
-    const PUBLISHED: u64 = 0xd3a2_7547_e31b_cfa3;
+    /// `since`-marked fields) again, and API 1.19 (whether the server refused
+    /// an ended inventory request: a `since`-marked field) again.
+    const PUBLISHED: u64 = 0x39b7_4c94_4c7a_f54a;
+
+    /// The fingerprint API 1.18 was published with.
+    const PUBLISHED_1_18: u64 = 0xd3a2_7547_e31b_cfa3;
+
+    /// API 1.18 is published: it keeps the fingerprint it was published
+    /// with, whatever later versions add.
+    #[test]
+    fn api_1_18_keeps_its_published_fingerprint() {
+        let v1_18 = fingerprint_at(ApiVersion::new(1, 18));
+        assert_eq!(
+            v1_18, PUBLISHED_1_18,
+            "API 1.18's layout changed (fingerprint {v1_18:016x}, published {PUBLISHED_1_18:016x}): \
+             mark what was added `since` the version that adds it"
+        );
+    }
+
+    /// The core shape every plugin built for API 1.18 carries.
+    const API_1_18_CORE: u64 = 0xc68e_9023_3e11_a814;
+
+    /// The calls API 1.19 changed, with the shape each had in API 1.18: the
+    /// record of an ended inventory request gained whether the server
+    /// refused it.
+    const API_1_18_CHANGED: [(Import, u64); 2] = [
+        (Import::ItemsState, 0x8d71_3fd6_e8b0_8e64),
+        (Import::LootState, 0x1da2_b8aa_36e2_76ca),
+    ];
+
+    /// An import's shape as API 1.18 had it: its shape before API 1.19
+    /// changed it, else its shape now.
+    fn shape_before_1_19(import: Import) -> u64 {
+        API_1_18_CHANGED
+            .iter()
+            .find(|(i, _)| *i == import)
+            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+    }
+
+    /// API 1.19 added a field at the end of the record of an ended
+    /// inventory request (in the calls in [`API_1_18_CHANGED`]), marked
+    /// `since`, and no import or event. A plugin built for API 1.18 keeps
+    /// its core shape and its own shapes for those calls, and has every
+    /// other import as it is now.
+    #[test]
+    fn api_1_18_plugins_keep_their_core_and_import_shapes() {
+        let v1_18 = ApiVersion::new(1, 18);
+        assert_eq!(core_shape(v1_18), API_1_18_CORE);
+        for (import, shape) in API_1_18_CHANGED {
+            assert_eq!(import.shape_at(v1_18), shape, "{import:?}");
+            assert_ne!(import.shape(), shape, "{import:?}");
+        }
+        let section = PluginLayout::parse(&section_at(v1_18)).unwrap();
+        for import in Import::ALL {
+            assert!(import.since().is_at_most(v1_18), "{import:?}");
+            assert_eq!(
+                section.import_shape(import.name()),
+                Some(shape_before_1_19(*import)),
+                "{import:?}"
+            );
+            assert_eq!(
+                import.shape_at(v1_18),
+                shape_before_1_19(*import),
+                "{import:?}"
+            );
+        }
+        assert_ne!(section_at(v1_18), LAYOUT_SECTION_BYTES);
+        assert_eq!(core_shape(API_CURRENT), CORE_SHAPE);
+        assert_eq!(section_at(API_CURRENT), LAYOUT_SECTION_BYTES.to_vec());
+    }
 
     /// The fingerprint API 1.17 was published with.
     const PUBLISHED_1_17: u64 = 0xfb8f_c7b3_46fd_1185;
@@ -257,12 +325,12 @@ mod tests {
         [(Import::NavigationGoToReport, 0x4b02_70c2_71a7_938b)];
 
     /// An import's shape as API 1.17 had it: its shape before API 1.18
-    /// changed it, else its shape now.
+    /// changed it, else its shape before API 1.19 did.
     fn shape_before_1_18(import: Import) -> u64 {
         API_1_17_CHANGED
             .iter()
             .find(|(i, _)| *i == import)
-            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+            .map_or_else(|| shape_before_1_19(import), |(_, shape)| *shape)
     }
 
     /// API 1.18 added fields at the end of the walk report (in the core
