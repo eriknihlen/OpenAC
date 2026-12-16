@@ -26,9 +26,9 @@ use ac_plugin::status::StatusBoard;
 use super::{PluginBinding, Ran};
 use crate::agent::{
     AGENT_OWNER, Access, AgentEar, AgentError, AgentFeed, AgentReply, AgentRequest, EventKind,
-    FellowshipAct, GoToTarget, ItemQuery, ObjectQuery, SpellRef, StatRef, array, boolean, codes,
-    integer, lean, metres, name, null, number32, object, optional, position_json, rounded, text,
-    walk_members, world_object_json,
+    FellowshipAct, GoToTarget, ItemQuery, ObjectQuery, SpellRef, StatRef, TellTo, array, boolean,
+    codes, integer, lean, metres, name, null, number32, object, optional, position_json, rounded,
+    text, walk_members, world_object_json,
 };
 use crate::communication::ClientConfirmation;
 use crate::communication::agent_command::{self, AgentCommand};
@@ -395,7 +395,7 @@ pub fn serve(
             outcome(r.status, r.notice.as_deref())
         }
         AgentRequest::Say(words) => ran(&binding.run(SessionCommand::Say(words))),
-        AgentRequest::Tell { target, text } => yes(binding.chat_tell_object(target, &text)),
+        AgentRequest::Tell { target, text } => tell(binding, &target, &text),
         AgentRequest::Command(line) => {
             if agent_command::parse(&line).is_some() {
                 // The player's own switch; the agent has its own.
@@ -584,6 +584,21 @@ fn distance_to(binding: &PluginBinding<'_>, id: u32) -> Option<f32> {
         .position()?;
     let it = world.object(id)?.position()?;
     Some(crate::world::distance(it, me))
+}
+
+/// Tells someone something. An id the client does not know is refused: the
+/// server would drop it without a word.
+fn tell(binding: &mut PluginBinding<'_>, target: &TellTo, text: &str) -> Node {
+    if !binding.in_world() {
+        return verdict("unavailable", None);
+    }
+    match target {
+        TellTo::Id(id) if binding.world_object(*id).is_none() => {
+            verdict("invalid_target", Some("no object with that id is known"))
+        }
+        TellTo::Id(id) => yes(binding.chat_tell_object(*id, text)),
+        TellTo::Name(name) => yes(binding.chat_tell_player(name, text)),
+    }
 }
 
 /// Selects an object the client knows. Selecting what is selected already

@@ -304,6 +304,21 @@ impl Communication {
         self.send_tell(&chat, out)
     }
 
+    /// Tell the player `name` something, wherever they are, the text as it
+    /// is. Whether it was sent, as for [`Self::tell_object`].
+    pub fn tell_player(&mut self, name: &str, text: &str, out: &mut Outbound<'_>) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        let chat = SendChat {
+            channel: ChatChannelKind::Tell,
+            target_name: Some(name.to_owned()),
+            text: text.to_owned(),
+            target_guid: 0,
+        };
+        self.send_tell(&chat, out)
+    }
+
     /// Whether the tell was sent.
     fn send_tell(&mut self, chat: &SendChat, out: &mut Outbound<'_>) -> bool {
         // An addressee picked in the world is aimed at by id, which reaches

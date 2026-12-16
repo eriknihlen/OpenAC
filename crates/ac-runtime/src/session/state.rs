@@ -2358,6 +2358,30 @@ impl SessionState {
         sent
     }
 
+    /// Tell the player `name` something, as a typed tell goes, but with the
+    /// name and the text as they are: no verb is read from either. Whether
+    /// it was sent.
+    pub(crate) fn tell_player(
+        &mut self,
+        name: &str,
+        text: &str,
+        outbox: &mut Outbox,
+        active: bool,
+        wall: i64,
+    ) -> bool {
+        let player = self.player_facts_now();
+        let mut out = Outbound {
+            outbox,
+            player,
+            now_unix_ms: wall,
+            active,
+            options: &mut self.options,
+        };
+        let sent = self.communication.tell_player(name, text, &mut out);
+        self.forward();
+        sent
+    }
+
     /// Type one line into the chat box (the chat entry's, or a login
     /// command): the runtime's own verbs first, then the chat box's
     /// routing. A line the plugins' interceptors hold is sent on later with
