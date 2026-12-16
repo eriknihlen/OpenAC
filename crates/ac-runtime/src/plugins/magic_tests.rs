@@ -41,7 +41,7 @@ fn duration_spell() -> SpellMetadata {
     spell
 }
 
-fn with_spells(spells: Vec<SpellMetadata>, learned: &[u32]) -> SessionState {
+pub(super) fn with_spells(spells: Vec<SpellMetadata>, learned: &[u32]) -> SessionState {
     let table = Arc::new(SpellTable::create(spells).expect("unique ids"));
     let mut state = in_world_with(Some(table));
     state.world.update_spellbook(|book| {
@@ -150,7 +150,7 @@ fn the_cast_gate_and_cast_answer_like_openac() {
     });
 }
 
-const CREATURE: u32 = 200;
+pub(super) const CREATURE: u32 = 200;
 
 /// A use-done from the server.
 fn use_done(error: u32) -> Vec<u8> {
@@ -169,7 +169,7 @@ fn use_done(error: u32) -> Vec<u8> {
 
 /// [`with_spells`] knowing the duration spell, with a creature to cast it
 /// at and components switched off (the server's `@requirecomps off`).
-fn caster() -> SessionState {
+pub(super) fn caster() -> SessionState {
     let mut state = with_spells(vec![duration_spell()], &[42]);
     state
         .world

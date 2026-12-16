@@ -385,7 +385,8 @@ impl PluginBinding<'_> {
         }
     }
 
-    fn last_inventory_completion(&self) -> InventoryCompletion {
+    /// The last inventory request the server answered.
+    pub(super) fn last_inventory_completion(&self) -> InventoryCompletion {
         let c = self.state.inventory.completions();
         InventoryCompletion {
             revision: revision(c.request_revision),
@@ -430,6 +431,41 @@ impl PluginBinding<'_> {
             .collect();
         owned.sort_by(|a, b| a.name.cmp(&b.name).then(a.object_id.cmp(&b.object_id)));
         owned
+    }
+
+    /// Calls `each` with everything the character carries and wears, and the
+    /// pack it lies in (0 for what is worn). Follows the contents lists, so
+    /// it costs what the character has, not what the client knows of.
+    pub(super) fn for_each_carried(&self, mut each: impl FnMut(&ClientObject, u32)) {
+        let items = self.state.world.items();
+        let player = self.player();
+        for worn in items.get_equipped_by(player) {
+            each(worn, 0);
+        }
+        let mut pending = vec![player];
+        let mut seen = HashSet::new();
+        while let Some(container) = pending.pop() {
+            if !seen.insert(container) {
+                continue;
+            }
+            for &id in items.get_contents(container) {
+                // One the list still names but that lies elsewhere by its
+                // own word is not here.
+                let Some(item) = items.get(id).filter(|item| {
+                    item.container_id == container
+                        || (item.container_id == 0 && item.wielder_id == 0)
+                }) else {
+                    continue;
+                };
+                if item.currently_equipped_location != EquipMask::NONE {
+                    continue;
+                }
+                each(item, container);
+                if items.contents_list(id).is_some() {
+                    pending.push(id);
+                }
+            }
+        }
     }
 
     /// The server has listed the inventory and every nested pack and no
@@ -905,6 +941,29 @@ impl PluginBinding<'_> {
         })
     }
 
+    /// Take a worn or wielded item off, into the pack with room for it.
+    pub(super) fn equipment_unequip(&mut self, object_id: u32) -> EquipmentResult {
+        let because = |status, why: &str| EquipmentResult {
+            status,
+            notice: Some(why.to_owned()),
+        };
+        if !self.in_world() {
+            return EquipmentResult::default();
+        }
+        let player = self.player();
+        let worn =
+            self.state.world.item(object_id).is_some_and(|i| {
+                i.wielder_id == player && i.currently_equipped_location.bits() != 0
+            });
+        if !worn {
+            return because(
+                EquipmentStatus::InvalidItem,
+                "the character does not wear or wield it",
+            );
+        }
+        self.run_equip(ItemCommand::Unwield(ObjectRef::Guid(object_id)))
+    }
+
     /// Wield an item in the off hand (OpenAC `EquipSecondary`).
     pub(super) fn equipment_equip_secondary(&mut self, object_id: u32) -> EquipmentResult {
         let answer = |status| EquipmentResult {
@@ -1211,6 +1270,15 @@ impl PluginBinding<'_> {
             || !container_ids(items, root).contains(&request.object_id)
         {
             return ItemResult::of(ItemStatus::InvalidItem);
+        }
+        self.take_item(request)
+    }
+
+    /// Puts an item that is not carried into the packs: one of the open
+    /// container's, or one lying on the ground.
+    pub(super) fn take_item(&mut self, request: PickupRequest) -> ItemResult {
+        if !self.in_world() {
+            return ItemResult::of(ItemStatus::Unavailable);
         }
         if !self.state.inventory.transactions().can_begin_request() {
             return ItemResult::of(ItemStatus::Busy);

@@ -3880,6 +3880,74 @@ fn a_service_that_fails_while_answering_stops_its_plugin_not_the_caller() {
     );
 }
 
+/// The client calls a service for someone who is no plugin: the answer, the
+/// refusals, the limits and a failure are those a plugin's call gets, and
+/// the service reads who called.
+#[test]
+fn the_client_calls_a_service_as_a_plugin_does() {
+    use ac_plugin::abi::services::{MAX_PAYLOAD, ServiceError as E};
+    const CALLER: &str = "test.caller";
+    let (_root, mut plugins, mut api) = suite_pair("service-host", engine());
+    let (p, a) = (&mut plugins, &mut api);
+    order(p, a, "suite", "offer echo");
+    order(p, a, "asker", "offer mine");
+    let listed: Vec<String> = p.services().into_iter().map(|s| s.id).collect();
+    assert_eq!(listed, ["openac.asker/mine", "openac.suite/echo"]);
+    let mut ask = |id: &str, request: &str| {
+        p.call_service(CALLER, id, request.as_bytes().to_vec(), a)
+            .map(|reply| String::from_utf8(reply).unwrap())
+    };
+    let echo = "OPENAC.SUITE/echo";
+    assert_eq!(
+        ask(echo, "hi").as_deref(),
+        Ok("suite heard test.caller: hi")
+    );
+    assert_eq!(
+        ask(echo, r#"{"op":"echo","n":1}"#).as_deref(),
+        Ok(r#"{"caller":"test.caller","heard":{"op":"echo","n":1}}"#)
+    );
+    assert_eq!(ask("openac.suite/nope", "x"), Err(E::NotFound));
+    assert_eq!(ask(echo, "refuse"), Err(E::Refused("not now".into())));
+    assert_eq!(ask(echo, "big"), Err(E::TooLarge(65536)));
+    assert_eq!(
+        ask(echo, &"x".repeat(MAX_PAYLOAD + 1)),
+        Err(E::TooLarge(65536))
+    );
+    // The answering plugin may ask no third one, as ever.
+    assert_eq!(
+        ask(echo, "nest:openac.asker/mine").as_deref(),
+        Ok("Err(Nested)")
+    );
+    assert_eq!(ask(echo, "panic"), Err(E::Faulted));
+    assert_eq!(ask(echo, "hi"), Err(E::NotFound));
+    // Unloaded and reported by the time the call returned.
+    assert_eq!(p.loaded_ids(), ["openac.asker"]);
+    let fault = failed(&p.take_reports(), "openac.suite").unwrap();
+    assert!(fault.contains("suite's service panicked"), "{fault}");
+}
+
+/// A service that never ends answering the client is stopped at its
+/// deadline, like one that never ends answering a plugin.
+#[test]
+fn a_service_stuck_on_the_clients_call_is_stopped_at_its_deadline() {
+    let (_root, mut plugins, mut api) = suite_pair("service-host-stuck", short_engine());
+    let (p, a) = (&mut plugins, &mut api);
+    order(p, a, "suite", "offer echo");
+    let started = std::time::Instant::now();
+    assert_eq!(
+        p.call_service("test.caller", "openac.suite/echo", b"loop".to_vec(), a),
+        Err(ac_plugin::abi::services::ServiceError::TimedOut)
+    );
+    // On a busy machine the watchdog's clock moves on by up to one step at
+    // once, part of which may lie before the call.
+    let took = started.elapsed();
+    assert!(
+        took + ac_plugin::watchdog::EPOCH_STEP_MAX >= TEST_DEADLINE,
+        "{took:?}"
+    );
+    assert_eq!(p.loaded_ids(), ["openac.asker"]);
+}
+
 /// A plugin answering a callback the client asked, a chat filter or an
 /// input interceptor, cannot call a service, as when answering another
 /// plugin: the call is `Nested`, and both plugins keep running.

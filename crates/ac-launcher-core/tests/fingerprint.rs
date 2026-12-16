@@ -141,7 +141,7 @@ fn crates_defining(name: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn the_launcher_links_only_its_own_crates_and_the_four_it_shares() {
+fn the_launcher_links_only_its_own_crates_and_the_five_it_shares() {
     let mut names: Vec<String> = launcher_linked_workspace_crates()
         .into_iter()
         .map(|local| local.name)
@@ -150,6 +150,7 @@ fn the_launcher_links_only_its_own_crates_and_the_four_it_shares() {
     assert_eq!(
         names,
         [
+            "ac-agent-wire",
             "ac-host-core",
             "ac-launcher-core",
             "ac-launcher-net",

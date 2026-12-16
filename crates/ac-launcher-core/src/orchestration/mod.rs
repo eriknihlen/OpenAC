@@ -3,11 +3,13 @@
 //! when, and the read-only snapshots the window draws from.
 
 mod capabilities;
+mod client_agent;
 mod ending;
 mod executables;
 mod exit_reason;
 mod orchestrator;
 mod relaunch;
+mod restart;
 mod snapshot;
 mod stop_gate;
 
@@ -15,6 +17,7 @@ pub use capabilities::{
     LauncherCapability, LauncherPlatformCapabilities,
     UNSUPPORTED_PLATFORM_GRAPHICAL_LAUNCH_DISABLED_REASON,
 };
+pub use client_agent::{AgentConnection, TokenFactory};
 pub use ending::LauncherSessionEnding;
 pub use executables::{
     ExecutablePaths, HEADLESS_ENVIRONMENT_VARIABLE, LauncherExecutableSet, PathPredicate,
@@ -30,6 +33,7 @@ pub use relaunch::{
     MAXIMUM_RELAUNCH_DELAY_SECONDS, MINIMUM_RELAUNCH_DELAY_SECONDS, MonotonicClock,
     RelaunchAttempt, RelaunchDelayOutOfRange,
 };
+pub use restart::RESTARTING;
 pub use snapshot::{
     LauncherAccountSnapshot, LauncherActivityKind, LauncherActivityState,
     LauncherCharacterSnapshot, LauncherServerSnapshot, LauncherSessionSnapshot,

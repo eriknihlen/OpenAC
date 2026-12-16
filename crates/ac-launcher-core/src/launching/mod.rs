@@ -28,6 +28,28 @@ pub use supervisor::{
     ProcessSupervisor, ProcessSupervisorFactory, StateListener, StopOutcome, SupervisorError,
 };
 
+/// The launcher bridge's token (the launcher's own `OPENAC_LAUNCHER_TOKEN`).
+pub const LAUNCHER_TOKEN_VARIABLE: &str = "OPENAC_LAUNCHER_TOKEN";
+/// Turns a client's agent bridge on: where it listens.
+pub const AGENT_BRIDGE_VARIABLE: &str = "OPENAC_AGENT_BRIDGE";
+/// The token of a client's agent bridge.
+pub const AGENT_TOKEN_VARIABLE: &str = "OPENAC_AGENT_TOKEN";
+/// The most a connection to a client's agent bridge may do.
+pub const AGENT_ACCESS_VARIABLE: &str = "OPENAC_AGENT_ACCESS";
+/// Where a client the launcher gives a bridge listens: this computer only,
+/// on a port the system chooses, so any number of clients run side by side.
+pub const CLIENT_AGENT_ADDRESS: &str = "127.0.0.1:0";
+
+/// Whether the launcher keeps an environment variable from the clients it
+/// starts (it passes the rest of its environment on): its own settings,
+/// whose token manages every client, and agent bridge settings, which would
+/// give every client the same address and token.
+pub fn is_kept_from_clients(name: &str) -> bool {
+    name.to_ascii_uppercase()
+        .strip_prefix("OPENAC_")
+        .is_some_and(|rest| rest.starts_with("LAUNCHER_") || rest.starts_with("AGENT_"))
+}
+
 /// The variables every client and windowless host the launcher starts gets,
 /// so a child resolves exactly the folders the launcher itself uses rather
 /// than guessing from a pointer file or whatever the shell exported: the

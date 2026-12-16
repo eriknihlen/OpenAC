@@ -5,6 +5,7 @@
 //! logic a window draws from are built (no session state, runner, network
 //! or plugins), so a window can be built for the browser.
 
+pub mod agent;
 pub mod character;
 pub mod communication;
 pub mod frame_clock;

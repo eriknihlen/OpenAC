@@ -1,9 +1,10 @@
 //! Random characters from the operating system's generator, for the
-//! Digest client nonce (.NET `RandomNumberGenerator.GetString`).
+//! Digest client nonce (.NET `RandomNumberGenerator.GetString`) and the
+//! launcher's tokens.
 
 /// `length` characters drawn uniformly from `alphabet` (at most 256
 /// characters) with the system's cryptographic generator.
-pub(crate) fn string(alphabet: &[u8], length: usize) -> Result<String, String> {
+pub fn string(alphabet: &[u8], length: usize) -> Result<String, String> {
     debug_assert!(!alphabet.is_empty() && alphabet.len() <= 256);
     // Bytes at or past the largest multiple of the alphabet's size are
     // drawn again, so every character is equally likely.

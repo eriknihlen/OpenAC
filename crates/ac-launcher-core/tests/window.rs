@@ -96,6 +96,8 @@ struct Fake {
     /// The profile list; the snapshot adds the tags in use, as the store
     /// does.
     profiles: Mutex<Vec<String>>,
+    /// The accounts that are restarting.
+    restarting: Mutex<Vec<(String, String)>>,
     /// Each character profile edit: server, account, character, profiles.
     character_profile_updates: Mutex<Vec<CharacterProfileUpdate>>,
 }
@@ -235,6 +237,9 @@ impl Fake {
 }
 
 impl Orchestration for Fake {
+    fn restarting_accounts(&self) -> Vec<(String, String)> {
+        self.restarting.lock().unwrap().clone()
+    }
     fn subscribe(&self, listener: StateChangedListener) {
         self.listeners.lock().unwrap().push(listener);
     }
@@ -604,6 +609,7 @@ fn parts(fake: Arc<dyn Orchestration>, spawner: Arc<dyn Spawner>) -> LauncherWin
         relaunch_clock: None,
         known_servers: None,
         classic_migration: None,
+        agent_access: None,
     }
 }
 
@@ -6492,4 +6498,261 @@ fn deleting_a_profile_asks_then_removes_it_from_every_account_and_character() {
     assert!(window.profiles_dialog.is_open);
     window.close_active_modal();
     assert!(!window.profiles_dialog.is_open);
+}
+
+// --- A program managing the launcher through its API ------------------------------------
+
+use ac_launcher_core::plugins::PluginReleaseChannel;
+use ac_launcher_core::window::agent::{Done, NotServed};
+use ac_launcher_core::window::{FoundInstall, InstallSource, find_install};
+
+/// Where long work tells its end.
+fn told() -> (Done, std::sync::mpsc::Receiver<Result<String, String>>) {
+    let (tell, told) = std::sync::mpsc::channel();
+    (
+        Box::new(move |result| {
+            let _ = tell.send(result);
+        }),
+        told,
+    )
+}
+
+#[test]
+fn a_call_runs_on_the_windows_thread_or_never() {
+    let mut window = create_started(&batch());
+    let caller = window.caller();
+    std::thread::scope(|scope| {
+        let late = caller.clone();
+        let late = scope.spawn(move || {
+            late.call(Duration::from_millis(20), |window| {
+                window.set_row_checked("Alice", "One", true);
+            })
+        });
+        assert_eq!(late.join().unwrap(), Err(NotServed));
+        // It was given up before the window looked: it must not run now.
+        window.poll();
+        assert!(!window.row("Alice", "One").unwrap().is_checked);
+
+        let served = scope.spawn(move || {
+            caller.call(Duration::from_secs(10), |window| {
+                window.set_row_checked("Alice", "One", true);
+                window.checked_selection_summary()
+            })
+        });
+        while !served.is_finished() {
+            window.poll();
+        }
+        assert!(served.join().unwrap().unwrap().starts_with("1 selected"));
+    });
+}
+
+#[test]
+fn an_open_dialog_does_not_hold_up_a_start_from_the_api() {
+    let fake = batch();
+    let mut window = create_started(&fake);
+    window.open_settings();
+    assert!(!window.can_start_rows());
+    let (done, ended) = told();
+    window
+        .start_client("One", "Alice", Some("a CHARACTER"), Some(false), done)
+        .unwrap();
+    assert!(window.is_row_starting("Alice", "One"), "the row shows it");
+    let (second, _) = told();
+    assert!(
+        window
+            .start_client("One", "Alice", None, None, second)
+            .is_err()
+    );
+    window.poll();
+    assert!(ended.try_recv().unwrap().is_ok());
+    assert_eq!(
+        fake.launch_requests.lock().unwrap().as_slice(),
+        [(
+            "One".to_owned(),
+            "Alice".to_owned(),
+            Some("A character".to_owned()),
+            LaunchMode::Headless
+        )]
+    );
+}
+
+#[test]
+fn the_api_installs_a_plugin_with_the_dialogs_rules() {
+    let fixture = PanelFixture::new();
+    fixture.list(&["edwards.hello"], "");
+    fixture.release("edwards.hello", "1.0.0");
+    fixture.release_zip(
+        &ac_launcher_core::plugins::release_tag("1.0.0"),
+        "edwards.hello",
+        "1.0.0",
+    );
+    let fake = batch();
+    let mut window = fixture.window_with_client(fake.clone());
+    let (done, checked) = told();
+    window.begin_plugin_check(done).unwrap();
+    // One piece of plugin work at a time, whoever asked for it.
+    let (other, _) = told();
+    assert!(window.begin_plugin_check(other).is_err());
+    window.poll();
+    assert!(checked.try_recv().unwrap().is_ok());
+
+    let look = |window: &LauncherWindow, id: &str| {
+        find_install(
+            window.plugin_backend().unwrap(),
+            window.client_resolution().as_ref(),
+            window.snapshot().unwrap(),
+            &InstallSource::Listed {
+                id: id.into(),
+                channel: PluginReleaseChannel::Stable,
+            },
+        )
+    };
+    assert!(look(&window, "not.listed").is_err());
+    let Ok(FoundInstall::One(request)) = look(&window, "Edwards.Hello") else {
+        panic!("{:?}", look(&window, "edwards.hello"));
+    };
+    assert!(request.is_listed && !request.is_update);
+    assert_eq!(request.offered_version.as_deref(), Some("1.0.0"));
+    let mut reviewed = PluginInstallDialog::default();
+    reviewed.open(*request);
+    let (done, installed) = told();
+    window.begin_plugin_install(reviewed, done).unwrap();
+    assert!(window.plugins.is_busy, "the window's own work waits");
+    while window.plugins.is_busy {
+        window.poll();
+    }
+    assert_eq!(
+        installed.try_recv().unwrap(),
+        Ok("edwards.hello 1.0.0".to_owned())
+    );
+    assert!(
+        window
+            .plugins
+            .installed
+            .iter()
+            .any(|row| row.info.id == "edwards.hello"),
+        "the Plugins tab shows it"
+    );
+    assert_eq!(fake.account_plugin_updates.lock().unwrap().len(), 3);
+    assert!(look(&window, "edwards.hello").is_err(), "installed already");
+
+    let (done, removed) = told();
+    window
+        .begin_plugin_remove("edwards.hello", false, done)
+        .unwrap();
+    window.poll();
+    assert!(removed.try_recv().unwrap().is_ok());
+    assert!(window.plugins.installed.is_empty());
+}
+
+#[test]
+fn the_api_installs_the_update_the_window_would() {
+    let feed = UpdateFeed::new(true);
+    let mut window = feed.window(&batch(), "2.0.0", None);
+    let (done, _) = told();
+    assert!(
+        window.begin_update_install(done).is_err(),
+        "nothing was checked yet"
+    );
+    startup_check(&mut window);
+    let (done, installed) = told();
+    window.begin_update_install(done).unwrap();
+    assert!(window.update_prompt.is_open, "the player sees it run");
+    let (second, _) = told();
+    assert!(window.begin_update_check(second).is_err());
+    window.poll();
+    assert!(installed.try_recv().unwrap().is_ok());
+    assert_eq!(feed.installed_client().as_deref(), Some("2.0.0"));
+}
+
+#[test]
+fn no_update_is_installed_over_a_client_that_is_restarting() {
+    let feed = UpdateFeed::new(true);
+    let fake = batch();
+    let mut window = feed.window(&fake, "2.0.0", None);
+    startup_check(&mut window);
+    // Down between its two sessions: nothing runs.
+    *fake.restarting.lock().unwrap() = vec![("One".into(), "Alice".into())];
+    let (done, _) = told();
+    assert!(window.begin_update_install(done).is_err());
+    window.review_update();
+    window.install_update();
+    window.poll();
+    assert_eq!(feed.installed_client(), None);
+    fake.restarting.lock().unwrap().clear();
+    let (done, _) = told();
+    window.begin_update_install(done).unwrap();
+    window.poll();
+    assert_eq!(feed.installed_client().as_deref(), Some("2.0.0"));
+}
+
+#[test]
+fn an_options_dialog_does_not_save_over_a_change_made_meanwhile() {
+    let fake = batch();
+    let mut window = create_started(&fake);
+    let account = |change: &dyn Fn(&mut LauncherAccountSnapshot)| {
+        let mut servers = fake.servers.lock().unwrap();
+        let alice = servers
+            .iter_mut()
+            .filter(|server| server.name == "One")
+            .flat_map(|server| &mut server.accounts)
+            .find(|account| account.account_name == "Alice")
+            .unwrap();
+        change(alice);
+    };
+    window.open_account_plugins("Alice", "One");
+    account(&|alice| alice.plugins = vec!["someone.else".into()]);
+    window.save_row_options();
+    let why = window.last_error.clone().unwrap_or_default();
+    assert!(why.contains("Close and reopen"), "{why}");
+    assert!(window.is_row_options_open, "nothing typed is lost");
+    assert!(fake.account_plugin_updates.lock().unwrap().is_empty());
+    window.close_active_modal();
+    window.open_account_plugins("Alice", "One");
+    window.save_row_options();
+    assert_eq!(window.last_error, None);
+    assert_eq!(fake.account_plugin_updates.lock().unwrap().len(), 1);
+
+    // A character's: its own plugins, and its profiles.
+    let name = {
+        let servers = fake.servers.lock().unwrap();
+        servers[0].accounts[0].characters[0].name.clone()
+    };
+    window.set_row_character("Alice", "One", &name);
+    for change in [
+        (&|alice: &mut LauncherAccountSnapshot| {
+            alice.characters[0].has_own_plugins = true;
+            alice.characters[0].plugins = vec!["someone.else".into()];
+        }) as &dyn Fn(&mut LauncherAccountSnapshot),
+        &|alice| alice.characters[0].profiles = vec!["Night".into()],
+    ] {
+        window.open_character_plugins("Alice", "One");
+        assert!(window.is_row_options_open);
+        account(change);
+        window.save_row_options();
+        assert!(window.last_error.is_some());
+        assert!(fake.settings_updates.lock().unwrap().is_empty());
+        window.close_active_modal();
+    }
+    window.open_character_plugins("Alice", "One");
+    window.save_row_options();
+    assert_eq!(window.last_error, None);
+    assert_eq!(fake.settings_updates.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn no_update_is_installed_over_a_client_that_runs() {
+    let feed = UpdateFeed::new(true);
+    let fake = batch();
+    let mut window = feed.window(&fake, "2.0.0", None);
+    startup_check(&mut window);
+    fake.set_session(|session| {
+        session.state = LauncherActivityState::InWorld;
+        session.has_live_process = Some(true);
+    });
+    fake.raise_state_changed();
+    window.poll();
+    let (done, _) = told();
+    assert!(window.begin_update_install(done).is_err());
+    assert_eq!(feed.installed_client(), None);
 }

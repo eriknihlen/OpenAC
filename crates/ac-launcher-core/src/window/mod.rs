@@ -20,6 +20,8 @@
 //! - [`closing`]: closing the launcher over running clients.
 //! - [`classic_migration`]: the classic VirindiTank and UtilityBelt import.
 //! - [`thwarg_import`]: the import from the Thwarg launcher.
+//! - [`agent`]: what a program managing the launcher through its API asks of
+//!   the window; [`agent_access`]: the settings that allow one.
 //!
 //! Every slow step (a launch, a stop, an HTTP request, hashing) runs on a
 //! worker through a [`Spawner`] and reports back as a message the window
@@ -28,6 +30,8 @@
 
 pub mod accounts;
 pub mod add_server;
+pub mod agent;
+pub mod agent_access;
 pub mod classic_migration;
 pub mod closing;
 pub mod console;
@@ -36,6 +40,7 @@ pub mod icon;
 pub mod install_dialog;
 pub mod install_folder;
 mod launcher;
+mod plugin_requests;
 pub mod plugins;
 pub mod plugins_panel;
 pub mod profile_editor;
@@ -50,19 +55,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use launcher::{
-    ApplyLauncherUpdate, ClosePrompt, LauncherMainTab, LauncherWindow, LauncherWindowParts,
-    RowOptionsChoice, RowOptionsProfile,
+    ApplyLauncherUpdate, ClosePrompt, GRACEFUL_STOP_TIMEOUT, LauncherMainTab, LauncherWindow,
+    LauncherWindowParts, RowOptionsChoice, RowOptionsProfile,
 };
+
+pub use plugin_requests::{FoundInstall, InstallSource, find_install};
 
 use crate::cancel::{CancelToken, Cancelled};
 use crate::installation::LauncherInstallRecord;
 use crate::orchestration::{
-    AccountCapabilities, LauncherCapability, LauncherOrchestrator, LauncherSessionSnapshot,
-    LauncherStateSnapshot, OrchestratorError, StateChangedListener,
+    AccountCapabilities, AgentConnection, LauncherCapability, LauncherOrchestrator,
+    LauncherSessionSnapshot, LauncherStateSnapshot, OrchestratorError, StateChangedListener,
 };
 use crate::plugins::PluginCatalog;
 use crate::profiles::thwarg::{ThwargFiles, ThwargImportReport};
-use crate::profiles::{LaunchMode, LauncherTextEditorKind};
+use crate::profiles::{ClientAgentAccess, LaunchMode, LauncherTextEditorKind};
 use crate::status::{ServerHealthService, ServerHealthSnapshot};
 
 /// Runs a job somewhere other than the window's thread (a new thread in
@@ -229,6 +236,112 @@ pub trait Orchestration: Send + Sync {
     /// Refuses every new session from now on: the launcher is closing.
     fn close_to_new_sessions(&self) -> Result<(), OrchestratorError>;
     fn dispose(&self);
+
+    // What the window does through its text editors, one entry at a time,
+    // and what only a program managing the launcher asks for. A stand-in
+    // without them refuses.
+
+    /// Adds a server without the saved accounts the window gives one.
+    fn add_server_for_program(
+        &self,
+        _name: &str,
+        _host: &str,
+        _port: i32,
+    ) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    /// Edits a server; one that has accounts stays at its address.
+    fn edit_server_for_program(
+        &self,
+        _name: &str,
+        _new_name: &str,
+        _new_host: &str,
+        _new_port: i32,
+    ) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    fn remove_server(&self, _name: &str) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    fn add_account(
+        &self,
+        _server_name: &str,
+        _account_name: &str,
+        _password: &str,
+    ) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    /// Renames an idle account, changes its password or its profile tags;
+    /// what is `None` stays.
+    fn edit_account(
+        &self,
+        _server_name: &str,
+        _account_name: &str,
+        _new_account_name: Option<&str>,
+        _new_password: Option<&str>,
+        _profiles: Option<&[String]>,
+    ) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    fn remove_account(
+        &self,
+        _server_name: &str,
+        _account_name: &str,
+    ) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    /// The commands a character runs after it logs in.
+    fn update_login_commands(
+        &self,
+        _server_name: &str,
+        _account_name: &str,
+        _character_name: &str,
+        _commands: &[String],
+    ) -> Result<(), OrchestratorError> {
+        not_offered()
+    }
+    /// Stops a play session and starts its character again; blocks until
+    /// the new session is in (see [`LauncherOrchestrator::restart_session`]).
+    fn restart_session(
+        &self,
+        _session_id: &str,
+        _timeout: Duration,
+    ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
+        not_offered()
+    }
+    /// Ends the restart on an account; false when there is none.
+    fn cancel_restart(&self, _server_name: &str, _account_name: &str) -> bool {
+        false
+    }
+    /// Ends every restart; false when there is none.
+    fn cancel_restarts(&self) -> bool {
+        false
+    }
+    /// Some client is restarting.
+    fn is_restarting(&self) -> bool {
+        !self.restarting_accounts().is_empty()
+    }
+    /// The accounts that are restarting: server, account.
+    fn restarting_accounts(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// The agent bridge the clients started from now on are given.
+    fn set_client_agents(
+        &self,
+        _access: Option<ClientAgentAccess>,
+    ) -> Result<(), OrchestratorError> {
+        Ok(())
+    }
+    /// How a session's client is reached by an agent.
+    fn agent_connection(&self, _session_id: &str) -> Result<AgentConnection, OrchestratorError> {
+        Ok(AgentConnection::NotOffered)
+    }
+}
+
+fn not_offered<T>() -> Result<T, OrchestratorError> {
+    Err(OrchestratorError::Operation(
+        "This launcher cannot do that.".into(),
+    ))
 }
 
 impl Orchestration for LauncherOrchestrator {
@@ -419,6 +532,101 @@ impl Orchestration for LauncherOrchestrator {
     }
     fn dispose(&self) {
         LauncherOrchestrator::dispose(self);
+    }
+    fn add_server_for_program(
+        &self,
+        name: &str,
+        host: &str,
+        port: i32,
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::add_server_for_program(self, name, host, port)
+    }
+    fn edit_server_for_program(
+        &self,
+        name: &str,
+        new_name: &str,
+        new_host: &str,
+        new_port: i32,
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::edit_server_for_program(self, name, new_name, new_host, new_port)
+    }
+    fn remove_server(&self, name: &str) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::remove_server(self, name)
+    }
+    fn add_account(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        password: &str,
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::add_account(self, server_name, account_name, password)
+    }
+    fn edit_account(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        new_account_name: Option<&str>,
+        new_password: Option<&str>,
+        profiles: Option<&[String]>,
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::change_account(
+            self,
+            server_name,
+            account_name,
+            new_account_name,
+            new_password,
+            profiles,
+        )
+    }
+    fn remove_account(
+        &self,
+        server_name: &str,
+        account_name: &str,
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::remove_account(self, server_name, account_name)
+    }
+    fn update_login_commands(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        character_name: &str,
+        commands: &[String],
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::update_login_commands(
+            self,
+            server_name,
+            account_name,
+            character_name,
+            commands,
+        )
+    }
+    fn restart_session(
+        &self,
+        session_id: &str,
+        timeout: Duration,
+    ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
+        LauncherOrchestrator::restart_session(self, session_id, timeout)
+    }
+    fn cancel_restart(&self, server_name: &str, account_name: &str) -> bool {
+        LauncherOrchestrator::cancel_restart(self, server_name, account_name)
+    }
+    fn cancel_restarts(&self) -> bool {
+        LauncherOrchestrator::cancel_restarts(self)
+    }
+    fn is_restarting(&self) -> bool {
+        LauncherOrchestrator::is_restarting(self)
+    }
+    fn restarting_accounts(&self) -> Vec<(String, String)> {
+        LauncherOrchestrator::restarting_accounts(self)
+    }
+    fn set_client_agents(
+        &self,
+        access: Option<ClientAgentAccess>,
+    ) -> Result<(), OrchestratorError> {
+        LauncherOrchestrator::set_client_agents(self, access)
+    }
+    fn agent_connection(&self, session_id: &str) -> Result<AgentConnection, OrchestratorError> {
+        LauncherOrchestrator::agent_connection(self, session_id)
     }
 }
 

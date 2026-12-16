@@ -390,8 +390,17 @@ pub enum GameplayEvent {
         /// Health, 0..=1.
         percent: f32,
     },
+    /// A hit or an evasion, with the numbers its chat line words.
+    CombatNotice(CombatNotice),
+    /// The server ended an attack: its error, 0 when it was carried out.
+    AttackDone(u32),
+    /// The player killed something: the server's words.
+    Killed(String),
     /// A creature died.
     CreatureDied(u32),
+    /// A creature in view was seen dying. Not told of a corpse that arrives
+    /// dead, which [`Self::CreatureDied`] counts too.
+    DeathSeen(u32),
     /// The player died; the death message.
     LocalPlayerDied(String),
     /// The vitae penalty changed (a death, a recovered percent) or was
@@ -675,6 +684,13 @@ impl Gameplay {
         self.combat.current_mode()
     }
 
+    /// Puts the character in a mode as if it stood in its stance.
+    #[cfg(test)]
+    pub(crate) fn set_combat_mode_for_tests(&mut self, mode: CombatMode) {
+        self.combat.set_combat_mode(mode);
+        self.attack.on_combat_mode_changed(mode);
+    }
+
     /// What the chase camera keeps in view (the ViewCombatTarget option,
     /// `view_combat_target`): in melee or missile combat, the selection
     /// when it is a creature the player may attack.
@@ -829,6 +845,13 @@ impl Gameplay {
             .push(GameplayNotice::Text(text.into(), LogTextType::Default));
     }
 
+    /// A combat notification: its chat line, and beside it the numbers the
+    /// line is worded from, for who needs more than the words.
+    fn combat_notice(&mut self, notice: CombatNotice) {
+        self.notices.push(GameplayNotice::Combat(notice.clone()));
+        self.events.push(GameplayEvent::CombatNotice(notice));
+    }
+
     fn departure_notice(&mut self, departure: Departure, player: u32) {
         if let Some(line) = self.fellowship.departure_notice(departure, player) {
             self.text(line);
@@ -887,6 +910,7 @@ impl Gameplay {
                 ) =>
             {
                 self.on_creature_died(update.guid, ctx);
+                self.events.push(GameplayEvent::DeathSeen(update.guid));
             }
             // A deleted corpse takes its death with it, window or not.
             Inbound::DeleteObject(delete) => {
@@ -958,6 +982,13 @@ impl Gameplay {
                     });
                 }
             }
+            // The communication owner words it, and counts one that does not
+            // parse.
+            GameEventType::WEENIE_ERROR
+                if ac_proto::chat::parse_weenie_error(payload) == Ok(magic::SPELL_FIZZLED) =>
+            {
+                self.cast.note_fizzle();
+            }
             GameEventType::VICTIM_NOTIFICATION => {
                 let message = ac_proto::chat::parse_string_event(payload)?;
                 self.notices.push(GameplayNotice::CombatLine(
@@ -969,50 +1000,46 @@ impl Gameplay {
             }
             GameEventType::KILLER_NOTIFICATION => {
                 let message = ac_proto::chat::parse_string_event(payload)?;
-                self.notices
-                    .push(GameplayNotice::CombatLine(message, CombatLineKind::Info));
+                self.notices.push(GameplayNotice::CombatLine(
+                    message.clone(),
+                    CombatLineKind::Info,
+                ));
+                self.events.push(GameplayEvent::Killed(message));
             }
             GameEventType::DEFENDER_NOTIFICATION => {
                 let p = wire_combat::DefenderNotification::parse(payload)?;
-                self.notices
-                    .push(GameplayNotice::Combat(CombatNotice::DamageTaken {
-                        attacker_name: p.attacker_name,
-                        damage_type: p.damage_type,
-                        damage: p.damage,
-                        damage_percent: p.health_percent,
-                        hit_quadrant: p.hit_quadrant,
-                        critical: p.critical != 0,
-                        attack_conditions: p.attack_conditions,
-                    }));
+                self.combat_notice(CombatNotice::DamageTaken {
+                    attacker_name: p.attacker_name,
+                    damage_type: p.damage_type,
+                    damage: p.damage,
+                    damage_percent: p.health_percent,
+                    hit_quadrant: p.hit_quadrant,
+                    critical: p.critical != 0,
+                    attack_conditions: p.attack_conditions,
+                });
             }
             GameEventType::ATTACKER_NOTIFICATION => {
                 let p = wire_combat::AttackerNotification::parse(payload)?;
-                self.notices
-                    .push(GameplayNotice::Combat(CombatNotice::DamageDealt {
-                        defender_name: p.defender_name,
-                        damage_type: p.damage_type,
-                        damage: p.damage,
-                        damage_percent: p.health_percent,
-                        critical: p.critical != 0,
-                        attack_conditions: p.attack_conditions,
-                    }));
+                self.combat_notice(CombatNotice::DamageDealt {
+                    defender_name: p.defender_name,
+                    damage_type: p.damage_type,
+                    damage: p.damage,
+                    damage_percent: p.health_percent,
+                    critical: p.critical != 0,
+                    attack_conditions: p.attack_conditions,
+                });
             }
             GameEventType::EVASION_ATTACKER_NOTIFICATION => {
                 let defender_name = ac_proto::chat::parse_string_event(payload)?;
-                self.notices
-                    .push(GameplayNotice::Combat(CombatNotice::MissedOutgoing {
-                        defender_name,
-                    }));
+                self.combat_notice(CombatNotice::MissedOutgoing { defender_name });
             }
             GameEventType::EVASION_DEFENDER_NOTIFICATION => {
                 let attacker_name = ac_proto::chat::parse_string_event(payload)?;
-                self.notices
-                    .push(GameplayNotice::Combat(CombatNotice::EvadedIncoming {
-                        attacker_name,
-                    }));
+                self.combat_notice(CombatNotice::EvadedIncoming { attacker_name });
             }
             GameEventType::ATTACK_DONE => {
                 let error = wire_combat::parse_attack_done(payload)?;
+                self.events.push(GameplayEvent::AttackDone(error));
                 // The sequence the server numbered the swing with is not
                 // on the wire this client reads; the error is.
                 let now = ctx.now();
@@ -2742,4 +2769,4 @@ impl magic::SpellCastOperations for Ops<'_> {
 
 #[cfg(test)]
 #[path = "gameplay_tests.rs"]
-mod tests;
+pub(crate) mod tests;

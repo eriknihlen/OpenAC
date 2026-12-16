@@ -62,6 +62,7 @@ The workspace is split into crates under `crates/`:
 | `ac-plugin-version`, `ac-plugin-manifest`, `ac-plugin-icon` | the API version type, the client's `plugin-api.json` and the permissions, the `plugin.json` parser, the icon rules: shared by the client and the launcher (which API versions the client loads is in `ac-plugin-abi`, which the launcher does not link) |
 | `openac-plugin`, `openac-plugin-compat` | the plugin SDK and its compatibility kit (MIT) |
 | `ac-launcher-core`, `ac-launcher-net`, `ac-proxy` | the launcher's logic, its HTTPS, the system proxy |
+| `ac-agent-wire` | what the agent bridges of the client and the launcher share: the token, the line wire, the action budget, the audit file |
 | `openac`, `openac-launcher`, `actool`, `plugincheck` | the programs |
 
 A few rules keep the design honest:

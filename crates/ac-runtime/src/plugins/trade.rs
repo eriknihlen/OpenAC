@@ -421,7 +421,7 @@ impl PluginBinding<'_> {
         }
         let list = &mut self.state.plugin_services.trade.buy_list;
         match list.iter_mut().find(|(t, _)| *t == template) {
-            Some(entry) => entry.1 += count,
+            Some(entry) => entry.1 = entry.1.saturating_add(count),
             None => list.push((template, count)),
         }
         Self::vendor_answer(VendorStatus::Sent)

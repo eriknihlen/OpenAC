@@ -406,6 +406,7 @@ mod tests {
             spell_id: 48,
             target_id: target,
             weenie_error,
+            fizzled: false,
         }
     }
 

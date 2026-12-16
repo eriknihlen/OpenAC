@@ -129,7 +129,7 @@ pub struct AttackerNotification {
     pub defender_name: String,
     /// Damage type bits.
     pub damage_type: u32,
-    /// The defender's health afterwards, 0 to 1.
+    /// The part of the defender's full health the hit took, 0 to 1.
     pub health_percent: f64,
     /// Damage dealt.
     pub damage: u32,
@@ -162,7 +162,7 @@ pub struct DefenderNotification {
     pub attacker_name: String,
     /// Damage type bits.
     pub damage_type: u32,
-    /// The player's health afterwards, 0 to 1.
+    /// The part of the player's full health the hit took, 0 to 1.
     pub health_percent: f64,
     /// Damage taken.
     pub damage: u32,

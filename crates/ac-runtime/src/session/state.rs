@@ -39,7 +39,7 @@ use crate::gameplay::{
 use crate::inventory::{
     Inventory, InventoryEvent, ItemAnswer, ItemCommand, ItemContext, Notice, inventory_view,
 };
-use crate::movement::Movement;
+use crate::movement::{Movement, MovementCommand};
 use crate::navigation::{Navigation, NavigationContext};
 use crate::world::portal_timing::{PortalClock, TeleportEntryKind};
 use crate::world::transit::{
@@ -1454,6 +1454,21 @@ impl SessionState {
             }
             return true;
         }
+        // `/agent` is the player's switch over a program that reads and
+        // writes chat: no plugin hears it first or types it for them.
+        if let Some(request) = crate::communication::agent_command::parse(line) {
+            let typed = !self.plugin_lines.is_by_program();
+            let answer = self.plugin_services.agent.command(request, typed);
+            if self.plugin_services.agent.take_let_go() {
+                self.end_the_agents_doings(outbox, active, clocks);
+            }
+            self.communication.show_text(
+                clocks.wall_unix_ms,
+                answer,
+                ac_core::chat::LogTextType::Default,
+            );
+            return true;
+        }
         if crate::communication::is_client_command(line) {
             return false;
         }
@@ -1483,6 +1498,47 @@ impl SessionState {
             world, movement, inventory, gameplay, transit, outbox, in_world, clocks,
         );
         navigation.chat_command(line, &mut cx)
+    }
+
+    /// What the agent began ends: its attack, its walk or follow, and a use
+    /// the server still works on, for which it may be walking the character
+    /// to something far off. What a plugin or the player does goes on.
+    pub(crate) fn end_the_agents_doings(
+        &mut self,
+        outbox: &mut Outbox,
+        active: bool,
+        clocks: Clocks,
+    ) {
+        use crate::gameplay::{CombatAttackCommand, InputActivation};
+        if std::mem::take(&mut self.plugin_services.agent.attacking) {
+            self.plugin_services.armed_attack_target = 0;
+            let abort = GameplayCommand::AttackInput(
+                CombatAttackCommand::AbortForMovement,
+                InputActivation::Press,
+            );
+            self.command(SessionCommand::Gameplay(abort), outbox, active, clocks);
+        }
+        let agent = crate::agent::AGENT_OWNER;
+        let anothers_walk = self
+            .navigation
+            .walk_owner()
+            .is_some_and(|owner| owner != agent);
+        self.navigation.release_owner(agent);
+        if let Some(object) = self.plugin_services.agent.using.take()
+            && !anothers_walk
+            && self.server_works_on(object)
+        {
+            let stop = SessionCommand::Movement(MovementCommand::Stop);
+            self.command(stop, outbox, active, clocks);
+        }
+    }
+
+    /// Whether the last use of `object`, or the request to pick it up, still
+    /// waits for the server's answer.
+    fn server_works_on(&self, object: u32) -> bool {
+        let (used, _, awaited) = self.inventory.interaction().last_use();
+        let request = self.inventory.transactions().pending();
+        (awaited && used == object) || request.is_some_and(|r| r.item_id == object)
     }
 
     /// Runs `act` over navigation's walks and moves as `owner` (a plugin's
@@ -1703,6 +1759,11 @@ impl SessionState {
         let wall = clocks.wall_unix_ms;
         self.wall_unix_ms = wall;
         self.session_now = clocks.session;
+        if let SessionCommand::Movement(movement) = &command
+            && moves_the_character(movement)
+        {
+            self.plugin_services.agent.using = None;
+        }
         match command {
             SessionCommand::Item(ItemCommand::GiveSelectedToPrevious { amount }) => {
                 self.give_selection_to_previous(amount, outbox, active, clocks);
@@ -1949,6 +2010,11 @@ impl SessionState {
         self.wall_unix_ms = clocks.wall_unix_ms;
         self.session_now = clocks.session;
         let item = self.with_selection(item);
+        // The agent notes its own use after its request ran, so whatever
+        // comes through here is someone else's, or a later one.
+        if begins_a_use(&item) {
+            self.plugin_services.agent.using = None;
+        }
         let answer = self.run_item(&item, outbox, active, clocks);
         self.forward();
         answer
@@ -2867,6 +2933,48 @@ impl SessionState {
                 other => HostEvent::Gameplay(Box::new(other)),
             });
         }
+    }
+}
+
+/// Whether `item` uses something or picks it up: the use that was under way
+/// is no longer what moves the character.
+fn begins_a_use(item: &ItemCommand) -> bool {
+    use ItemCommand as I;
+    matches!(
+        item,
+        I::Use(_)
+            | I::UseWorldObject(_)
+            | I::UseOn { .. }
+            | I::UseSelected
+            | I::OfferTarget(_)
+            | I::PickUp(_)
+            | I::PickUpSelected
+            | I::PlaceInPack(_)
+            | I::PlaceSelectedInPack
+            | I::PickUpToMainPack(_)
+            | I::DropInto { pickup: true, .. }
+    )
+}
+
+/// Whether `movement` moves the character, or stops it.
+fn moves_the_character(movement: &MovementCommand) -> bool {
+    match movement {
+        // A window says so as well when none is held.
+        MovementCommand::Keys(keys) => {
+            let pace = crate::movement::MovementKeys {
+                walk: keys.walk,
+                ..crate::movement::MovementKeys::default()
+            };
+            *keys != pace
+        }
+        MovementCommand::Stop
+        | MovementCommand::StopMoves
+        | MovementCommand::ToggleRunLock
+        | MovementCommand::Posture(_)
+        | MovementCommand::Move(_)
+        | MovementCommand::Jump { .. }
+        | MovementCommand::TurnToHeading(_) => true,
+        _ => false,
     }
 }
 

@@ -148,6 +148,8 @@ pub fn run(
 
     let mut sessions = BTreeMap::new();
     let mut monitors = Vec::new();
+    // Each session's status file, for the agent bridge to report itself in.
+    let mut status_files = Vec::new();
     let host_handle = window.as_ref().map(|(_, handle, _)| handle.clone());
     let exit_codes: Arc<Mutex<Vec<HostExit>>> = Arc::default();
     // With the console on, chat prints on its stream; with several
@@ -264,6 +266,7 @@ pub fn run(
             )
         });
         let status = StatusWriter::for_file(descriptor.status_file.as_deref());
+        status_files.push((descriptor.id.clone(), descriptor.status_file.clone()));
         let codes = Arc::clone(&exit_codes);
         let id = descriptor.id.clone();
         let printer = ChatPrinter {
@@ -310,6 +313,21 @@ pub fn run(
         }
     }) {
         errln!("openac: Ctrl+C will not log off gracefully: {error}");
+    }
+    // The agent bridge, when the environment turns it on.
+    let agent_bridge = crate::agent_bridge::start_from_env(
+        sessions
+            .iter()
+            .map(|(id, commands)| (id.clone(), commands.clone()))
+            .collect(),
+        Some(plan.paths.logs_directory()),
+    );
+    if let Some(bridge) = &agent_bridge {
+        bridge.report_address(
+            status_files
+                .iter()
+                .map(|(id, file)| (id.as_str(), file.as_deref())),
+        );
     }
     if plan.console {
         spawn_console(

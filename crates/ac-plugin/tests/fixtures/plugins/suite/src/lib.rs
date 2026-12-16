@@ -32,7 +32,10 @@
 //!   over the limit; `nest:<scoped
 //!   id>` calls that service from inside the answer and replies with what
 //!   came of it; `nothing` gives no answer; anything else replies
-//!   `<verb> heard <caller>: <request>`.
+//!   `<verb> heard <caller>: <request>`. A request that is a JSON object
+//!   beginning `{"op":"<request>"` is answered as that request, and the op
+//!   `echo` replies with the JSON object `{"caller":"<caller>","heard":
+//!   <the whole request>}`.
 //! - It logs every service that comes or goes, `<verb> heard service <id>
 //!   <owner> <available>`.
 //!
@@ -356,7 +359,17 @@ impl Plugin for Suite {
             Callback::ServiceRequest(request)
                 if self.offered.iter().any(|(_, h)| *h == request.handle) =>
             {
-                let text = String::from_utf8_lossy(&request.payload).into_owned();
+                let whole = String::from_utf8_lossy(&request.payload).into_owned();
+                let text = whole
+                    .strip_prefix(r#"{"op":""#)
+                    .and_then(|rest| rest.split('"').next())
+                    .unwrap_or(&whole)
+                    .to_owned();
+                if text == "echo" {
+                    let caller = &request.caller_id;
+                    let reply = format!(r#"{{"caller":"{caller}","heard":{whole}}}"#);
+                    return CallbackAnswer::Service(Ok(reply.into_bytes()));
+                }
                 let reply = match (text.as_str(), text.split_once(':')) {
                     (_, Some(("work", ms))) => {
                         work(host, ms.parse().unwrap_or(0));

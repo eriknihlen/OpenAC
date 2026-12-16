@@ -258,6 +258,7 @@ fn a_cast_goes_out_counts_busy_and_its_use_done_is_reported() {
                 spell_id: 2,
                 target_id: PLAYER,
                 weenie_error: 0,
+                fizzled: false,
             }))
     );
 }
@@ -374,7 +375,8 @@ fn with_a_body_bound_a_mode_change_waits_for_the_stance_and_a_teleport_refuses_i
     assert!(!is_dual_wield(Some(&body), &f.world));
 }
 
-fn death_of(guid: u32) -> Inbound<'static> {
+/// A creature's motion as it dies.
+pub(crate) fn death_of(guid: u32) -> Inbound<'static> {
     Inbound::UpdateMotion(Box::new(ac_proto::UpdateMotion {
         guid,
         instance_sequence: 1,

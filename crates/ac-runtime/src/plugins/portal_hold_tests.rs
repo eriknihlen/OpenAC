@@ -100,6 +100,22 @@ fn teleport(session: &mut Session, sequence: u16, to: Position) {
         .apply(&position, &mut session.outbox, true, clocks);
 }
 
+/// Sends the character to another place of the landblock it stands in.
+pub(super) fn teleport_nearby(session: &mut Session, x: f32, y: f32) {
+    teleport(session, 1, spot(0xA9B4_FFFF, x, y));
+}
+
+/// Runs the session until the character is out of portal space.
+pub(super) fn come_out(session: &mut Session) {
+    for _ in 0..(10 * 60) {
+        pass(session);
+        if session.state.transit.snapshot().completed {
+            return;
+        }
+    }
+    panic!("still in portal space");
+}
+
 /// How many login completes went out since the last call.
 fn login_completes(session: &mut Session) -> usize {
     session

@@ -819,6 +819,15 @@ stopping while it answered (`TimedOut`, `Faulted`), or the calling plugin's
 tick, event or command having already waited on other plugins' answers as
 long as one call may take (`OutOfTime`; the service is not asked). What the
 service says about a request, such as "no such object", belongs in its reply.
+
+The caller need not be a plugin: a program on the player's computer reaches
+services through the client's
+[agent bridge](@/docs/launch-options.md#the-agent-bridge), under the caller id
+`openac.agent`. It sends a JSON object and expects JSON back, so a service
+meant for it takes `{"op": ...}`, answers `{"op": "help"}` with what it takes,
+and has a description that says what it is for. JSON objects published on the
+status board reach it as JSON too.
+
 `host.services()` lists what is on offer. Every plugin hears
 `Event::ServiceChanged` when a service comes or goes, and a plugin that
 starts first hears one for every service already offered.

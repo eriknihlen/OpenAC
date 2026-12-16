@@ -28,6 +28,8 @@ use crate::communication::{ChatLine, HeldText};
 use crate::inventory::{BackpackPlacement, ItemCommand, REQUEST_NOT_SENT};
 use crate::session::{Clocks, HostEvent, Outbox, SessionCommand, SessionState};
 
+pub mod agent;
+mod agent_watch;
 mod character;
 pub(crate) mod chat;
 mod client;
@@ -102,6 +104,9 @@ pub struct PluginLines {
     /// Lines the runner sent on after the interceptors: (text, rewrites so
     /// far, the interceptors passed it).
     resubmitted: Vec<(String, u32, bool)>,
+    /// The line being read was written by a program (a plugin, the agent,
+    /// another client), not typed by the player.
+    by_program: bool,
 }
 
 /// Where a typed line came from, so a line sent on after the interceptors
@@ -147,6 +152,17 @@ impl PluginLines {
     /// Whether a plugin intercepts typed lines now.
     pub fn set_intercepting(&mut self, intercepting: bool) {
         self.intercepting = intercepting;
+    }
+
+    /// Says whether the lines that follow are a program's; what was said
+    /// before.
+    pub(crate) fn set_by_program(&mut self, by_program: bool) -> bool {
+        std::mem::replace(&mut self.by_program, by_program)
+    }
+
+    /// Whether the line being read is a program's.
+    pub(crate) fn is_by_program(&self) -> bool {
+        self.by_program
     }
 
     /// Where the lines claimed next come from.
@@ -319,12 +335,14 @@ impl<'a> PluginBinding<'a> {
             return Ran::NoConnection;
         };
         let mark = self.state.queued_host_events().len();
+        let before = self.state.plugin_lines.set_by_program(true);
         if let Some(rest) = self
             .state
             .command(command, link.outbox, link.active, link.clocks)
         {
             self.deferred.push(rest);
         }
+        self.state.plugin_lines.set_by_program(before);
         let refusal = self
             .state
             .queued_host_events()
@@ -765,6 +783,12 @@ pub fn filter_held_chat(plugins: &mut ac_plugin::PluginSession, binding: &mut Pl
 
 #[cfg(test)]
 mod advancement_tests;
+#[cfg(test)]
+mod agent_events_tests;
+#[cfg(test)]
+mod agent_tests;
+#[cfg(test)]
+mod agent_tools_tests;
 #[cfg(test)]
 mod chat_tests;
 #[cfg(test)]

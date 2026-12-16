@@ -188,6 +188,12 @@ pub enum SessionCommand {
     WorldTap(super::world_tap::WorldTapCommand),
     /// Log the character off and end the session.
     Shutdown,
+    /// A request from the agent bridge, answered on the session thread
+    /// through the plugin API's own functions ([`crate::agent`]).
+    Agent(crate::agent::AgentCall),
+    /// The agent bridge listens to what happens in the session (`None`:
+    /// stops). One listener at a time; a new one replaces the last.
+    AgentListen(Option<crate::agent::AgentEar>),
     /// Reply with [`HostEvent::Objects`](super::HostEvent::Objects): every object the session knows.
     ListObjects,
     /// The player answered a question the client or the server asked

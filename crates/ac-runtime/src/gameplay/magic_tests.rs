@@ -173,6 +173,7 @@ fn the_use_done_answers_the_cast_in_flight_once() {
             spell_id: 1,
             target_id: 99,
             weenie_error: 0x0402,
+            fizzled: true,
         }
     );
     assert_eq!(cast.pending_spell(), None);

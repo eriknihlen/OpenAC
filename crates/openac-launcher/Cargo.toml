@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# What the agent bridge shares with the client's.
+ac-agent-wire.workspace = true
 ac-launcher-core.workspace = true
 ac-launcher-net.workspace = true
 ac-host-core.workspace = true

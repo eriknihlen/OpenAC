@@ -5,8 +5,11 @@
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui, Vec2};
 
 use ac_launcher_core::plugins::PluginReleaseChannel;
-use ac_launcher_core::profiles::LauncherTextEditorKind;
+use ac_launcher_core::profiles::{ClientAgentAccess, LauncherAgentAccess, LauncherTextEditorKind};
 use ac_launcher_core::window::accounts::{AccountGroup, AccountServerRow, RowLaunchMode};
+use ac_launcher_core::window::agent_access::{
+    AgentAccessPanel, describe_client_access, describe_launcher_access,
+};
 use ac_launcher_core::window::closing::ClosingClientState;
 use ac_launcher_core::window::install_folder::InstallFolderRow;
 use ac_launcher_core::window::plugins_panel::{
@@ -954,7 +957,7 @@ fn account_row(
         });
         cells[5] = grid_cell(ui, columns.cell(5, y), centered, |ui| {
             let size = Vec2::new(ui.available_width(), CONTROL_HEIGHT);
-            if row.is_active() {
+            if row.is_active() || row.is_restarting {
                 let stop = egui::Button::new("Stop").min_size(size);
                 if ui.add_enabled(state.can_stop, stop).clicked() {
                     act(RowAction::Stop);
@@ -2420,6 +2423,20 @@ fn session_log(window: &mut Window, ui: &mut Ui) {
 
 fn settings(window: &mut Window, ui: &mut Ui) {
     dialog_title(ui, "Launcher settings");
+    // A low window shows the dialog whole, its sections scrolling.
+    let height = (ui.ctx().content_rect().height() - 170.0).max(160.0);
+    egui::ScrollArea::vertical()
+        .id_salt("settings")
+        .max_height(height)
+        .show(ui, |ui| settings_sections(window, ui));
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if ui.button("Close").clicked() {
+            window.close_desktop_dialogs();
+        }
+    });
+}
+
+fn settings_sections(window: &mut Window, ui: &mut Ui) {
     let mut beta = window.plugins.show_beta_plugins;
     if ui.checkbox(&mut beta, "Show beta plugins").changed() {
         window.set_show_beta_plugins(beta);
@@ -2441,10 +2458,115 @@ fn settings(window: &mut Window, ui: &mut Ui) {
                 .wrap(),
             );
         });
+    if let Some(panel) = window.agent_access.as_mut() {
+        agent_access(panel, ui);
+    }
     install_folder(window, ui);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if ui.button("Close").clicked() {
-            window.close_desktop_dialogs();
+}
+
+/// The settings' Allow AI agent section: the switch, how much an agent may
+/// do in the launcher and in the game, and the line that adds it to Claude
+/// Code.
+fn agent_access(panel: &mut AgentAccessPanel, ui: &mut Ui) {
+    ui.add_space(10.0);
+    let mut on = panel.is_on();
+    let by_environment = panel.set_by;
+    let switch = egui::Checkbox::new(&mut on, "Allow AI agent");
+    if ui
+        .add_enabled(by_environment.is_none(), switch)
+        .on_hover_text(
+            "Off, no program uses the launcher this way, and clients started from then on let none \
+             in. A client already running keeps its connection until it is restarted or stopped",
+        )
+        .changed()
+    {
+        panel.set_enabled(on);
+    }
+    let indent = Margin {
+        left: 28,
+        right: 0,
+        top: 0,
+        bottom: 0,
+    };
+    Frame::new().inner_margin(indent).show(ui, |ui| {
+        ui.add(
+            egui::Label::new(muted(
+                "Lets an AI on this computer, such as Claude Code, use this launcher and play in \
+                 the clients it starts.",
+            ))
+            .wrap(),
+        );
+        if let Some(variable) = by_environment {
+            ui.add(egui::Label::new(muted(format!("Set by {variable}."))).wrap());
+        }
+        if let Some(error) = &panel.error {
+            ui.add(egui::Label::new(error_text(error)).wrap());
+        }
+        if !panel.is_on() {
+            return;
+        }
+        let settings = panel.settings();
+        ui.horizontal(|ui| {
+            ui.label("In the launcher");
+            for access in LauncherAgentAccess::ALL {
+                let chosen = settings.access == access;
+                let option = egui::Button::selectable(chosen, access.name());
+                if ui
+                    .add_enabled(by_environment.is_none(), option)
+                    .on_hover_text(describe_launcher_access(access))
+                    .clicked()
+                {
+                    panel.set_access(access);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("In the game");
+            for access in ClientAgentAccess::ALL {
+                let chosen = settings.client_access == access;
+                if ui
+                    .selectable_label(chosen, access.name())
+                    .on_hover_text(describe_client_access(access))
+                    .clicked()
+                {
+                    panel.set_client_access(access);
+                }
+            }
+        });
+        ui.add(
+            egui::Label::new(muted(
+                "The choice for the game holds for clients started from now on.",
+            ))
+            .wrap(),
+        );
+        let Some(server) = &panel.server else {
+            return;
+        };
+        match &server.add_line {
+            Some(line) => {
+                ui.label("Add it to Claude Code with this command:");
+                ui.add(
+                    egui::Label::new(RichText::new(line).monospace().size(12.0))
+                        .selectable(true)
+                        .wrap(),
+                );
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(line.clone());
+                }
+            }
+            None if by_environment.is_none() => {
+                ui.label(muted("Install the game client first to add it."));
+            }
+            None => {}
+        }
+        if let Some(audit) = &server.audit {
+            ui.add(
+                egui::Label::new(muted(format!(
+                    "What it does is written to {}.",
+                    audit.display()
+                )))
+                .wrap(),
+            );
         }
     });
 }
@@ -2856,6 +2978,8 @@ fn consoles(app: &mut LauncherApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ac_launcher_core::profiles::{LauncherAgentSettings, LauncherAgentSettingsStore};
+    use ac_launcher_core::window::agent_access::{AgentAccessHost, AgentAccessParts, AgentServer};
     use ac_launcher_core::window::profile_editor::ProfileTextEditor;
 
     /// The symbols the launcher writes (the header's Settings gear, the
@@ -3100,5 +3224,105 @@ mod tests {
         assert_ne!(editor.text(), before);
         assert!(editor.text().contains('X'), "{:?}", editor.text());
         assert!(editor.text().contains("Password=fakepass"));
+    }
+
+    /// Remembers what the section asked of the server.
+    #[derive(Default)]
+    struct AskedHost(std::sync::Mutex<Vec<LauncherAgentSettings>>);
+
+    impl AgentAccessHost for AskedHost {
+        fn apply(&self, settings: LauncherAgentSettings) -> Result<Option<AgentServer>, String> {
+            self.0.lock().unwrap().push(settings);
+            Ok(settings.enabled.then(|| AgentServer {
+                address: "127.0.0.1:50000".into(),
+                add_line: Some("claude mcp add openac -- openac agent-mcp".into()),
+                audit: None,
+            }))
+        }
+    }
+
+    /// Draws the section, clicking `at` when given; every text drawn, with
+    /// where it is.
+    fn draw_agent_section(
+        ctx: &egui::Context,
+        panel: &mut AgentAccessPanel,
+        at: Option<egui::Pos2>,
+    ) -> Vec<(String, egui::Rect)> {
+        let click = |pressed| {
+            at.map(|pos| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            })
+            .unwrap_or_default()
+        };
+        let mut texts = Vec::new();
+        for events in [Vec::new(), click(true), click(false), Vec::new()] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(500.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |root| {
+                egui::CentralPanel::default().show(root, |ui| agent_access(panel, ui));
+            });
+            output.textures_delta.clear();
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.galley.rect.translate(text.pos.to_vec2()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    #[test]
+    fn allowing_an_agent_is_one_click_and_shows_the_line_to_copy() {
+        let folder = std::env::temp_dir().join(format!("openac-agent-ui-{}", std::process::id()));
+        let store = LauncherAgentSettingsStore::new(&folder.join("agent.json"));
+        let host = std::sync::Arc::new(AskedHost::default());
+        let mut panel = AgentAccessPanel::new(AgentAccessParts {
+            store: store.clone(),
+            host: std::sync::Arc::clone(&host) as std::sync::Arc<dyn AgentAccessHost>,
+            set_by: None,
+        });
+        panel.start();
+        let ctx = egui::Context::default();
+        let find = |texts: &[(String, egui::Rect)], what: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| text.contains(what))
+                .map(|(_, rect)| rect.center())
+        };
+        let shown = draw_agent_section(&ctx, &mut panel, None);
+        assert!(!panel.is_on());
+        assert!(find(&shown, "claude mcp add").is_none());
+        let switch = find(&shown, "Allow AI agent").expect("the switch");
+        let shown = draw_agent_section(&ctx, &mut panel, Some(switch));
+        assert!(panel.is_on());
+        assert!(find(&shown, "claude mcp add openac").is_some(), "{shown:?}");
+        let manage = find(&shown, "manage").expect("the launcher's highest level");
+        draw_agent_section(&ctx, &mut panel, Some(manage));
+        let last = *host.0.lock().unwrap().last().unwrap();
+        assert!(last.enabled);
+        assert_eq!(last.access, LauncherAgentAccess::Manage);
+        assert_eq!(last.client_access, ClientAgentAccess::Act);
+        assert_eq!(store.load().unwrap(), last, "remembered");
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

@@ -796,6 +796,219 @@ fn a_window_sees_the_connecting_screen_and_its_cancel_ends_the_attempt() {
     );
 }
 
+/// A game event to the character: `words` is its payload.
+fn event(event: ac_proto::GameEventType, payload: &[u32]) -> Vec<u8> {
+    let mut body = words(&[0xF7B0, PLAYER, 1, event.0]);
+    body.extend(words(payload));
+    body
+}
+
+/// A sword that lies nowhere yet.
+fn sword(guid: u32) -> Vec<u8> {
+    let mut w = Writer::new();
+    // No looks, no place, all its stamps 0.
+    for word in [0xF745, guid, 0x11, 0, 0, 0, 0, 0, 0, 0] {
+        w.u32(word);
+    }
+    w.u32(0);
+    w.string16l("Sword").unwrap();
+    w.packed_dword(350).unwrap();
+    w.packed_dword(1).unwrap();
+    w.u32(1);
+    w.u32(0);
+    w.align(4);
+    w.into_vec()
+}
+
+/// The session's loop itself hands the watch what moved, and lets it
+/// compare: an item looted is told with the corpse it was in.
+#[test]
+fn a_listener_of_a_running_session_is_told_where_an_item_came_from() {
+    use crate::agent::{AgentEar, EventFilter, feed_event, to_line};
+    use ac_proto::GameEventType;
+    const CORPSE: u32 = 0x7000_0001;
+    const SWORD: u32 = 0x8000_0001;
+    let root = fresh_root("runner-agent-items");
+    let (ports, address) = Ports::new();
+    let (looted, loot) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut connection, _) = ports.accept();
+        connection.send_selection(NAME);
+        connection.wait_for(0xF7C8);
+        connection.send(&words(&[0xF7DF]));
+        connection.wait_for(0xF657);
+        // An inventory listed, and empty.
+        connection.send(&event(GameEventType::VIEW_CONTENTS, &[PLAYER, 0]));
+        connection.send(&words(&[0xF745, PLAYER, 0x11, 0, 0, 0, 0, 0, 0, 0]));
+        loot.recv().unwrap();
+        connection.send(&sword(SWORD));
+        for container in [CORPSE, PLAYER] {
+            connection.send(&event(
+                GameEventType::INVENTORY_PUT_OBJ_IN_CONTAINER,
+                &[SWORD, container, 0, 0],
+            ));
+        }
+        connection.wait_for(0xF653);
+        connection.send(&words(&[0xF653]));
+    });
+    let timing = Timing {
+        server_silence: Duration::from_secs(20),
+        ..TIMING
+    };
+    let handle = spawn_timed(config(address, Some(probe_plugins(&root))), timing).unwrap();
+    let (feed, heard) = mpsc::channel();
+    let ear = AgentEar {
+        feed,
+        object_updates: false,
+    };
+    let commands = handle.commands();
+    commands
+        .send(SessionCommand::AgentListen(Some(ear)))
+        .unwrap();
+    let next = |wanted: &str| loop {
+        let feed = heard
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|e| panic!("{wanted}: {e}"));
+        if let Some((kind, body)) = feed_event(&feed, &EventFilter::default())
+            && kind == wanted
+        {
+            break to_line(&body);
+        }
+    };
+    next("entered_world");
+    // Anything after this pass has been compared with a first reading.
+    looted.send(()).unwrap();
+    assert_eq!(
+        next("item_gained"),
+        format!(
+            r#"{{"id":{SWORD},"name":"Sword","wcid":350,"stack":1,"from_container":{CORPSE}}}"#
+        )
+    );
+    commands.send(SessionCommand::Shutdown).unwrap();
+    let summary = Seen::default().end(&handle);
+    assert_eq!(summary.error, None);
+    server.join().unwrap();
+    handle.join();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// While the server has not answered, an agent is told so at once rather
+/// than having its request carried out whenever the world is there, and who
+/// listens is the session's to keep, not the attempt's, which may fail.
+#[test]
+fn an_agent_is_answered_and_its_listening_kept_while_the_session_connects() {
+    use crate::agent::{AgentCall, AgentEar, AgentRequest, codes};
+    let (ports, address) = Ports::new();
+    let server = thread::spawn(move || {
+        // The login request arrives and is never answered.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        ports.listen(deadline, None).0.is_some()
+    });
+    let handle = spawn_timed(config(address, None), TIMING).unwrap();
+    assert!(server.join().unwrap(), "the login request went out");
+    let commands = handle.commands();
+    let (call, asker) = AgentCall::new(AgentRequest::State);
+    commands.send(SessionCommand::Agent(call)).unwrap();
+    let error = asker
+        .answer
+        .recv_timeout(Duration::from_secs(5))
+        .expect("answered while connecting")
+        .unwrap_err();
+    assert_eq!(error.code, codes::NO_SESSION);
+    // The listener given up again is let go now, not once connected.
+    let (feed, heard) = mpsc::channel();
+    let ear = AgentEar {
+        feed,
+        object_updates: false,
+    };
+    commands
+        .send(SessionCommand::AgentListen(Some(ear)))
+        .unwrap();
+    commands.send(SessionCommand::AgentListen(None)).unwrap();
+    assert!(matches!(
+        heard.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    commands.send(SessionCommand::Shutdown).unwrap();
+    Seen::default().end(&handle);
+    handle.join();
+}
+
+/// Waits for the session to say `words` on its status line.
+fn told(handle: &SessionHandle, words: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Some(HostEvent::InterfaceText(text)) = handle.next_event(Duration::from_millis(50))
+            && text.contains(words)
+        {
+            return;
+        }
+    }
+    panic!("never said: {words}");
+}
+
+fn typed(line: &str) -> SessionCommand {
+    SessionCommand::ChatEntry(crate::communication::ChatEntryCommand::Submit(Some(
+        line.to_owned(),
+    )))
+}
+
+/// The player takes hold of the agent while the login request is not
+/// answered: it takes effect at once, and not only should the attempt
+/// succeed.
+#[test]
+fn the_agent_is_paused_while_the_session_connects() {
+    let (ports, address) = Ports::new();
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        ports.listen(deadline, None).0.is_some()
+    });
+    let handle = spawn_timed(config(address, None), TIMING).unwrap();
+    assert!(server.join().unwrap(), "the login request went out");
+    let commands = handle.commands();
+    commands.send(typed("/agent pause")).unwrap();
+    told(&handle, "The agent is paused");
+    commands.send(SessionCommand::Shutdown).unwrap();
+    Seen::default().end(&handle);
+    handle.join();
+}
+
+/// The same while the session waits to log in again, and the hold is there
+/// when it has.
+#[test]
+fn the_agent_paused_while_disconnected_is_held_when_the_session_is_back() {
+    use crate::agent::{AgentCall, AgentRequest, to_line};
+    let (ports, address) = Ports::new();
+    let (done, finish) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (mut first, _) = ports.accept();
+        first.enter_world();
+        let (mut second, _) = ports.accept();
+        second.enter_world();
+        let _ = finish.recv_timeout(Duration::from_secs(20));
+    });
+    let handle = spawn_timed(config(address, None), TIMING).unwrap();
+    let commands = handle.commands();
+    let mut seen = Seen::default();
+    seen.until(&handle, |s| !s.relogins.is_empty());
+    commands.send(typed("/agent pause")).unwrap();
+    told(&handle, "The agent is paused");
+    seen.until(&handle, |s| s.entered == 2);
+    let (call, asker) = AgentCall::new(AgentRequest::State);
+    commands.send(SessionCommand::Agent(call)).unwrap();
+    let state = asker.answer.recv_timeout(Duration::from_secs(5));
+    let state = to_line(&state.expect("answered").expect("connected"));
+    assert!(
+        state.contains(r#""agent":{"held":true,"by":"player""#),
+        "{state}"
+    );
+    commands.send(SessionCommand::Shutdown).unwrap();
+    seen.end(&handle);
+    let _ = done.send(());
+    server.join().unwrap();
+    handle.join();
+}
+
 // This client's own rule (the game waits in portal space without a limit):
 // a session whose character never arrives ends its connection once portal
 // space has lasted longer than the limit, after telling what it knew. With

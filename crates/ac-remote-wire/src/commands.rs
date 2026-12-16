@@ -1,6 +1,8 @@
 //! The commands a window sends its session: every [`SessionCommand`] but
-//! the three that only mean something inside one process (`Attach` carries
-//! a channel; `Detach` and `Shutdown` end the window or the session). Those
+//! those that only mean something inside one process (`Attach` carries a
+//! channel; `Detach` and `Shutdown` end the window or the session;
+//! `WorldTap` and the agent bridge's `Agent` and `AgentListen` serve
+//! listeners in the same process). Those
 //! have no tag: encoding one is an error, and no bytes decode to one.
 //!
 //! A generation-stamped command holds one command that is not stamped
@@ -527,6 +529,11 @@ macro_rules! session_command {
                     return Err(EncodeError::NotAWireCommand("WorldTap"));
                 }
                 SessionCommand::Shutdown => return Err(EncodeError::NotAWireCommand("Shutdown")),
+                // The agent bridge's requests are local to the process.
+                SessionCommand::Agent(_) => return Err(EncodeError::NotAWireCommand("Agent")),
+                SessionCommand::AgentListen(_) => {
+                    return Err(EncodeError::NotAWireCommand("AgentListen"));
+                }
             }
             Ok(())
         }

@@ -116,7 +116,7 @@ fn enter(state: &mut SessionState, credits: i32) {
     state.world.drain_changes().for_each(drop);
 }
 
-fn world() -> SessionState {
+pub(super) fn world() -> SessionState {
     world_with(
         9,
         GameTables::empty()

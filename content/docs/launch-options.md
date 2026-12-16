@@ -22,6 +22,7 @@ Contents:
 - [Folders and files](#folders-and-files)
 - [Graphics, streaming and sound](#graphics-streaming-and-sound)
 - [Plugins](#plugins)
+- [The agent bridge](#the-agent-bridge)
 - [Diagnostics](#diagnostics)
 - [The console, chat commands and keys](#the-console-chat-commands-and-keys)
 - [The launcher](#the-launcher)
@@ -49,6 +50,7 @@ or the launcher's way of starting a client, see the next section.
 | `OPENAC_DATA_DIR` (one-session form) | `openac` | the install root | The data folder for `/log` files and journals in this form; it follows the same rules as in `openac run` (see the next section). |
 | `-h`, `--help` | `actool`, `openac` | — | Print usage. |
 | `openac peer-hub <folder>` | `openac` | — | The peer hub the sessions on this computer share for plugin peers. A session starts it when a plugin first subscribes and no hub answers, at `<folder>` (the sessions' peer folder; a named pipe for the current user on Windows, a Unix socket in the folder elsewhere). One hub per user and folder (a second exits at once); it exits 15 s after its last client leaves. Not meant to be typed. |
+| `openac agent-mcp` | `openac` | — | The [agent bridge](#the-agent-bridge) as a Model Context Protocol server on standard input and output, for an AI client to start: it connects to the running client named by `OPENAC_AGENT_BRIDGE` with `OPENAC_AGENT_TOKEN` and offers the methods that bridge allows as tools. With neither set it works over the launcher that allows an AI agent, and every client it starts; `--config-dir <path>` names the launcher's settings folder when it is not the resolved one. Reads no game data and writes nothing. |
 | `openac plugin-api` | `openac` | — | Print the plugin API versions this client loads, one line of JSON: `{"schemaVersion":1,"minimum":"1.0","current":"1.19"}`. Every release carries this output as `plugin-api.json` beside `openac` (in `OpenAC.app`, under `Contents/Resources`), and the launcher installs, updates and lists plugins by the installed client's file (a client released before the file, 0.2.3 and older, by its version; one without the file whose version is not such a release has an unknown range, and the launcher installs nothing for it). A client run beside a developer-built launcher has no file unless it is written there (`openac plugin-api > plugin-api.json` in that folder). |
 
 ## The client, session-config documents
@@ -156,7 +158,10 @@ comments and trailing commas are refused:
   words for it) and `accountInUse: true` when it refused the login, before
   the session got in, saying the account or one of its characters is still
   logged on (an earlier session the server has not let go of yet; the same
-  code in the world is a boot and does not count).
+  code in the world is a boot and does not count). `agentBridge` (`address`)
+  says where the client's [agent bridge](#the-agent-bridge) listens, only
+  when it was asked to take a port the system chooses
+  (`OPENAC_AGENT_BRIDGE=127.0.0.1:0`); the token is never written.
 - A server silent for more than 140 s is gone (not configurable). A session
   with no window attached at that moment writes `disconnected` with reason
   `connection-lost` and logs in again every 30 s, entering its configured
@@ -277,6 +282,285 @@ comments and trailing commas are refused:
 | chat `/plugin [list]`, `/plugin reload <id>`, `/plugin reload all`, `/plugin allow <id> <host>` | `openac` (every form; the console or a window's chat box) | — | The plugin manager. `list` (or nothing) lists the session's plugins (loaded, or failed with the reason). `reload` replaces a plugin with the copy on disk at the session's next pass (`all`: every plugin the session was asked to run), which also brings back a plugin that failed to start or stopped with a fault; the new copy's `plugin.json` and code are read and checked first, and one this client cannot run (another id, an API or client version it does not meet, code that does not load) leaves the running copy alone while chat says why. A plugin also reloads by itself when its `.wasm`, markup or `plugin.json` changes and the folder then stays quiet for a second (the folders are looked at every quarter second; the plugin's `data` and `vtank` folders and its other files never count). `allow` lets a plugin reach a host its manifest does not list, for the session; a plugin asking for one posts the command to type. Plugin verbs (`/hello`, ...) are typed the same way; the client's own commands always win over them. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (lower case read first off Windows) | `openac-launcher`, and `openac` for plugins' requests | unset: the Windows user's proxy settings, else direct | The system proxy, read as .NET's `HttpClient.DefaultProxy` reads it: a proxy `[http\|https\|socks4\|socks4a\|socks5://][user:password@]host[:port]` per scheme (`ALL_PROXY` for a missing one; port 443 for `https`, else 80), and hosts to reach directly (`.example.com` for that domain and the names under it, `example.com` for itself). The address's credentials answer the proxy's `407` (Negotiate, NTLM, Digest or Basic; `DOMAIN\user` for a domain; `http://:@host:port` for the Windows logon; NTLM and Negotiate on Windows only); `HTTP_PROXY` is ignored while `GATEWAY_INTERFACE` is set. Read once when the launcher starts, and once per session for plugins; this machine's addresses are never proxied. |
 
+## The agent bridge
+
+A local endpoint through which a program on the same computer (an AI agent,
+a test, a script) reads the client's sessions and plays them: the world as
+data, the client's own game actions, and what happens as events. Off unless
+`OPENAC_AGENT_BRIDGE` is set; every entry (`--headless`, a window,
+`--session-config`, `run --config`) starts it for its sessions.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENAC_AGENT_BRIDGE` | off | Where to listen: a port (`47800`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Port 0 takes one the system chooses, which the status file then names. Any address that is not this computer's loopback is refused. |
+| `OPENAC_AGENT_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file. |
+| `OPENAC_AGENT_ACCESS` | `read` | The most a connection may do: `read` (questions only), `act` (game actions: move, use, give, drop, equip, loot, attack, cast, recall, answer, buy, sell, trade, speak, spend experience, call a plugin's service) or `command` (also any chat-box line: client commands, `@` server commands, plugin verbs). |
+| `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted, and what only stops something (`stop`, `attack.stop`, `trade.decline`, `trade.end`, a plugin service's `{"op": "stop"}`) is never refused for it. |
+| `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
+
+The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
+connections. A connection first sends `auth` with `{"token": ...}` (three
+wrong tokens close it, and so does a line that is no request, or no token
+within 5 seconds), then any method. `bridge.info` lists every method with its
+parameters and whether this bridge allows it; a request names its session
+with `"session"` when the client runs several.
+
+| For | Reads (`read`) | Actions (`act`) |
+|---|---|---|
+| The character | `state`, `character`, `enchantments`, `spells` (known ones), `spell` (any one of the spell table) | `advance` (raise by ranks, train; `preview` only prices it) |
+| What is around | `objects` (30 nearest unless `limit` says), `object`, `item` (everything known of one, by property name), `hostiles`, `corpses` | `select`, `use`, `appraise` |
+| Moving | `state` (its `walk`), `recalls` | `go_to`, `stand_on`, `follow`, `face`, `recall`, `stop` |
+| Fighting | `hostiles`, `state` (its `combat`, `last_cast`) | `combat.mode`, `attack`, `attack.stop`, `cast` |
+| Items | `inventory` (`name`, `class`, `limit` narrow it) | `pickup`, `drop`, `give`, `equip`, `unequip`, `move_item`, `merge` |
+| Corpses and chests | `loot.contents` | `loot.open`, `loot.close` |
+| Vendors and trades | `vendor`, `trade` | `vendor.buy`, `vendor.sell`, `trade.open`, `trade.add`, `trade.accept`, `trade.decline`, `trade.end` |
+| People and quests | `fellowship` (and the allegiance), `contracts` | `fellowship.do`, `say`, `tell`, `answer` (the open question) |
+| Plugins | `plugins` (the services on offer), `plugin.status` | `plugin.call` |
+| The agent itself | `state` (its `agent`) | `agent.pause` |
+| Events | `events.subscribe`, `events.unsubscribe`, `events.replay`, `events.wait` | |
+| The bridge | `auth`, `bridge.info`, `sessions` | |
+| Any chat-box line | | `command` (needs access `command`) |
+
+Every action answers `{"ok", "status", "notice"}` with the client's own
+verdict (`started`, `sent`, `busy`, `refused`, ...) and why when it was not
+taken; its effect arrives as events and shows in `state`. Distances are
+metres to the centimetre, map coordinates units of 240 m to five decimals. In
+lists of objects, items, spells and creatures, and in `item` and `spell`, a
+member that is missing means none, no or 0 (or, for a creature's `health`,
+not known yet).
+
+| Error | Meaning |
+|---|---|
+| `-32602` | The parameters are not what the method takes; the message says which. |
+| `-32001`, `-32002`, `-32003` | No token yet; more access needed; the action budget is spent. |
+| `-32004` | No such session, or it is connecting to the server: nothing was done. |
+| `-32005` | No answer in time. "Nothing was done" means it never will be; else read the state before asking again. |
+| `-32007` | The agent is held; the message says how that ends. |
+| `-32008` | No plugin offers that service. |
+| `-32009` | The plugin's service refused the request; the message is its reason. |
+| `-32010` | The plugin failed while answering, did not answer within 10 seconds, or answered too much to carry. In the first two cases the client has stopped it. |
+
+A connection that leaves 4096 lines unread, or reads nothing for 10 seconds
+while one is being written, is closed. When the last connection that acted in
+a session closes, the attack it began, its walk or follow and what it was on
+its way to use end.
+
+- `attack` swings or shoots once the power bar reaches `power`, and goes on by
+  itself while the character's auto-repeat attack option is on.
+- `go_to` with a `cell` and no `elevation` walks to the ground there.
+- `state` shows the open question, the server's (with its `context`) or the
+  client's own (`context` null); `answer` without `context` answers it.
+- `appraise` asks the server; its answer is the event `object.appraised`
+  (`failed` true when it could not be appraised). `item` then tells the rest,
+  and its `appraised` whether there is more to learn.
+
+**Plugins.** `plugin.call` with `{"service": "<plugin id>/<name>", "request":
+{...}}` hands the request to a plugin's service as JSON, from the caller
+`openac.agent`, and answers with the service's JSON (an answer that is not
+JSON comes as `{"text", "notice"}`). A plugin that does what needs speed or a
+map is worth asking before fighting or travelling step by step: where they are
+installed, MossTank's `acdream.mosstank/control` fights, heals, buffs and
+loots, and GoArrow's `openac.goarrow/control` travels; `{"op": "help"}` tells
+what either takes. What a plugin publishes about itself is read with
+`plugin.status` and told as the event `plugin.status`.
+
+**Holding the agent.** The player types `/agent pause` in the game window's
+chat or at the console: the agent's attack, its walk and what it was on its way
+to use end, and from then on it may read and stop (`stop`, `attack.stop`,
+`trade.decline`, `trade.end`, and `plugin.call` with `{"op": "stop"}` to end a
+hunt or a journey), nothing else, until `/agent resume`. `/agent` alone says how it stands. The
+hold outlives a lost connection to the server, is written to the audit file,
+and is lifted by nobody but the player: not by the agent, a plugin or another
+client. What a plugin does (a bot the agent started) goes on. An agent holds
+itself with `agent.pause`. Either way it is told by the event `agent`.
+
+**Events.** `events.subscribe` starts `event` notifications
+(`{"session", "seq", "t", "kind", "data"}`); `bridge.info` lists every kind
+with its data members. `{"kinds": ["vital_low", "object"]}` asks for only
+those (a name takes the kinds under it: `object` takes `object.created`); a
+name that is no kind is refused. Objects changing description or place
+(`object.updated`, `object.moved`: many a second in a crowd) are told only to
+those who ask, with `{"object_updates": true}` or by naming one of them.
+
+Besides the client's own events (objects, portals, questions, walks, trades,
+finished uses), an agent is told:
+
+- **Talk:** `chat`, and `tell` for a tell, also sent as `chat` (`outgoing`
+  true for one the character sent).
+- **Fights,** from what the server says: `combat.hit` (`dealt` true for the
+  character's own; the other's `name`, `damage`, `damage_type`, `critical`,
+  and `damage_fraction`, the part of the full health of the one hit that it
+  took), `combat.evade`, `kill` (the server's words to the killer) and
+  `creature_died` (any creature seen dying; a corpse already there is none).
+  Hits are melee and missile ones; the server words a spell's damage in chat
+  only. The blow that kills may bring no `combat.hit`, only the `kill`.
+  `attack_done` has `ended` false between the swings of an attack that goes
+  on by itself, and true when the attack is over, whether it went well or was
+  cut short; `code` is the server's own number. `cast_done` has `fizzled`,
+  and `error`: the spell was cast when that is 0 and it did not fizzle.
+- **The character:** `level_up`, `experience_gained`, `no_experience` (ten
+  minutes without), `stat_raised`, `skill_trained`, `vital_low` (below half,
+  and below a quarter) and `vital_recovered` (60% or more again).
+- **Items:** `item_gained` (`from_container`: the corpse or chest it was in),
+  `item_lost`, and `item_count_changed` (`from`, `to`) when stacks are used
+  or added to; splitting and joining stacks is none of these.
+  `pack_nearly_full` at five free item slots. `item_request` says how a
+  request to the server ended, the agent's or not (`kind`, `item`,
+  `refused`, `error`): an action's `started` only says it was sent.
+- **Enchantments:** `enchantment_gained`, `enchantment_refreshed` (cast
+  again), `enchantment_expiring` (a minute left, once for each casting that
+  lasts longer than that) and `enchantment_lost`. Cooldowns are not told.
+- **The rest:** `contract_changed` (a new stage, or it can be taken again),
+  `teleported` (`from`, `to`), `stuck` (a walk with no route, blocked,
+  or replanned three times; not one a portal ended), `plugin.status` (`owner`, `key`, `value`;
+  at most once a second for each) and `agent` (`held`, `by`, `why`). A blocked
+  walk says what stopped it: the object (`blocked_by`; `blocked_by_struck`
+  when the character ran into it), the cell with the wall
+  (`blocked_by_cell`), or the server (`server_corrections`).
+
+Events are kept from the start, whether or not anyone listens: the last 2000
+of objects (`object` and the kinds under it), and the last 2000 of everything
+else. Object updates are told and kept only while someone asks for them; who
+comes back for them after a time when nobody did is told `missed`.
+
+- `events.subscribe` with `{"after": <seq>}` answers with the events since
+  that number and goes on with those that follow, none lost and none twice.
+  This is how an agent reconnects.
+- `events.replay` (`after`, `limit`, `kinds`, `object_updates`) answers those
+  after a number without subscribing; `more` true: ask again after the last.
+- `events.wait` with `{"kinds": ["kill", "died"], "timeout": 20}` is answered
+  by the next event of those kinds, after the number `after` if one is given,
+  or with no events when the time is up (seconds; 30 unless said, at most 60).
+  Its answer comes when the event does: the connection goes on answering what
+  is asked meanwhile, so match answers by `id`. A connection has one wait; a
+  second ends the first, which is answered with `replaced` true. Events of
+  other kinds are not in its answer: subscribe, or replay them.
+- `missed` true in any of these answers means that something asked for is not
+  or no longer kept, so read the state anew.
+- All of them and `bridge.info` carry `epoch`, which is another number each
+  time the client starts, and `newest`, the number of the last event
+  (`bridge.info`: by session). Numbers from another `epoch` mean nothing.
+
+```text
+{"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
+{"jsonrpc":"2.0","id":2,"method":"objects","params":{"class":"monster","max_distance":30}}
+{"jsonrpc":"2.0","id":3,"method":"attack","params":{"target":2148321234}}
+```
+
+`openac agent-mcp` serves the same methods as a Model Context Protocol
+server on standard input and output (method dots become underscores, plus the
+tools `events` and `wait_for_event`), for AI clients that start their tools as programs; it reads
+`OPENAC_AGENT_BRIDGE` and `OPENAC_AGENT_TOKEN` to reach the running client.
+The client may start after it, and end and start again: the adapter connects
+at the next tool call. Both tools list events flat, `{"n", "t", "kind",
+"data"}`: `n` is the adapter's own number, which `after` takes, and `session`
+is there when the client runs several. `events` takes the same kinds. It keeps the latest 1000
+events, and the latest 1000 of objects apart from them (asked for with
+`"kinds": ["object"]`); object updates are heard from the first time they are
+named. When the connection is lost and the same client goes on running, the
+adapter takes up the events where it left them; a `bridge.reconnected` event
+and `missed` say when some are gone. `wait_for_event` ends with the next
+event of its `kinds` since the agent's last action, and always with the
+character's death, a question to answer or the player's hold on the agent
+(listed in `events`). It also tells what else happened since the agent was last told
+(`others`), so waiting for one thing hides no other; when that is much, the
+least telling are counted (`left_out`) and listed by `events` after `since`.
+The next call for the same client ends it early (`interrupted` true); calls for
+another client, or the launcher, are answered while it waits. One the AI client
+cancels is not answered, and what it would have told is told by the next.
+
+With neither variable set, `openac agent-mcp` works over the launcher (see
+the next section): it reads `agent.json` in the settings folder
+(`--config-dir <path>` names another; `OPENAC_LAUNCHER_BRIDGE` and
+`OPENAC_LAUNCHER_TOKEN` together win over the file), offers the launcher's
+methods as `launcher_*` tools with a `launcher_events` tool, and every game
+tool with a `client` parameter (`<server>/<account>`; it may be left out while
+only one client runs, starts or stops). A game tool answers `{"client",
+"result"}`, and its error starts with the client; `launcher_events` lists
+events as `events` does. It connects to a client on its first use and again
+after the client restarted. The tools a launcher allows are listed once it is
+found; the AI client is told when the list changes.
+
+### The launcher bridge
+
+The same kind of endpoint on the launcher: a program on this computer does
+what the launcher's window can do. On while **Allow AI agent** is ticked in
+the launcher's settings ([Let an AI play](@/docs/ai-agent.md)), or with
+`OPENAC_LAUNCHER_BRIDGE` set where the launcher is started, which wins over
+the setting.
+
+The setting makes a new token each time the bridge starts, listens on a port
+the system chooses, and writes both to `agent.json` in `settings/`
+(`{"address", "token"}`; only the user the launcher runs as can open it: mode
+0600 on Unix, an access list of its own on Windows), which is
+deleted when the box is unticked and when the launcher ends. The choice is
+remembered in `launcher-agent.json` (`{"enabled", "access",
+"clientAccess"}`); a file that cannot be read allows nobody.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENAC_LAUNCHER_BRIDGE` | off | Where the launcher listens: a port (`47900`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Any address that is not this computer's loopback is refused. A setting that is wrong leaves the bridge off and says why in the launcher's log and settings; the launcher runs on. No `agent.json` is written. |
+| `OPENAC_LAUNCHER_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file. |
+| `OPENAC_LAUNCHER_ACCESS` | `read` | The most a connection may do: `read`, `act` (clients) or `manage` (servers, accounts, plugins, settings, updates). |
+| `OPENAC_LAUNCHER_ACTIONS_PER_MINUTE` | `30` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads and `client.connect` are not counted, and what only stops something (`client.stop`, `clients.stop_all`, `clients.cancel_starts`, `update.cancel`) is never refused for it. |
+| `OPENAC_LAUNCHER_AUDIT` | `launcher-agent-audit.jsonl` in the launcher's log folder | The audit file: one JSON line per action (taken or refused: time, connection, method, parameters, outcome), per operation that ended, and per connection's coming, authentication and going. `client.connect` is written only when it handed out a connection or the access refused it. A password's and a logon command's value is written as `(hidden)`. |
+
+The wire, the connection limits and `auth` are the client bridge's.
+`bridge.info` lists every method with its parameters and whether this bridge
+allows it. A client is a saved account row, named `<server>/<account>` (one
+session per account at a time); every request, row and event calls it
+`client`, as the game tools do.
+
+| Access | Methods |
+|---|---|
+| `read` | `bridge.info`, `launcher.status`, `launcher.log`, `operations`, `events.subscribe`, `events.unsubscribe`, `clients`, `client.status`, `client.log`, `servers`, `servers.known`, `accounts`, `profiles`, `plugins`, `plugins.catalog`, `settings`, `updates` |
+| `act` | `client.start`, `client.stop`, `client.restart`, `client.window`, `client.connect`, `client.send`, `client.check`, `clients.play_checked`, `clients.stop_all`, `clients.cancel_starts`, `profile.select`, `servers.check`, `plugins.refresh`, `updates.check` |
+| `manage` | `server.add`, `server.edit`, `server.remove`, `account.add`, `account.edit`, `account.remove`, `account.plugins`, `account.select`, `character.options`, `character.remove`, `logon_commands`, `logon_commands.set`, `profile.create`, `profile.delete`, `plugin.install`, `plugin.update`, `plugin.remove`, `plugin.channel`, `settings.set`, `update.install`, `update.cancel`, `files.verify` |
+
+- Every action answers `{"ok", "status", "notice"}`. Long work (`started`,
+  `stopping`, `restarting`) also answers an `operation` number; its end comes
+  as an `operation.finished` event (`{"operation", "action", "about", "ok",
+  "notice"}`) and shows in `operations`.
+- `events.subscribe` starts `event` notifications `{"seq", "t", "kind",
+  "data"}`: `client.changed` (a row as `clients` lists it), `client.removed`
+  and `operation.finished`.
+- A new account has no saved characters. `client.start` with `windowed: true`
+  and no `character` logs in to the character screen, which saves them;
+  `accounts` then lists them.
+- `client.restart` logs the client out, waits out the server's hold on the
+  account (30 s after an end that was no clean logout), starts the same
+  character with or without a window as it was, and tries again after the
+  hold while the server answers that the account is in use, for ten minutes
+  at most. The account is the restart's meanwhile; any Stop ends it and the
+  client stays down, also when it is ticked and kept running.
+- `client.connect` answers the `address`, `token` and `session` of that
+  client's own agent bridge. While the launcher's bridge is on, every client
+  it starts gets one: `OPENAC_AGENT_BRIDGE=127.0.0.1:0`, a new token and the
+  access the settings allow in the game. A client started before that says
+  `restart_needed`. The launcher passes no `OPENAC_AGENT_*` and
+  `OPENAC_LAUNCHER_*` variable of its own on to its clients.
+- `client.send` types a line into a client's console, which can be any
+  command: it also needs `command` as the access in the game. So does
+  `logon_commands.set`.
+- A login carries the account's password, so a program cannot choose where
+  one goes: `server.add` adds the server without the saved accounts (the
+  window gives a new server all of them), and `server.edit` refuses another
+  host or port for a server that has accounts. The player does either in the
+  launcher.
+- `plugin.install` takes `zip` as the whole path of a `.zip` on this
+  computer; network paths and network drives are refused unopened.
+- `account.remove`, `server.remove`, `character.remove`, `profile.delete`,
+  `plugin.remove` and `update.install` answer what they would do (`confirm`)
+  until called with `confirm: true`. `plugin.install` and `plugin.update`
+  answer the release's permissions (`review`) until called with them in
+  `accept_permissions`.
+- Work the window is doing is not raced: the answer is `refused` with why
+  (an update or plugin work under way, clients running).
+
+No answer, event, log or audit line carries a password. Moving the install
+folder, first-run setup, the Thwarg and VirindiTank imports, closing the
+launcher and the agent settings themselves are only in the window.
+
 ## Diagnostics
 
 All off by default. Lines go to standard error unless noted; a client the
@@ -337,6 +621,7 @@ form, `openac run --console`, `openac --session-config --console`). In
 | console `/chars`, `/enter [character]`, `/logoff`, `/reconnect`, `/delete <character>` then `/delete yes`, `/restore [character]`, `/cancel`, `/nextlogin <character>\|off`, `/create [heritage <id>\|gender <key\|male\|female>\|template <n>\|attr <str\|end\|coord\|quick\|focus\|self> <n>\|lock <attr> on\|off\|train\|spec\|untrain <skill id>\|look <slot> <n>\|look hat none\|shade <slot> <0..1>\|town <n>\|name <name>\|slot <n>\|finish [confirm]\|ack\|random [look\|clothes]]` | `openac` (both forms; `@<id>` addresses one session) | — | Character selection, creation and the session's life. A character is a `0x`hex id, `#n` (the server's list index) or a name, any case. `/chars`, `/logoff`, `/reconnect` and `/cancel` take no word: another session is addressed as `@<id> /logoff` (a trailing word such as `/logoff h` is refused with the usage, never read as a session). `/chars` prints the selection screen (the highlighted character marked `>`, characters pending deletion last); `/logoff` logs the character off back to character selection on the same connection (a new generation; the log-out hold is 3 s, 23 s for a player killer); `/enter` enters with the named or highlighted character; `/delete` opens the confirmation and `/delete yes` sends it (the server keeps the character pending deletion for its delete time, 1 h on ACEmulator, and `/restore` brings it back meanwhile); `/nextlogin` enters that character by itself after the next `/logoff`; `/reconnect` logs off, disconnects, waits 2.5 s for the server to release the account and connects again, entering the configured character (or waiting at character selection when none was given). The first `/create` of a creation (`/create` alone included) rolls a whole character first, heritage, gender, look, clothing, template and town, as the creation window does when it opens, so nothing is left unchosen; `random` rolls again. `/create` alone prints the creation state; `finish` sends it (refused locally without a name, heritage and gender, with attribute points left unless `confirm`, or with every slot taken) and a created character enters the world at once. Look slots: `eyes`, `nose`, `mouth`, `hair`, `haircolor`, `eyecolor`, `hat`, `hatcolor`, `shirt`, `shirtcolor`, `pants`, `pantscolor`, `shoes`, `shoescolor`; shade slots: `skin`, `hair`, `hat`, `shirt`, `pants`, `shoes`. Creation choices come from the dats' character-generation table (none without the dats). |
 | console `/walk [back] [secs\|<n>m]`, `/run [back] [secs\|<n>m]`, `/strafe left\|right [secs\|<n>m]`, `/turn [left\|right] <degrees>`, `/turn to <heading>`, `/jump [power]`, `/stop`, `/autorun`, `/posture ready\|sit\|crouch\|sleep`, `/where` | `openac` (both forms; `@<id>` addresses one session) | — | Move the character as held keys would (the same commands a window's keys send). A bare amount is seconds for walk, run and strafe (`5m` metres, `5s` seconds) and degrees for a turn (negative turns left); no amount keeps going until `/stop` (at most 30 s). A move ends when covered, blocked (no progress for 1.5 s) or interrupted, and prints `move\|strafe\|turn <how>: <metres or degrees> in <seconds>`. `/jump` charges for `power` seconds (default a full 1.0) and jumps. `/stop` ends autorun, held keys and every move. `/where` prints the character's cell, position, heading, ground contact, speed and resident landblocks (the server's `@myloc` prints the server's view). Refusals print `-- movement: ...`. Without the dats the character cannot move (the console says so at start). |
 | chat `/nav go to [target \| 0xID \| name \| CELL [X Y Z] \| [X Y Z] \| 24.3N 101.1W] [within M]`, `/nav stand on ...`, `/nav follow [target \| 0xID \| name] [M]`, `/nav stop`, `/nav status`, `/nav grid`, `/nav route ...`, `/nav debug [on\|off]`, `/nav debug file PATH\|off`; `/motor walk\|run [forward\|backward] [AMOUNT]`, `/motor strafe left\|right [AMOUNT]`, `/motor turn left\|right [DEG]`, `/motor turn to HEADING`, `/motor jump [POWER]`, `/motor stop [travel\|strafe\|turn]`, `/motor status` (moves joined with `+`) | `openac` (both forms; typed at the console or in a window's chat box) | debug off | Walks the client plans and walks itself: to an object (the selection, an id, or the nearest of that name within 1000 m), a place (as `/loc` prints it, a bracketed point in the character's own cell, or map coordinates on the ground), onto an object's top, or after a player; grids are built and routes searched on worker threads; doors on the way are appraised and used. A walk ends when it arrives, finds no route, is blocked, stopped, or the player moves the character. Moves the client carries out are `/motor`'s: an AMOUNT is metres (degrees for a turn), or seconds written `20s`. Answers go to chat; `/nav debug` also writes how each walk starts and ends and its full narration to chat (lines start `[nav] `) and, with `file`, to a file (UTC timestamps; `~` is the home folder). The console also prints `walk <n>: <state>` as a walk changes and `nav: <line>` for what the walk says about its grids and routes. `/nav grid` and `/nav route` say there is nothing to draw on. |
+| chat `/agent pause`, `/agent resume`, `/agent` | `openac` (every form; typed at the console or in a window's chat box) | not paused | Holds the [agent bridge](#the-agent-bridge)'s agent in this session, lets it act again, or says how it stands. |
 | console `/options`, `/option <name\|id> on\|off`, `/saveoptions` | `openac` (both forms) | — | List the 53 character options on and off; change one as the options panel does (options the game saves at once go out at once, the rest with the next block save: before log off, 480 s after the first unsaved change, or `/saveoptions`; never before the character description has set them). Names as in the game (`ListenToGeneralChat`, `DisplayTimeStamps`, ...), any case. |
 | console chat lines | `openac` (both forms) | — | Every other line is typed into the session's chat box and routed as a window's chat box routes it: plain text says it; `/say`, `/tell <name>, <text>` (also `/t`, `/w`, `/send`, `/whisper`), `/r` (`/reply`, `/rp`), `/rt` (`/retell`), `/emote` (`/e`, `/em`, `/me`, or a leading `:` / `;`), channels `/f` `/a` `/ab` `/m` `/p` `/v` `/c` and rooms `/general` `/trade` `/lfg` `/roleplay` `/society` `/olthoi` (with their aliases), `/friends [add\|remove\|online\|old]`, `/squelch`, `/unsquelch`, `/filter`, `/unfilter`, `/messagetypes`, `/chat on\|off`, `/notell on\|off`, `/afk`, `/consent who\|clear\|remove\|on\|off`, `/join`, `/leave`, `/day`, `/lockui`, `/permit`, `/age`, `/birth`, `/ls`, `/mp`, `/pka`, `/pla`, `/pklite`, `/hr`, `/hom`, `/alh`, `/hslist`, `/index`, `/clist`, `/on`, `/off`, `/version`, `/endurance`, `/emotes`, `/clear`, `/log [file]`, `/help [verb]` (also `/?`; the game's own help text), the `/allegiance` and `/house` management subcommands (officers, titles, bans, chat, lock, MOTD, guests, storage, boot, hooks, open and close); any other `/verb` or `@verb` goes to the server as `@verb` (the server's admin commands). Incoming chat prints worded as the chat box shows it, behind a class tag (`[say]`, `[tell]`, `[msg]`, ...; channel lines carry their own `[Name]`); status-overlay text prints behind `[client]`; the console's own notices behind `-- `. The console stands in for the main chat window: a text class that window's default filter hides is not printed, and when standard output is a terminal each chat line is written in the window's colour for its class and notices are dimmed. A line goes through the session's one chat entry (its talk focus and tell target decide where plain text goes; the last 100 lines are kept for recall), and an empty line sends whatever draft the entry holds. `/status` (or `@status`) prints the session's generation, where it is in its life and where the character stands, on every host. `/title` is accepted and does nothing. |
 | `/log [file]` (chat) | `openac` (both forms) | off | Copies every chat line, worded, to `file` (`.txt` added when it has no extension), appending; a bare name lands in `<data folder>/logs/`; `/log` alone stops. |
@@ -358,7 +643,7 @@ move of the install folder holds it exclusively.
 
 | Option | Binary | Default | Meaning |
 |---|---|---|---|
-| `--root-dir <path>` | `openac-launcher` | the resolved root (see `OPENAC_ROOT_DIR`; the launcher and the client share it) | The whole install folder, absolute; the environment and the pointer file are not consulted. The profiles (`launcher-profiles.v3.json`, passwords in plain text; an older launcher's `launcher-profiles.v2.json`, or else `launcher-profiles.json`, is read once to migrate and never written) the remembered ticks (`launcher-checked-accounts.json`) and whether checked clients are kept running, with the relaunch delay (`launcher-relaunch.json`), and the consoles' Verbose (`launcher-console.json`) live in `settings/`; the content record (`retail-content.json`) and prepared content in `game/`; the client store, installed-plugin records and launcher update in `app/`; plugins in `plugins/`; each session's files in its session folder under `logs/` and the launcher's own log in `logs/launcher/launcher.log` (see "Folders and files"); the plugin list cache and icons, and the saved known server list (`known-servers.json`, `known-servers-players.json`), in `cache/`. |
+| `--root-dir <path>` | `openac-launcher` | the resolved root (see `OPENAC_ROOT_DIR`; the launcher and the client share it) | The whole install folder, absolute; the environment and the pointer file are not consulted. The profiles (`launcher-profiles.v3.json`, passwords in plain text; an older launcher's `launcher-profiles.v2.json`, or else `launcher-profiles.json`, is read once to migrate and never written) the remembered ticks (`launcher-checked-accounts.json`) and whether checked clients are kept running, with the relaunch delay (`launcher-relaunch.json`), the consoles' Verbose (`launcher-console.json`) and whether an AI agent is allowed (`launcher-agent.json`, with `agent.json` while one is) live in `settings/`; the content record (`retail-content.json`) and prepared content in `game/`; the client store, installed-plugin records and launcher update in `app/`; plugins in `plugins/`; each session's files in its session folder under `logs/` and the launcher's own log in `logs/launcher/launcher.log` (see "Folders and files"); the plugin list cache and icons, and the saved known server list (`known-servers.json`, `known-servers-players.json`), in `cache/`. |
 | `--config-dir <path> --data-dir <path> --cache-dir <path>` | `openac-launcher` | — | An isolated set of folders: all three together, each absolute; they win over `--root-dir`. |
 | `--update-manifest-uri <https-uri>` | `openac-launcher` | the project's release feed (`openac-manifest.json` of the latest release at `eriknihlen/OpenAC`; while that has none, `manifest.json` of the latest release at `eriknihlen/openac-rust`) | The release feed to check for a client or launcher update instead (HTTPS, or HTTP to this machine for tests; no user information, query or fragment). Check for updates (top right) checks the client, the launcher and the installed plugins at once; the launcher also checks at startup and every 20 minutes while open, and only the startup check verifies the installed client. While open it also reads the release feed of every repository an installed plugin came from every 30 seconds (10 minutes after GitHub answers 429) and checks the installed plugins when one changed. A newer launcher is staged in `<root>/app/launcher-update` and applied by a restart: the staged launcher runs as a helper, replaces the files of the launcher folder with a rollback journal, and starts the new launcher, which confirms it runs. |
 | `--acdream-self-update-helper-v1 <pid> <folder> <id> ...`, `--acdream-self-update-confirm-v1 <id> ...` | `openac-launcher` | — | Internal: the launcher starts itself with these during a self-update (the same arguments as the retired C# client's launcher); the launcher's own options follow them. Any other `--acdream-self-update-` first argument exits 64. Exit codes of the helper: 0 updated, 73 a session holds the update lock (the update waits for the next start), 74 rolled back and the old launcher started, 75 the state could not be verified and nothing was started. |
@@ -368,6 +653,7 @@ move of the install folder holds it exclusively.
 | `OPENAC_LAUNCHER_FINGERPRINT` (at build time) | `openac-launcher` | unset: updates by version | Read when the launcher is compiled, not when it runs: a release build carries the SHA-256 of what its launcher is built from, and updates itself only when the release's fingerprint file beside the manifest (`openac-launcher-fingerprint.json` beside `openac-manifest.json`, `launcher-fingerprint.json` beside `manifest.json`) names another fingerprint for that release; a matching launcher stays and installs the new client. A developer build has none and, like a release without the file or with one that cannot be read within 5 s, compares versions. |
 | the client it starts | `openac-launcher` | the active versioned client, else `openac` beside the launcher | Until a verified client is installed in the data folder's version store, the launcher starts the `openac` in its own folder (build both: `cargo build -p openac -p openac-launcher`). The child inherits the launcher's environment (`OPENAC_NO_AUDIO` and the rest). |
 | a running row's Launch mode box | `openac-launcher` | — | While the row's play session runs, Graphical opens a game window on it (the client's console gets `/window <session id>`) and Headless closes the window (`/close`); the session keeps playing, nothing restarts or reconnects, and the next launch's saved mode follows the pick. The box shows the window as the client reports it in its status file (`windowOpened`, `windowClosed`, `windowFailed`) and takes no other pick until the client answers; a switch that cannot be sent, that the client refuses, or that it does not answer within 30 s puts the box back and says why on the status line. A row's console opens while its session has no window. Every play session starts with its console for this (`openac --session-config <file> --console` or `openac run --config <file> --console`, without `OPENAC_HEADLESS`). |
+| the settings' Allow AI agent box | `openac-launcher` | off | Lets a program on this computer use the launcher and play in the clients it starts; see [The launcher bridge](#the-launcher-bridge) and [Let an AI play](@/docs/ai-agent.md). |
 | a session console's Verbose box | `openac-launcher` | off | A row's console shows what a player would see in the game: the chat the main chat window shows, the status box's text, what was typed into the console (behind `> `) and the console's answers (the lines the client marks, see `OPENAC_CONSOLE_KINDS`). Verbose shows every line the client writes, as before; a client that marks nothing (one from before the marks) has every line shown either way. One setting for every console, remembered in `launcher-console.json` in `settings/` (`{ "verbose": true }`); a file that cannot be read is left as it is and said on the status line. |
 | closing the launcher window | `openac-launcher` | — | While a client the launcher started still runs, the close button asks "Closing the launcher will log off and close N running client(s)." with Close and Cancel (or Escape: nothing changes). Close keeps the window open on a "Closing" view: every client is logged out at once (a graceful logout, then a kill after 30 s), one line each ("Logging out…", "Closed", "Did not respond, closed by force") under "Closing N of M clients…", and "Close now" kills the rest; meanwhile nothing starts (Play, automatic relaunch and the control endpoint's `start` are refused), and the window closes once every client has ended. A staged launcher update that restarts the launcher closes its clients the same way first. With none running (a session whose process has ended does not count) the window closes at once, so a script that stops every session first is never asked. |
 | `OPENAC_LAUNCHER_SCRIPT` | `openac-launcher` | off | Diagnostic: a file of commands the window runs one line at a time, for hands-free checks: `wait <s>`, `screenshot <file.png>` (the launcher window, after dialogs have faded in), `window-size <width> <height>` (the window's inner size in logical pixels, never below its minimum of 760 x 460), `tab accounts\|plugins`, `open settings\|log\|first-run\|update\|edit-accounts\|edit-servers\|logon-commands\|add-server`, `open row-options <account> <server>`, `open install <plugin id>`, `open remove <plugin id>`, `close`, `first-run-dir <path>`, `first-run-save`, `editor-row <n> <name> <value>`, `editor-add-row`, `editor-line <text>` (a line appended to the accounts or logon-commands text), `editor-show-passwords on\|off` (the accounts editor's Show passwords), `editor-save`, `check <account> <server> on\|off`, `character <account> <server> <name>`, `mode <account> <server> graphical\|headless`, `play <account> <server>`, `play-selected`, `stop <account> <server>`, `console <account> <server>`, `console-send <account> <server> <text>` (opens the row's console and sends the line), `close-consoles`, `refresh-plugins`, `wait-plugins <s>` (until no plugin list check, Discover release check or install runs; prints `script: plugins idle` and the tab's error, if any), `install-choice none\|all` (the install dialog's Enable for), `install-confirm` (its Install), `remove-confirm` (the remove dialog's Remove), `check-servers`, `wait-in-world <account> <server> <s>`, `wait-ended <account> <server> <s>`, `wait-window <account> <server> graphical\|headless <s>` (until the running row's client reports its window open or closed; prints the outcome and the status line), `close-launcher` (the window's close button: prints the confirmation it asks while clients run, or that it may close at once), `close-cancel` (the confirmation's Cancel), `rebuild-gpu` (the window builds its GPU device, surface and renderer again, as after a lost device, and gives the new renderer every texture), `print <text>`, `quit`. Words with spaces go in double quotes; a value written `env:NAME` is read from that variable, so a password never sits in the script. Each line is echoed on standard output as `script: ...`. Use Windows paths for screenshots on Windows. |

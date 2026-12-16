@@ -705,11 +705,12 @@ fn ask_plugin(
     }
 }
 
-/// Calls service `call` of another plugin for plugin `caller`: the owner
+/// Calls service `call` of another plugin for plugin `caller` (or the
+/// client's own caller, [`crate::PluginSession::call_service`]): the owner
 /// answers through its callback export, under its own deadline, unless
 /// the caller's entry call already lent other plugins all the time it may
 /// ([`Context::lend_ceiling`]).
-fn call_service(
+pub(crate) fn call_service(
     caller: &str,
     call: ServiceCall,
     others: Option<&mut Others<'_>>,

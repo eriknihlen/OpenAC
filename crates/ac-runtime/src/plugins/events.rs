@@ -87,7 +87,7 @@ pub struct PluginServices {
     /// The known-spell lists plugins read, and their revision.
     pub(super) known_spells: super::magic::KnownSpells,
     /// The creature a plugin-driven swing was armed at, 0 for none.
-    pub(super) armed_attack_target: u32,
+    pub(crate) armed_attack_target: u32,
     /// The plugin holding combat control, if one does.
     pub(super) combat_control: Option<String>,
     /// The trade and vendor as last reported, and the plugin vendor lists.
@@ -112,6 +112,8 @@ pub struct PluginServices {
     /// Each plugin's CPU baseline for `host_process_stats`, from its
     /// previous call; dropped when it unloads.
     pub(super) cpu_meters: HashMap<String, ac_host::process_stats::CpuMeter>,
+    /// The agent bridge's listener, if one listens.
+    pub(crate) agent: super::agent::AgentListener,
 }
 
 /// Activations a plugin started and has not heard the end of.
@@ -191,6 +193,7 @@ impl Default for PluginServices {
             chat: super::chat::ChatWatch::default(),
             window_minimized: false,
             peers: super::peer_link::PeerLink::default(),
+            agent: super::agent::AgentListener::default(),
         }
     }
 }

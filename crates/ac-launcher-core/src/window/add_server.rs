@@ -68,6 +68,9 @@ impl KnownServerRow {
 /// The dialog's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddServerDialog {
+    /// A program adds the server, not the player: it gets none of the saved
+    /// accounts.
+    pub for_program: bool,
     /// Shown.
     pub is_open: bool,
     /// The known list is loading.
@@ -95,6 +98,7 @@ pub struct AddServerDialog {
 impl Default for AddServerDialog {
     fn default() -> Self {
         Self {
+            for_program: false,
             is_open: false,
             is_loading: false,
             name: String::new(),
@@ -313,7 +317,12 @@ impl AddServerDialog {
         port: i32,
         orchestrator: &dyn Orchestration,
     ) -> bool {
-        if let Err(error) = orchestrator.add_server(name, host, port) {
+        let added = if self.for_program {
+            orchestrator.add_server_for_program(name, host, port)
+        } else {
+            orchestrator.add_server(name, host, port)
+        };
+        if let Err(error) = added {
             self.notice = None;
             self.error = Some(match error {
                 OrchestratorError::Profile(ProfileError::Io(_)) => {

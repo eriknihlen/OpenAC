@@ -16,7 +16,7 @@ use super::output_capture::BoundedProcessOutputCapture;
 
 /// What to start. Carries no credential: the password goes through
 /// standard input only.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct LauncherProcessSpec {
     /// The program.
     pub executable_path: PathBuf,
@@ -33,6 +33,32 @@ pub struct LauncherProcessSpec {
     /// Keep standard input open after the password (a console session
     /// reads typed lines from it for as long as it runs).
     pub keep_standard_input_open: bool,
+}
+
+impl std::fmt::Debug for LauncherProcessSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The agent bridge's token opens the client: its name only.
+        let environment: Vec<(&str, &str)> = self
+            .environment
+            .iter()
+            .map(|(name, value)| match name.as_str() {
+                super::AGENT_TOKEN_VARIABLE => (name.as_str(), "(hidden)"),
+                name => (name, value.as_str()),
+            })
+            .collect();
+        f.debug_struct("LauncherProcessSpec")
+            .field("executable_path", &self.executable_path)
+            .field("arguments", &self.arguments)
+            .field("working_directory", &self.working_directory)
+            .field("environment", &environment)
+            .field(
+                "supports_console_graceful_stop",
+                &self.supports_console_graceful_stop,
+            )
+            .field("output_log_path", &self.output_log_path)
+            .field("keep_standard_input_open", &self.keep_standard_input_open)
+            .finish()
+    }
 }
 
 impl LauncherProcessSpec {
@@ -154,6 +180,14 @@ impl SystemChildProcess {
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
         } else {
             command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        }
+        // The launcher's own settings stay with it, and agent bridge
+        // settings come from the spec only.
+        command.env_remove(super::LAUNCHER_TOKEN_VARIABLE);
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(super::is_kept_from_clients) {
+                command.env_remove(name);
+            }
         }
         for (name, value) in &self.spec.environment {
             command.env(name, value);
@@ -426,4 +460,97 @@ fn send_console_stop(pid: u32) -> bool {
 #[cfg(not(any(unix, windows)))]
 fn send_console_stop(_pid: u32) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_never_inherits_the_launcher_bridge_token() {
+        let process = SystemChildProcess::new(LauncherProcessSpec::new("client", Vec::new()));
+        let command = process.command();
+        assert!(command.get_envs().any(|(name, value)| {
+            name == super::super::LAUNCHER_TOKEN_VARIABLE && value.is_none()
+        }));
+        for kept in [
+            "OPENAC_LAUNCHER_BRIDGE",
+            "OPENAC_AGENT_BRIDGE",
+            "openac_agent_token",
+        ] {
+            assert!(super::super::is_kept_from_clients(kept), "{kept}");
+        }
+        for passed in ["OPENAC_ROOT_DIR", "OPENAC_STATUS_HEARTBEAT", "PATH"] {
+            assert!(!super::super::is_kept_from_clients(passed), "{passed}");
+        }
+    }
+
+    /// Runs itself again with every variable set, as they would be in a
+    /// launcher started with them.
+    #[test]
+    fn a_client_inherits_none_of_the_agent_and_launcher_variables() {
+        const INSIDE: &str = "LAUNCHER_CHILD_ENVIRONMENT_FIXTURE";
+        const KEPT: [&str; 10] = [
+            "OPENAC_AGENT_BRIDGE",
+            "OPENAC_AGENT_TOKEN",
+            "OPENAC_AGENT_ACCESS",
+            "OPENAC_AGENT_ACTIONS_PER_MINUTE",
+            "OPENAC_AGENT_AUDIT",
+            "OPENAC_LAUNCHER_BRIDGE",
+            "OPENAC_LAUNCHER_TOKEN",
+            "OPENAC_LAUNCHER_ACCESS",
+            "OPENAC_LAUNCHER_ACTIONS_PER_MINUTE",
+            "OPENAC_LAUNCHER_AUDIT",
+        ];
+        if std::env::var_os(INSIDE).is_some() {
+            let process = SystemChildProcess::new(LauncherProcessSpec::new("client", Vec::new()));
+            let command = process.command();
+            for name in KEPT {
+                assert!(std::env::var_os(name).is_some(), "{name} is set here");
+                assert!(
+                    command
+                        .get_envs()
+                        .any(|(given, value)| given == name && value.is_none()),
+                    "{name} reaches the client"
+                );
+            }
+            assert!(!command.get_envs().any(|(given, _)| given == INSIDE));
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "launching::process::tests::a_client_inherits_none_of_the_agent_and_launcher_variables",
+                "--nocapture",
+            ])
+            .env(INSIDE, "1")
+            .envs(KEPT.map(|name| (name, "inherited")))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_spec_shows_no_agent_token() {
+        let mut spec = LauncherProcessSpec::new("client", Vec::new());
+        spec.environment = vec![
+            (super::super::AGENT_TOKEN_VARIABLE.into(), "s3cret".into()),
+            (super::super::AGENT_ACCESS_VARIABLE.into(), "act".into()),
+        ];
+        let shown = format!("{spec:?}");
+        assert!(!shown.contains("s3cret"), "{shown}");
+        assert!(shown.contains("act"), "{shown}");
+        // The client itself gets it.
+        let process = SystemChildProcess::new(spec);
+        assert!(process.command().get_envs().any(|(name, value)| {
+            name == super::super::AGENT_TOKEN_VARIABLE
+                && value.is_some_and(|value| value == "s3cret")
+        }));
+        assert!(!format!("{process:?}").contains("s3cret"));
+    }
 }

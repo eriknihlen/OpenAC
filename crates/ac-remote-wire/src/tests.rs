@@ -2417,6 +2417,8 @@ fn command_name(command: &SessionCommand) -> &'static str {
         C::Detach => "Detach",
         C::WorldTap(_) => "WorldTap",
         C::Shutdown => "Shutdown",
+        C::Agent(_) => "Agent",
+        C::AgentListen(_) => "AgentListen",
         C::ListObjects => "ListObjects",
         C::AnswerConfirmation { .. } => "AnswerConfirmation",
         C::AnswerOpenConfirmation { .. } => "AnswerOpenConfirmation",
@@ -2468,6 +2470,19 @@ fn in_process_commands_have_no_encoding() {
         (SessionCommand::AttachRemote(tx), "AttachRemote"),
         (SessionCommand::Detach, "Detach"),
         (SessionCommand::Shutdown, "Shutdown"),
+        (
+            SessionCommand::Agent(
+                ac_runtime::agent::AgentCall::new(ac_runtime::agent::AgentRequest::State).0,
+            ),
+            "Agent",
+        ),
+        (
+            SessionCommand::AgentListen(Some(ac_runtime::agent::AgentEar {
+                feed: std::sync::mpsc::channel().0,
+                object_updates: false,
+            })),
+            "AgentListen",
+        ),
     ] {
         assert_eq!(
             encode_command(&command, &e).unwrap_err(),

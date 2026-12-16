@@ -282,6 +282,12 @@ impl Navigation {
         self.walk.is_busy()
     }
 
+    /// Who owns the walk under way, if one is.
+    #[must_use]
+    pub(crate) fn walk_owner(&self) -> Option<&str> {
+        self.ownership.owner_of(&self.walk)
+    }
+
     /// The walk controller (the window's grid and route views read it).
     #[must_use]
     pub fn walk(&self) -> &WalkController {

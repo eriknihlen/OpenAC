@@ -3,6 +3,24 @@
 use super::ContractEntry;
 use crate::text::format_duration;
 
+/// Whether a contract can be taken (again) now: its progress text reads
+/// `"Available"`. Parameters as in [`build_progress_text`].
+#[must_use]
+pub fn is_available(
+    stage: u32,
+    time_when_repeats: f64,
+    received_at_seconds: f64,
+    entry: &ContractEntry,
+    now_seconds: f64,
+) -> bool {
+    match stage {
+        1 => true,
+        3 if time_when_repeats <= 0.0 => !entry.questflag_repeat_time.is_empty(),
+        3 => time_when_repeats - (now_seconds - received_at_seconds) <= 0.0,
+        _ => false,
+    }
+}
+
 /// The progress text for one tracked contract.
 ///
 /// `stage` is the wire stage: 1 available, 2 in progress, 3 done, and 4 or
@@ -27,23 +45,20 @@ pub fn build_progress_text(
     entry: &ContractEntry,
     now_seconds: f64,
 ) -> String {
+    if is_available(
+        stage,
+        time_when_repeats,
+        received_at_seconds,
+        entry,
+        now_seconds,
+    ) {
+        return "Available".to_owned();
+    }
     match stage {
-        1 => "Available".to_owned(),
         2 => "In Progress".to_owned(),
+        3 if time_when_repeats <= 0.0 => "Done".to_owned(),
         3 => {
-            if time_when_repeats <= 0.0 {
-                return if entry.questflag_repeat_time.is_empty() {
-                    "Done"
-                } else {
-                    "Available"
-                }
-                .to_owned();
-            }
-            let elapsed = now_seconds - received_at_seconds;
-            let remaining = time_when_repeats - elapsed;
-            if remaining <= 0.0 {
-                return "Available".to_owned();
-            }
+            let remaining = time_when_repeats - (now_seconds - received_at_seconds);
             format!("Done ({} to Repeat)", format_duration(remaining))
         }
         4.. => {
