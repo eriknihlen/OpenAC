@@ -9,6 +9,12 @@
 //! tool. The client may start later, end and start again: each tool call
 //! connects when there is no connection, and says so when it cannot. It
 //! reads no game data and touches no folder of the client's.
+//!
+//! With neither variable set it works over the launcher instead and reaches
+//! every client the launcher runs: see the `fleet` module.
+
+#[path = "agent_fleet.rs"]
+mod fleet;
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
@@ -330,11 +336,9 @@ impl Drop for Link {
 }
 
 impl Link {
-    fn connect(
-        address: &str,
-        token: &str,
-        kept: &Arc<Mutex<Kept>>,
-    ) -> Result<(Self, Access, Vec<String>), String> {
+    /// Connects to a bridge, a client's or the launcher's, and presents the
+    /// token; with what it answered to that.
+    fn open(address: &str, token: &str, kept: &Arc<Mutex<Kept>>) -> Result<(Self, Node), String> {
         let address = crate::agent_bridge::parse_address(address)?;
         let stream = TcpStream::connect(address)
             .map_err(|e| format!("cannot reach the agent bridge at {address}: {e}"))?;
@@ -367,11 +371,23 @@ impl Link {
             gone,
             next_id: 0,
         };
+        let auth = link
+            .call("auth", object([("token", text(token))]))
+            .map_err(|(Failure::NotSent(why) | Failure::Said(why))| why)?;
+        Ok((link, auth))
+    }
+
+    /// Connects to a client's bridge and listens to its sessions.
+    fn connect(
+        address: &str,
+        token: &str,
+        kept: &Arc<Mutex<Kept>>,
+    ) -> Result<(Self, Access, Vec<String>), String> {
+        let (mut link, auth) = Self::open(address, token, kept)?;
         let mut ask = |method: &str, params| {
             link.call(method, params)
                 .map_err(|(Failure::NotSent(why) | Failure::Said(why))| why)
         };
-        let auth = ask("auth", object([("token", text(token))]))?;
         let access = text_of(member(&auth, "access"))
             .and_then(Access::parse)
             .unwrap_or(Access::Read);
@@ -390,6 +406,16 @@ impl Link {
 
     /// One request to the bridge and its answer.
     fn call(&mut self, method: &str, params: Node) -> Result<Node, Failure> {
+        self.call_for(method, params, PATIENCE)
+    }
+
+    /// [`call`](Self::call), with another patience.
+    fn call_for(
+        &mut self,
+        method: &str,
+        params: Node,
+        patience: Duration,
+    ) -> Result<Node, Failure> {
         if self.gone.load(Ordering::Acquire) {
             return Err(Failure::NotSent("the agent bridge has gone".into()));
         }
@@ -407,7 +433,7 @@ impl Link {
             .write_all(line.as_bytes())
             .map_err(|e| Failure::NotSent(format!("the agent bridge has gone: {e}")))?;
         loop {
-            let answer = match self.answers.recv_timeout(PATIENCE) {
+            let answer = match self.answers.recv_timeout(patience) {
                 Ok(answer) => answer,
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(Failure::Said(
@@ -513,37 +539,84 @@ impl Adapter {
 
     fn events(&mut self, arguments: &Node) -> Node {
         let trouble = self.link().err();
-        let wanted = Wanted {
-            after: number_of(member(arguments, "after")),
-            max: number_of(member(arguments, "max"))
-                .and_then(|m| usize::try_from(m).ok())
-                .unwrap_or(50)
-                .max(1),
-            kinds: match member(arguments, "kinds").map(|n| &n.value) {
-                Some(Value::Array(names)) => names
+        told(&self.kept, trouble.as_deref(), arguments)
+    }
+}
+
+/// The `events` tool's answer: what `kept` has of what `arguments` ask for,
+/// and the `trouble` with the connection.
+fn told(kept: &Mutex<Kept>, trouble: Option<&str>, arguments: &Node) -> Node {
+    let wanted = Wanted {
+        after: number_of(member(arguments, "after")),
+        max: number_of(member(arguments, "max"))
+            .and_then(|m| usize::try_from(m).ok())
+            .unwrap_or(50)
+            .max(1),
+        kinds: match member(arguments, "kinds").map(|n| &n.value) {
+            Some(Value::Array(names)) => names
+                .iter()
+                .filter_map(|n| text_of(Some(n)).map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        },
+        session: text_of(member(arguments, "session")).map(str::to_owned),
+    };
+    let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let (picked, last, missed) = kept.pick(&wanted);
+    object([
+        ("connected", boolean(trouble.is_none())),
+        ("notice", trouble.map_or_else(null, text)),
+        (
+            "events",
+            array(
+                picked
                     .iter()
-                    .filter_map(|n| text_of(Some(n)).map(str::to_owned))
-                    .collect(),
-                _ => Vec::new(),
-            },
-            session: text_of(member(arguments, "session")).map(str::to_owned),
-        };
-        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        let (picked, last, missed) = kept.pick(&wanted);
-        object([
-            ("connected", boolean(trouble.is_none())),
-            ("notice", trouble.as_deref().map_or_else(null, text)),
-            (
-                "events",
-                array(
-                    picked.iter().map(|(n, event)| {
-                        object([("n", integer(*n)), ("event", (*event).clone())])
-                    }),
-                ),
+                    .map(|(n, event)| object([("n", integer(*n)), ("event", (*event).clone())])),
             ),
-            ("last", integer(last)),
-            ("missed", boolean(missed)),
-        ])
+        ),
+        ("last", integer(last)),
+        ("missed", boolean(missed)),
+    ])
+}
+
+/// What the MCP server serves: one client's bridge, or the launcher with
+/// every client's.
+trait Served {
+    /// What the AI client is told once, as it connects.
+    fn instructions(&self) -> String;
+    /// The tools there are now.
+    fn list(&mut self) -> Node;
+    /// A tool's answer.
+    fn use_tool(&mut self, name: &str, arguments: &Node) -> Node;
+    /// Whether the tools are others than last listed; true once a change.
+    fn list_changed(&mut self) -> bool {
+        false
+    }
+}
+
+impl Served for Adapter {
+    fn instructions(&self) -> String {
+        INSTRUCTIONS.to_owned()
+    }
+
+    fn list(&mut self) -> Node {
+        // With no client yet, all of them: the bridge refuses what it
+        // does not allow when it is there.
+        let _ = self.link();
+        tools(self.access.unwrap_or(Access::Command))
+    }
+
+    fn use_tool(&mut self, name: &str, arguments: &Node) -> Node {
+        if name == "events" {
+            return tool_result(&to_line(&self.events(arguments)), false);
+        }
+        let Some(method) = method_of(name) else {
+            return tool_result(&format!("no tool {name}"), true);
+        };
+        match self.call(method.name, arguments) {
+            Ok(result) => tool_result(&to_line(&result), false),
+            Err(error) => tool_result(&error, true),
+        }
     }
 }
 
@@ -580,7 +653,7 @@ fn tool_result(body: &str, is_error: bool) -> Node {
 }
 
 /// Answers one MCP request; none for a notification.
-fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
+fn answer(served: &mut dyn Served, request: &Node) -> Option<Node> {
     let id = member(request, "id")?.clone();
     let method = text_of(member(request, "method")).unwrap_or_default();
     let params = member(request, "params");
@@ -593,7 +666,10 @@ fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
                 .unwrap_or(&PROTOCOLS[0]);
             Ok(object([
                 ("protocolVersion", text(spoken)),
-                ("capabilities", object([("tools", object([]))])),
+                (
+                    "capabilities",
+                    object([("tools", object([("listChanged", boolean(true))]))]),
+                ),
                 (
                     "serverInfo",
                     object([
@@ -601,17 +677,11 @@ fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
                         ("version", text(env!("CARGO_PKG_VERSION"))),
                     ]),
                 ),
-                ("instructions", text(INSTRUCTIONS)),
+                ("instructions", text(&served.instructions())),
             ]))
         }
         "ping" => Ok(object([])),
-        "tools/list" => {
-            // With no client yet, all of them: the bridge refuses what it
-            // does not allow when it is there.
-            let _ = adapter.link();
-            let access = adapter.access.unwrap_or(Access::Command);
-            Ok(object([("tools", tools(access))]))
-        }
+        "tools/list" => Ok(object([("tools", served.list())])),
         "tools/call" => {
             let name = params
                 .and_then(|p| text_of(member(p, "name")))
@@ -620,16 +690,7 @@ fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
                 .and_then(|p| member(p, "arguments"))
                 .cloned()
                 .unwrap_or_else(|| object([]));
-            Ok(if name == "events" {
-                tool_result(&to_line(&adapter.events(&arguments)), false)
-            } else if let Some(method) = method_of(name) {
-                match adapter.call(method.name, &arguments) {
-                    Ok(result) => tool_result(&to_line(&result), false),
-                    Err(error) => tool_result(&error, true),
-                }
-            } else {
-                tool_result(&format!("no tool {name}"), true)
-            })
+            Ok(served.use_tool(name, &arguments))
         }
         _ => Err((-32601, format!("no method {method}"))),
     };
@@ -652,24 +713,28 @@ fn failure(id: Node, code: i32, message: &str) -> Node {
 
 /// Answers one line: a request, or a list of them (which one of the
 /// protocol's revisions sends).
-fn answer_line(adapter: &mut Adapter, line: &str) -> Option<Node> {
+fn answer_line(served: &mut dyn Served, line: &str) -> Option<Node> {
     let Ok(request) = ac_host::json::parse(line.as_bytes()) else {
         return Some(failure(null(), -32700, "not JSON"));
     };
     match &request.value {
         Value::Array(requests) if !requests.is_empty() => {
-            let answers: Vec<Node> = requests.iter().filter_map(|r| answer(adapter, r)).collect();
+            let answers: Vec<Node> = requests.iter().filter_map(|r| answer(served, r)).collect();
             (!answers.is_empty()).then(|| array(answers))
         }
-        Value::Object(_) => answer(adapter, &request),
+        Value::Object(_) => answer(served, &request),
         _ => Some(failure(null(), -32600, "not a request")),
     }
 }
 
-/// Runs the adapter until standard input ends.
-pub(crate) fn run() -> ExitCode {
+/// Runs the adapter until standard input ends: over the client the
+/// environment names, or over the launcher when it names none.
+pub(crate) fn run(arguments: &[String]) -> ExitCode {
     let address = std::env::var(BRIDGE_VARIABLE).unwrap_or_default();
     let token = std::env::var(TOKEN_VARIABLE).unwrap_or_default();
+    if address.trim().is_empty() && token.trim().is_empty() {
+        return fleet::run(arguments);
+    }
     if address.trim().is_empty() || token.trim().is_empty() {
         errln!(
             "openac agent-mcp: set {BRIDGE_VARIABLE} and {TOKEN_VARIABLE} to the running client's bridge"
@@ -685,14 +750,26 @@ pub(crate) fn run() -> ExitCode {
         // Not the end: the client may start later.
         errln!("openac agent-mcp: {why}");
     }
+    serve(&mut adapter)
+}
+
+/// Answers standard input's requests on standard output until it ends.
+fn serve(served: &mut dyn Served) -> ExitCode {
     let stdout = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = answer_line(&mut adapter, &line) {
-            let mut out = to_line(&reply);
+        let reply = answer_line(served, &line);
+        let changed = served.list_changed().then(|| {
+            object([
+                ("jsonrpc", text("2.0")),
+                ("method", text("notifications/tools/list_changed")),
+            ])
+        });
+        for message in reply.into_iter().chain(changed) {
+            let mut out = to_line(&message);
             out.push('\n');
             let mut stdout = stdout.lock();
             if stdout
@@ -700,7 +777,7 @@ pub(crate) fn run() -> ExitCode {
                 .and_then(|()| stdout.flush())
                 .is_err()
             {
-                break;
+                return ExitCode::SUCCESS;
             }
         }
     }
