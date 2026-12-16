@@ -289,6 +289,18 @@ answered when the unassigned experience (for training, the skill credits)
 next goes up, and leaving the world ends the wait. What the character window or
 `Host::advance` sends is not waited for. A client older than 1.18 refuses to
 load a plugin that calls them.
+API 1.18 also added `blocked_by_cell_id`, `server_corrections` and
+`blocked_by_object_struck` at the end of `GoToReport`: what else the client
+saw stop a blocked walk, and whether the character really ran into the
+object the report names (see **Navigation** below). A plugin built for an
+older version is sent the report without them.
+API 1.19 added `refused` at the end of `InventoryCompletion`, the last
+inventory request that ended (`ItemState` and `LootState` carry it as
+`last_inventory_completion`): the server refused the request. Read it, not
+`weenie_error`, to know whether a move, split, merge, pickup, drop, wield or
+give went through: the server refuses many requests without an error code,
+and `weenie_error` is then 0, as for a request it carried out. A plugin
+built for an older version is sent the record without it.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -666,6 +678,35 @@ still part of the dungeon. A cell with no floor of its own (`floor_z` is
 a shut or locked door stops neither a reach search nor a preview. A walk
 opens a shut door when it reaches it and goes round a locked one.
 
+A walk that ends `Blocked` says what the client saw stop the character, so
+a plugin can react to each cause differently:
+
+- `blocked_by_object_id`: the object it ran into, such as a creature or a
+  closed door. When it ran into no object, this may still name one standing
+  beside the spot or in the way of every route. The object may have left
+  since.
+- `blocked_by_object_struck` (API 1.18): true only when the character really
+  ran into `blocked_by_object_id`. When it is false, the object only stands
+  nearby.
+- `blocked_by_cell_id` (API 1.18): it ran into a wall or other fixed
+  geometry (terrain, a building, scenery, a ledge) while in this cell. An
+  object named as well only stands beside the spot.
+- `server_corrections` (API 1.18): how many times the server put the
+  character somewhere else in the last moments of the walk. Only forced
+  positions and teleports count: the ordinary positions the server sends do
+  not move the character.
+
+When `blocked_by_object_struck` is false and the cell and the corrections
+are 0, the client does not know what stopped it. `reason` says the same in
+words.
+
+A character the server keeps putting back is not always `Blocked`. Ground it
+covers again after being put back counts as progress, so when it gets some
+way each time, the walk goes on without getting nearer (a walk has no time
+limit of its own), and a scripted move ends `TimeLimit` rather than
+`Blocked`. A plugin that must not wait for that watches `remaining_meters`
+and stops the walk itself.
+
 **Dungeon data.** `Host::dungeon_floorplan` and `Host::indoor_cells` read a
 landblock's cells from the game files once and keep them, so only the first
 call for a landblock costs a few milliseconds. Each `IndoorCell` lists its
@@ -901,7 +942,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.18",
+  "apiVersion": "1.19",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -917,7 +958,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.18"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.19"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

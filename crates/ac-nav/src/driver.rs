@@ -850,6 +850,13 @@ impl RouteDriver {
         }
     }
 
+    /// Whether the latest move on the travel channel is one this drive
+    /// began (or took over), not one from before it.
+    #[must_use]
+    pub fn owns_travel(&self, travel: &MoveChannelSnapshot) -> bool {
+        self.started && travel.sequence > self.travel_baseline
+    }
+
     fn baseline(&self, channel: &MoveChannelSnapshot) -> i64 {
         if self.take_over_moves && channel.state == ScriptedMoveState::Moving {
             channel.sequence - 1

@@ -390,6 +390,7 @@ impl PluginBinding<'_> {
             kind: request_kind(c.request_kind),
             source_id: c.request_item,
             weenie_error: c.request_error,
+            refused: c.request_failed,
         }
     }
 

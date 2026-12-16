@@ -19,6 +19,8 @@ pub(crate) use chat::NavigationSurface;
 mod place_floor_tests;
 mod sources;
 #[cfg(test)]
+mod struck_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) mod walk_tests;
@@ -32,7 +34,10 @@ use ac_nav::automation::{
     validate_arrival, validate_place,
 };
 use ac_nav::commands::NAME_SEARCH_METERS;
-use ac_nav::motor::{MoveChannel, MoveRequest, ScriptedMoveSnapshot, ScriptedMovement};
+use ac_nav::motor::{
+    MoveBlock, MoveChannel, MoveChannelSnapshot, MoveRequest, ScriptedMoveSnapshot,
+    ScriptedMovement,
+};
 use ac_nav::walk::{
     DEFAULT_ARRIVAL_METERS, NavPlan, NavReach, PathPreview, PlanMode, PlanStatus, PreviewTarget,
     ReachSearch, WalkController, WalkWorld,
@@ -714,6 +719,10 @@ impl chat::NavigationSurface for RuntimeSurface<'_, '_> {
         } else {
             ScriptedMoveSnapshot::default()
         }
+    }
+
+    fn move_block(&self, progress: &MoveChannelSnapshot) -> Option<MoveBlock> {
+        crate::movement::move_block(self.cx.world, progress)
     }
 
     fn selected(&self) -> Option<u32> {

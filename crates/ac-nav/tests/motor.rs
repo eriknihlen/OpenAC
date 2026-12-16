@@ -11,8 +11,8 @@
 //! Rust.
 
 use ac_nav::motor::{
-    MoveChannel, MoveDirection, MovePace, MoveRequest, ScriptedMoveOutput, ScriptedMoveSample,
-    ScriptedMoveState, ScriptedMovement,
+    MoveChannel, MoveContact, MoveDirection, MoveHindrance, MovePace, MoveRequest,
+    ScriptedMoveOutput, ScriptedMoveSample, ScriptedMoveState, ScriptedMovement,
 };
 use ac_physics::movement::MovementInput;
 use glam::Vec3;
@@ -28,6 +28,7 @@ struct At {
 
 fn sample(time: f64, at: At) -> ScriptedMoveSample {
     ScriptedMoveSample {
+        hindrance: MoveHindrance::default(),
         offset_from_start: Vec3::new(at.east, at.north, 0.0),
         heading_degrees: at.heading,
         time_seconds: time,
@@ -234,6 +235,47 @@ fn a_move_that_stops_making_progress_is_blocked() {
     movement.advance(&north(1.6, 0.1));
 
     assert_eq!(movement.snapshot().travel.state, ScriptedMoveState::Blocked);
+}
+
+fn held_up(contact: Option<MoveContact>, server_corrections: u32) -> MoveHindrance {
+    MoveHindrance {
+        contact,
+        server_corrections,
+    }
+}
+
+/// A blocked move keeps the last thing it ran into and counts the server's
+/// corrections, over the stretch that failed only: what happened before the
+/// move began or before its last good progress check did not block it.
+#[test]
+fn a_blocked_move_says_what_held_it_up_since_its_last_good_progress() {
+    let wall = MoveContact {
+        entity_id: 0,
+        cell_id: 0x0007_0145,
+    };
+    let monster = MoveContact {
+        entity_id: 77,
+        ..wall
+    };
+    let mut movement = moving(MoveDirection::Forward, 20.0);
+    let at = |time, y, hindrance| ScriptedMoveSample {
+        hindrance,
+        ..north(time, y)
+    };
+
+    movement.advance(&at(0.0, 0.0, held_up(Some(wall), 4)));
+    movement.advance(&at(1.5, 5.0, held_up(Some(wall), 2)));
+    assert_eq!(
+        movement.snapshot().travel.hindrance,
+        MoveHindrance::default()
+    );
+    movement.advance(&at(2.0, 5.0, held_up(Some(wall), 1)));
+    movement.advance(&at(2.5, 5.0, held_up(Some(monster), 1)));
+    movement.advance(&at(3.1, 5.0, held_up(None, 1)));
+
+    let travel = movement.snapshot().travel;
+    assert_eq!(travel.state, ScriptedMoveState::Blocked);
+    assert_eq!(travel.hindrance, held_up(Some(monster), 3));
 }
 
 #[test]
