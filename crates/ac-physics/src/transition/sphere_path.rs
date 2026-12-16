@@ -75,6 +75,8 @@ pub struct SpherePath {
     pub step_up_normal: Vec3,
     /// A collision was flagged in this step.
     pub collide: bool,
+    /// The object the flagged collision was with; 0 for the environment.
+    pub collide_object_id: u32,
 
     /// A step down is under way.
     pub step_down: bool,
@@ -160,6 +162,7 @@ impl Default for SpherePath {
             step_up: false,
             step_up_normal: Vec3::ZERO,
             collide: false,
+            collide_object_id: 0,
             step_down: false,
             step_down_amt: 0.0,
             walkable_valid: false,
@@ -243,10 +246,12 @@ impl SpherePath {
         self.set_check_pos(self.backup_check_pos, self.backup_check_cell_id);
     }
 
-    /// Flags a collision: remembers the check position, the normal, and
-    /// resets the walk fraction.
-    pub fn set_collide(&mut self, collision_normal: Vec3) {
+    /// Flags a collision with `object_id` (0 for the environment):
+    /// remembers the check position, the normal, and resets the walk
+    /// fraction.
+    pub fn set_collide(&mut self, collision_normal: Vec3, object_id: u32) {
         self.collide = true;
+        self.collide_object_id = object_id;
         self.backup_check_pos = self.check_pos;
         self.backup_check_cell_id = self.check_cell_id;
         self.step_up_normal = collision_normal;

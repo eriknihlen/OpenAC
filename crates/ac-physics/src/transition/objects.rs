@@ -157,8 +157,6 @@ impl Transition {
         self.sphere_path.obstruction_ethereal = ethereal_for_test;
 
         let collision_was_valid_pre = self.collision_info.collision_normal_valid;
-        let normal_writes_pre = self.collision_info.collision_normal_write_count;
-        let near_miss_pre = self.sphere_path.neg_poly_hit;
 
         let mut result = match obj.collision_type {
             ShadowCollisionType::Bsp => {
@@ -167,12 +165,14 @@ impl Transition {
                     self.sphere_path.obstruction_ethereal = false;
                     return None;
                 };
-                self.bsp_find_collisions(
-                    engine,
-                    &physics.bsp,
-                    Placement::new(obj.rotation, obj.position),
-                    obj.scale,
-                )
+                self.crediting(obj.entity_id, |t| {
+                    t.bsp_find_collisions(
+                        engine,
+                        &physics.bsp,
+                        Placement::new(obj.rotation, obj.position),
+                        obj.scale,
+                    )
+                })
             }
             ShadowCollisionType::Sphere => {
                 if bsp_only_dispatch(obj.state) {
@@ -180,13 +180,15 @@ impl Transition {
                 }
                 let is_creature =
                     obj.state & 0x40 != 0 || obj.flags.contains(EntityCollisionFlags::IS_CREATURE);
-                self.sphere_collision(obj, engine, is_creature)
+                self.crediting(obj.entity_id, |t| {
+                    t.sphere_collision(obj, engine, is_creature)
+                })
             }
             ShadowCollisionType::Cylinder => {
                 if bsp_only_dispatch(obj.state) {
                     return None;
                 }
-                self.cylinder_collision(obj, engine)
+                self.crediting(obj.entity_id, |t| t.cylinder_collision(obj, engine))
             }
         };
 
@@ -197,12 +199,6 @@ impl Transition {
         {
             result = TransitionState::Ok;
             self.collision_info.collision_normal_valid = false;
-        }
-
-        self.collision_info
-            .credit_collision_normal(normal_writes_pre, obj.entity_id);
-        if self.sphere_path.neg_poly_hit && !near_miss_pre {
-            self.sphere_path.neg_poly_object_id = obj.entity_id;
         }
 
         let attributed = result != TransitionState::Ok
@@ -371,7 +367,7 @@ impl Transition {
         if normalize_check_small(&mut n) {
             return TransitionState::Collided;
         }
-        self.sphere_path.set_collide(n);
+        self.sphere_path.set_collide(n, obj.entity_id);
         self.sphere_path.walk.walkable_allowance = LANDING_Z;
         TransitionState::Adjusted
     }
@@ -703,7 +699,7 @@ impl Transition {
         if normalize_check_small(&mut n) {
             return TransitionState::Collided;
         }
-        self.sphere_path.set_collide(n);
+        self.sphere_path.set_collide(n, obj.entity_id);
         self.sphere_path.walk.walkable_allowance = LANDING_Z;
         TransitionState::Adjusted
     }

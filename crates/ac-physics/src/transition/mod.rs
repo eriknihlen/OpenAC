@@ -107,6 +107,16 @@ impl Transition {
         Self::default()
     }
 
+    /// Runs `test` with what it records (a collision normal, a flagged
+    /// collision, a near miss) credited to `object_id`, 0 for the
+    /// environment.
+    fn crediting<R>(&mut self, object_id: u32, test: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = std::mem::replace(&mut self.collision_info.tested_object_id, object_id);
+        let result = test(self);
+        self.collision_info.tested_object_id = outer;
+        result
+    }
+
     /// Moves the body from the path's start toward its end. True when the
     /// sweep succeeded (the body is at `sphere_path.cur_pos`).
     pub fn find_transitional_position(&mut self, engine: &PhysicsEngine) -> bool {
@@ -189,6 +199,10 @@ impl Transition {
 
             self.collision_info.sliding_normal_valid = false;
             self.collision_info.clear_contact_plane();
+            if !self.sphere_path.collide {
+                // What an earlier step ran into did not stop this one.
+                self.sphere_path.collide_object_id = 0;
+            }
 
             let global_offset = self.sphere_path.global_offset;
             self.sphere_path.add_offset_to_check_pos(global_offset);
@@ -486,7 +500,9 @@ impl Transition {
                         self.object_info.stop_velocity();
                     } else {
                         let normal = self.sphere_path.step_up_normal;
-                        self.collision_info.set_collision_normal(normal);
+                        self.crediting(self.sphere_path.collide_object_id, |t| {
+                            t.collision_info.set_collision_normal(normal);
+                        });
                     }
 
                     return TransitionState::Collided;
@@ -499,14 +515,11 @@ impl Transition {
             {
                 self.sphere_path.neg_poly_hit = false;
                 let near_miss_object = self.sphere_path.neg_poly_object_id;
-                let normal_writes = self.collision_info.collision_normal_write_count;
 
                 if self.sphere_path.neg_step_up {
                     let normal = self.sphere_path.neg_collision_normal;
                     if !self.do_step_up(normal, engine) {
-                        let step_up_slide = self.step_up_slide();
-                        self.collision_info
-                            .credit_collision_normal(normal_writes, near_miss_object);
+                        let step_up_slide = self.crediting(near_miss_object, Self::step_up_slide);
                         if step_up_slide == TransitionState::Slid {
                             transit_state = step_up_slide;
                             self.collision_info.clear_contact_plane();
@@ -519,9 +532,8 @@ impl Transition {
                 } else {
                     let normal = self.sphere_path.neg_collision_normal;
                     let curr = self.sphere_path.global_curr_center[0].center;
-                    let slide = self.slide_sphere(normal, curr, 0);
-                    self.collision_info
-                        .credit_collision_normal(normal_writes, near_miss_object);
+                    let slide =
+                        self.crediting(near_miss_object, |t| t.slide_sphere(normal, curr, 0));
                     if slide == TransitionState::Collided {
                         return TransitionState::Collided;
                     }
@@ -1003,7 +1015,11 @@ impl Transition {
         self.sphere_path.walk.walkable_allowance = z_landing_value;
         self.sphere_path.save_check_pos();
 
-        let step_down = self.do_step_down(step_down_height, z_landing_value, engine);
+        // What the step up meets is tested for itself, not as part of what
+        // it steps over.
+        let step_down = self.crediting(0, |t| {
+            t.do_step_down(step_down_height, z_landing_value, engine)
+        });
 
         self.sphere_path.step_up = false;
         self.sphere_path.clear_walkable();
@@ -1105,6 +1121,7 @@ impl Transition {
             }
             if !ci.collision_normal_valid {
                 ci.set_collision_normal(Vec3::Z);
+                ci.collision_normal_object_id = self.sphere_path.collide_object_id;
             }
             let (cur_pos, cur_cell) = (self.sphere_path.cur_pos, self.sphere_path.cur_cell_id);
             self.sphere_path.set_check_pos(cur_pos, cur_cell);
@@ -1154,7 +1171,14 @@ impl Transition {
                             false,
                         );
                         if !oi.contact() {
+                            // Still held by whatever it ran into.
+                            let held_by = if ci.collision_normal_valid {
+                                ci.collision_normal_object_id
+                            } else {
+                                0
+                            };
                             ci.set_collision_normal(up);
+                            ci.collision_normal_object_id = held_by;
                             ci.collided_with_environment = true;
                         }
                         oi.state
