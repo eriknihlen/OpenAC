@@ -5,7 +5,8 @@
 //! it: the textures it uploaded and has not released, the latest picture,
 //! the command frames, the log and the pointer's shape.
 //!
-//! Needs the dats in `Documents\Asheron's Call` under the user's profile.
+//! Needs the dats: `OPENAC_DAT_DIR`, else `Documents\Asheron's Call` under
+//! the user's profile.
 
 #![allow(dead_code)]
 
@@ -80,7 +81,10 @@ impl Page {
     }
 
     pub fn with_high_res(high_res: bool) -> Self {
-        let dir = ac_dat::default_dat_dir().expect("a user profile");
+        let dir = std::env::var_os("OPENAC_DAT_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(ac_dat::default_dat_dir)
+            .expect("no dat directory: set OPENAC_DAT_DIR");
         let dats = DatCollection::open(&dir).expect("the installed dats");
         Self {
             module: Module::new(ClientPanels::new()),

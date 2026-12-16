@@ -222,10 +222,11 @@ mod tests {
     /// last cleared it, an enchantment's whole duration and caster:
     /// `since`-marked variants and fields) again, and API 1.17 (an
     /// object's icon underlay on the world-object record: a
-    /// `since`-marked field) again, and API 1.18 (what a blocked walk ran
-    /// into, whether that was the object it names, and the server's
-    /// corrections on the walk report: three `since`-marked fields) again.
-    const PUBLISHED: u64 = 0xf318_9512_272c_45aa;
+    /// `since`-marked field) again, and API 1.18 (a spend priced by ranks:
+    /// two imports; what a blocked walk ran into, whether that was the object
+    /// it names, and the server's corrections on the walk report: three
+    /// `since`-marked fields) again.
+    const PUBLISHED: u64 = 0xd3a2_7547_e31b_cfa3;
 
     /// The fingerprint API 1.17 was published with.
     const PUBLISHED_1_17: u64 = 0xfb8f_c7b3_46fd_1185;
@@ -241,6 +242,10 @@ mod tests {
              mark what was added `since` the version that adds it"
         );
     }
+
+    /// The imports API 1.18 added: a spend priced by ranks, and its price.
+    const API_1_18_IMPORTS: [Import; 2] =
+        [Import::CharacterAdvancePrice, Import::CharacterAdvanceRanks];
 
     /// The core shape every plugin built for API 1.17 carries.
     const API_1_17_CORE: u64 = 0x6d44_4a85_50b4_7d5f;
@@ -262,9 +267,9 @@ mod tests {
 
     /// API 1.18 added fields at the end of the walk report (in the core
     /// shape, through the navigation event, and in the call in
-    /// [`API_1_17_CHANGED`]), marked `since`, and no import. A plugin built
-    /// for API 1.17 keeps its core shape and its own shape for that call,
-    /// and has every other import as it is now.
+    /// [`API_1_17_CHANGED`]), and two imports, all marked `since`. A plugin
+    /// built for API 1.17 keeps its core shape and its own shape for that
+    /// call, lacks the new imports, and has every other import as it is now.
     #[test]
     fn api_1_17_plugins_keep_their_core_and_import_shapes() {
         let v1_17 = ApiVersion::new(1, 17);
@@ -276,10 +281,11 @@ mod tests {
         }
         let section = PluginLayout::parse(&section_at(v1_17)).unwrap();
         for import in Import::ALL {
-            assert!(import.since().is_at_most(v1_17), "{import:?}");
+            let new = API_1_18_IMPORTS.contains(import);
+            assert_eq!(import.since() == ApiVersion::new(1, 18), new, "{import:?}");
             assert_eq!(
                 section.import_shape(import.name()),
-                Some(shape_before_1_18(*import)),
+                (!new).then(|| shape_before_1_18(*import)),
                 "{import:?}"
             );
             assert_eq!(
@@ -343,10 +349,12 @@ mod tests {
         }
         let section = PluginLayout::parse(&section_at(v1_16)).unwrap();
         for import in Import::ALL {
-            assert!(import.since().is_at_most(v1_16), "{import:?}");
+            // API 1.18 added imports a plugin built for 1.16 lacks.
+            let had = import.since().is_at_most(v1_16);
+            assert_eq!(had, !API_1_18_IMPORTS.contains(import), "{import:?}");
             assert_eq!(
                 section.import_shape(import.name()),
-                Some(shape_before_1_17(*import)),
+                had.then(|| shape_before_1_17(*import)),
                 "{import:?}"
             );
             assert_eq!(
@@ -424,6 +432,8 @@ mod tests {
         for import in Import::ALL {
             let new = API_1_16_IMPORTS.contains(import);
             assert_eq!(import.since() == ApiVersion::new(1, 16), new, "{import:?}");
+            // Imports added after 1.16 are missing from 1.15 too.
+            let new = new || API_1_18_IMPORTS.contains(import);
             let expected = (!new).then(|| shape_before_1_16(*import));
             assert_eq!(section.import_shape(import.name()), expected, "{import:?}");
             if !new {

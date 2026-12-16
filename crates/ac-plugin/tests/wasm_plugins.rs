@@ -45,6 +45,8 @@ struct FakeSession {
     clock: bool,
     /// The lines plugins spoke to objects by id: the object and the text.
     tells: Vec<(u32, String)>,
+    /// The spends by ranks plugins sent: the kind, the stat and the cost.
+    advanced: Vec<(ac_plugin::abi::character::AdvancementKind, u32, u64)>,
     /// The players plugins asked for a trade, in order.
     trades_asked: Vec<u32>,
     /// The server's open question.
@@ -175,6 +177,37 @@ impl SessionApi for FakeSession {
             }
             // Sent for any id but 0, as the session sends it for a player
             // it knows; 0 is refused.
+            // A made-up character: skill 6 trained, a rank of it 1458
+            // experience; skill 7 untrained, training it 6 credits; the
+            // rest unknown. Sent only by `character_advance_ranks`.
+            Import::CharacterAdvancePrice | Import::CharacterAdvanceRanks => {
+                use ac_plugin::abi::character::{
+                    AdvancementKind as K, RankAdvancementResult, RankAdvancementStatus as S,
+                };
+                let send = import == Import::CharacterAdvanceRanks;
+                serve::<calls::CharacterAdvanceRanks>(request, |r| {
+                    let (status, cost, ranks, name) = match (r.kind, r.stat_id) {
+                        (K::Skill, 6) if r.ranks == 0 => (S::NoRanks, 0, 0, None),
+                        (K::Skill, 6) => (S::Affordable, 1458, 1, Some("Melee Defense")),
+                        (K::TrainSkill, 7) => (S::Affordable, 6, 0, Some("Missile Defense")),
+                        _ => (S::UnknownStat, 0, 0, None),
+                    };
+                    let status = if send && status == S::Affordable {
+                        self.advanced.push((r.kind, r.stat_id, cost));
+                        S::Sent
+                    } else {
+                        status
+                    };
+                    RankAdvancementResult {
+                        status,
+                        cost,
+                        ranks,
+                        name: name.map(str::to_owned),
+                        notice: None,
+                    }
+                })
+                .map_err(|error| error.to_string())
+            }
             Import::TradeOpen => serve::<calls::TradeOpen>(request, |partner| {
                 use ac_plugin::abi::trade::{TradeResult, TradeStatus};
                 if partner == 0 {
@@ -1162,13 +1195,41 @@ fn a_plugin_built_for_api_1_16_still_loads() {
     assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
 }
 
-/// API 1.18 added only fields at the end of the walk report (marked
-/// `since`): `probe` as an API 1.17 SDK built it still loads.
+/// API 1.18 added imports (a spend priced by ranks) and fields at the end of
+/// the walk report (marked `since`): `probe` as an API 1.17 SDK built it
+/// still loads.
 #[test]
 fn a_plugin_built_for_api_1_17_still_loads() {
     let v1_17 = ApiVersion::new(1, 17);
     let (loaded, error) = load_probe_built_for("probe-1-17", "1.17", &section_at(v1_17));
     assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
+}
+
+/// API 1.18: a plugin prices a spend by ranks and sends it through a real
+/// module; the session hears what was sent, the plugin the price.
+#[test]
+fn a_plugin_prices_and_sends_a_spend_by_ranks() {
+    use ac_plugin::abi::character::AdvancementKind as K;
+    let (_root, mut plugins, mut api) = suite_session("advance-ranks", engine(), &["suite"]);
+    assert_eq!(plugins.loaded_ids(), ["openac.suite"]);
+    let (p, a) = (&mut plugins, &mut api);
+    assert_eq!(
+        order(p, a, "suite", "price skill 6 1"),
+        "suite price 6: Affordable 1458 1 Melee Defense"
+    );
+    assert_eq!(
+        order(p, a, "suite", "raise skill 6 0"),
+        "suite raise 6: NoRanks 0 0 -"
+    );
+    assert_eq!(
+        order(p, a, "suite", "raise train 7 0"),
+        "suite raise 7: Sent 6 0 Missile Defense"
+    );
+    assert_eq!(
+        order(p, a, "suite", "raise vital 4 1"),
+        "suite raise 4: UnknownStat 0 0 -"
+    );
+    assert_eq!(api.advanced, [(K::TrainSkill, 7, 6)]);
 }
 
 /// API 1.16: a plugin asks another player for a trade and reads the
@@ -3921,27 +3982,34 @@ fn an_import_newer_than_the_plugins_api_version_is_refused() {
         error.contains("which API 1.8 added (the plugin was built for API 1.7)"),
         "{error}"
     );
+    // The first newer import the module lists is named: since `suite`
+    // calls API 1.16's and 1.18's, that may be one of those.
     let error = forged_suite_error("enchantments-forged-1-9", ApiVersion::new(1, 9));
     assert!(
         error.contains(
             "imports openac.character_all_enchantments, which API 1.10 added (the plugin was \
              built for API 1.9)"
-        ),
+        ) || error.contains("which API 1.18 added (the plugin was built for API 1.9)"),
         "{error}"
     );
-    // The first newer import the module lists is named: since `suite`
-    // calls API 1.16's, that may be one of those.
     let error = forged_suite_error("tell-forged-1-14", ApiVersion::new(1, 14));
     assert!(
         error.contains(
             "imports openac.chat_tell_object, which API 1.15 added (the plugin was built for \
              API 1.14)"
-        ) || error.contains("which API 1.16 added (the plugin was built for API 1.14)"),
+        ) || error.contains("which API 1.16 added (the plugin was built for API 1.14)")
+            || error.contains("which API 1.18 added (the plugin was built for API 1.14)"),
         "{error}"
     );
     let error = forged_suite_error("trade-open-forged-1-15", ApiVersion::new(1, 15));
     assert!(
-        error.contains("which API 1.16 added (the plugin was built for API 1.15)"),
+        error.contains("which API 1.16 added (the plugin was built for API 1.15)")
+            || error.contains("which API 1.18 added (the plugin was built for API 1.15)"),
+        "{error}"
+    );
+    let error = forged_suite_error("advance-ranks-forged-1-17", ApiVersion::new(1, 17));
+    assert!(
+        error.contains("which API 1.18 added (the plugin was built for API 1.17)"),
         "{error}"
     );
 }

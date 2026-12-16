@@ -153,8 +153,20 @@ fn composite(parts: &[u16]) -> Vec<u8> {
     out
 }
 
+/// `limit` as a test may wait for it: ten times longer in a debug build,
+/// whose code runs several times slower and shares the machine with every
+/// other test. A bound on work that does not hold takes far longer either way.
+fn allowing(limit: Duration) -> Duration {
+    if cfg!(debug_assertions) {
+        limit * 10
+    } else {
+        limit
+    }
+}
+
 /// `bake`, which must answer within `limit` whatever it answers.
 fn bake_within(bytes: Vec<u8>, pixel_size: f32, limit: Duration) -> Result<FontBake, String> {
+    let limit = allowing(limit);
     let start = Instant::now();
     let result = bake(bytes, pixel_size, &[(0x20, 0x7E)], MAXIMUM_GLYPHS);
     assert!(start.elapsed() < limit, "took {:?}", start.elapsed());
@@ -534,7 +546,7 @@ fn a_cid_font_whose_dictionaries_are_read_for_every_glyph_is_refused() {
     let why = bake(font(50_000), 16.0, &ranges, MAXIMUM_GLYPHS).unwrap_err();
     assert!(why.contains("too complex"), "{why}");
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < allowing(Duration::from_secs(5)),
         "{:?}",
         start.elapsed()
     );
@@ -739,7 +751,7 @@ fn a_lookup_and_subtable_listed_over_and_over_are_read_once() {
     let advances: f32 = (0..10_000).map(|_| a).sum();
     assert_eq!(font.measure_width(&line), advances);
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < allowing(Duration::from_secs(5)),
         "{:?}",
         start.elapsed()
     );

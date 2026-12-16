@@ -1384,7 +1384,9 @@ fn the_process_spec_carries_no_credential_like_member() {
 /// exits with the code; `wait-for-break <ready> <break> <label> args...`
 /// reads its input to the end, writes a ready file naming its arguments and
 /// input size, and waits for a console stop, which it records and exits 0;
-/// `echo-exit <code>` reads its input and exits with the code.
+/// `echo-exit <code>` reads its input and exits with the code;
+/// `ignore-break <ready>` writes a ready file and goes on through every
+/// console stop.
 #[test]
 fn fixture_console_child() {
     let Some(args) = fixture_args() else {
@@ -1411,6 +1413,12 @@ fn fixture_console_child() {
             let mut input = String::new();
             let _ = std::io::stdin().read_to_string(&mut input);
             std::process::exit(args[1].parse().unwrap());
+        }
+        "ignore-break" => {
+            ctrlc::set_handler(|| {}).unwrap();
+            std::fs::write(&args[1], "ready").unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+            std::process::exit(75);
         }
         "wait-for-break" => {
             let (ready, breaks, label) = (args[1].clone(), args[2].clone(), args[3].clone());
@@ -1519,6 +1527,48 @@ fn a_real_process_is_fed_its_input_and_its_exit_code_captured() {
         .unwrap();
     assert!(wait_for_exited(&supervisor, Duration::from_secs(30)));
     assert_eq!(supervisor.exit_code(), Some(5));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_real_process_killed_by_a_signal_names_it() {
+    use nix::sys::signal::{Signal, kill};
+    let supervisor = LauncherProcessSupervisor::system();
+    let mut command = LauncherProcessSpec::new("sleep", vec!["30".into()]);
+    command.supports_console_graceful_stop = false;
+    supervisor.start(&command, None).unwrap();
+    let id = i32::try_from(supervisor.process_id().unwrap()).unwrap();
+    kill(nix::unistd::Pid::from_raw(id), Signal::SIGKILL).unwrap();
+    assert!(wait_for_exited(&supervisor, Duration::from_secs(30)));
+    assert_eq!(supervisor.exit_code(), None);
+    assert_eq!(supervisor.exit_signal(), Some(9));
+}
+
+// What a kill after the timeout leaves behind tells it from every exit of
+// the client's own (0 and 2 to 6).
+#[test]
+fn a_real_process_that_ignores_the_stop_is_killed_and_shows_it() {
+    let root = TempDir::new("ignored-stop");
+    let ready = root.join("ready");
+    let supervisor = LauncherProcessSupervisor::system();
+    supervisor
+        .start(
+            &fixture_spec(&["ignore-break", &ready.display().to_string()]),
+            None,
+        )
+        .unwrap();
+    read_eventually_containing(&ready, "ready");
+    assert_eq!(
+        supervisor.stop(Duration::from_millis(50)).unwrap(),
+        StopOutcome::Killed
+    );
+    assert!(wait_for_exited(&supervisor, Duration::from_secs(30)));
+    if cfg!(windows) {
+        assert_eq!(supervisor.exit_code(), Some(1));
+    } else {
+        assert_eq!(supervisor.exit_code(), None);
+        assert_eq!(supervisor.exit_signal(), Some(9));
+    }
 }
 
 #[test]

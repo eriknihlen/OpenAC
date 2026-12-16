@@ -452,6 +452,8 @@ impl SessionApi for PluginBinding<'_> {
             CharacterEnchantments => |timed| self.character_enchantments(timed),
             CharacterAllEnchantments => |()| self.character_all_enchantments(),
             CharacterAdvance => |request| self.character_advance(request),
+            CharacterAdvancePrice => |request| self.character_advance_ranks(request, false),
+            CharacterAdvanceRanks => |request| self.character_advance_ranks(request, true),
             CharacterOptions => |()| self.character_options(),
             CharacterSetOption => |change| self.character_set_option(change),
             // C. World reads.
@@ -720,6 +722,8 @@ pub fn filter_held_chat(plugins: &mut ac_plugin::PluginSession, binding: &mut Pl
     }
 }
 
+#[cfg(test)]
+mod advancement_tests;
 #[cfg(test)]
 mod chat_tests;
 #[cfg(test)]
