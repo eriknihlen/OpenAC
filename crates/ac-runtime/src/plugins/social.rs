@@ -113,11 +113,11 @@ fn distance_to(world: &World, guid: u32) -> Option<f32> {
     Some(from.distance(global(target.position()?)))
 }
 
-fn fellowship_status(ran: Ran) -> FellowshipStatus {
+fn fellowship_status(ran: Ran) -> (FellowshipStatus, Option<String>) {
     match ran {
-        Ran::Done => FellowshipStatus::Accepted,
-        Ran::Refused(_) => FellowshipStatus::Rejected,
-        Ran::NoConnection => FellowshipStatus::Unavailable,
+        Ran::Done => (FellowshipStatus::Accepted, None),
+        Ran::Refused(why) => (FellowshipStatus::Rejected, Some(why)),
+        Ran::NoConnection => (FellowshipStatus::Unavailable, None),
     }
 }
 
@@ -193,8 +193,16 @@ impl PluginBinding<'_> {
     }
 
     fn fellowship(&mut self, command: FellowshipCommand) -> FellowshipStatus {
+        self.fellowship_said(command).0
+    }
+
+    /// A fellowship command, with the client's words when it refuses it.
+    pub(super) fn fellowship_said(
+        &mut self,
+        command: FellowshipCommand,
+    ) -> (FellowshipStatus, Option<String>) {
         if !self.in_world() {
-            return FellowshipStatus::Unavailable;
+            return (FellowshipStatus::Unavailable, None);
         }
         fellowship_status(
             self.run(SessionCommand::Gameplay(GameplayCommand::Fellowship(

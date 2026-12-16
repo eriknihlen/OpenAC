@@ -383,7 +383,8 @@ impl PluginBinding<'_> {
         }
     }
 
-    fn last_inventory_completion(&self) -> InventoryCompletion {
+    /// The last inventory request the server answered.
+    pub(super) fn last_inventory_completion(&self) -> InventoryCompletion {
         let c = self.state.inventory.completions();
         InventoryCompletion {
             revision: revision(c.request_revision),

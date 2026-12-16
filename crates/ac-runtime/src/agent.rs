@@ -321,7 +321,7 @@ pub enum FellowshipAct {
     Disband,
     /// Make a member its leader.
     Leader(u32),
-    /// Let anyone recruit, or only the leader.
+    /// Let every member recruit, or only the leader.
     SetOpen(bool),
 }
 
@@ -633,6 +633,9 @@ const ADVANCES: &[&str] = &["attribute", "vital", "skill", "train"];
 const FELLOWSHIP_ACTS: &[&str] = &[
     "create", "recruit", "dismiss", "leave", "disband", "leader", "open", "close",
 ];
+/// The request that ends what a plugin's service does (a hunt, a journey):
+/// held or not, an agent may always send it.
+const STOP_A_PLUGIN: &str = r#"{"op":"stop"}"#;
 const RECALLS: &[&str] = &["lifestone", "marketplace", "house", "mansion", "allegiance"];
 
 /// Every method the session answers, with what it needs. The bridge's own
@@ -805,7 +808,8 @@ pub const METHODS: &[Method] = &[
         name: "enchantments",
         access: Access::Read,
         doc: "The enchantments on the character, good and bad, with the seconds left (missing: it \
-              does not run out).",
+              does not run out). in_effect true: it is in force; missing: a stronger one of its \
+              family stands in for it.",
         params: &[],
     },
     Method {
@@ -1144,11 +1148,17 @@ pub const METHODS: &[Method] = &[
         name: "advance",
         access: Access::Act,
         doc: "Raise an attribute, a vital or a trained skill by ranks with unassigned experience, \
-              or train a skill with skill credits. preview true only answers the cost.",
+              or train a skill with skill credits. It cannot be undone: preview true only \
+              answers the cost.",
         params: &[
             param("kind", ParamKind::Choice(ADVANCES), true, "What is raised."),
             param("id", ParamKind::Id, false, "Its id, as character lists it."),
-            param("name", ParamKind::Text, false, "Or its name."),
+            param(
+                "name",
+                ParamKind::Text,
+                false,
+                "Or its whole name (a part of it is enough for a preview).",
+            ),
             param(
                 "ranks",
                 ParamKind::Integer,
@@ -1172,7 +1182,7 @@ pub const METHODS: &[Method] = &[
                 "action",
                 ParamKind::Choice(FELLOWSHIP_ACTS),
                 true,
-                "What. open lets anyone recruit, close only the leader.",
+                "What. open lets every member recruit, close only the leader.",
             ),
             param(
                 "id",
@@ -1263,7 +1273,8 @@ pub const METHODS: &[Method] = &[
         name: "plugin.call",
         access: Access::Act,
         doc: "Call a plugin's service (plugins lists them) and get its answer. What a service \
-              takes is the plugin's own; its description says, and many answer {\"op\":\"help\"}.",
+              takes is the plugin's own; its description says, and many answer {\"op\":\"help\"}. \
+              {\"op\":\"stop\"} ends what it does and always works, also while you are held.",
         params: &[
             param(
                 "service",
@@ -1277,7 +1288,7 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "agent.pause",
         access: Access::Act,
-        doc: "Hold yourself: your attack and walk end, and actions are refused until you let go. \
+        doc: "Hold yourself: your attack, walk and use end, and actions are refused until you let go. \
               This never lifts the player's own hold (/agent pause).",
         params: &[param(
             "paused",
@@ -1729,7 +1740,8 @@ impl AgentRequest {
         })
     }
 
-    /// Whether it only ends what is under way, or is the agent's own hold.
+    /// Whether it only ends what is under way (a plugin's doings too, by
+    /// its service's `stop`), or is the agent's own hold.
     /// Such a request is never refused for the action budget nor while the
     /// agent is held: an agent must always be able to stop.
     #[must_use]
@@ -1742,7 +1754,7 @@ impl AgentRequest {
                 | Self::TradeEnd
                 | Self::Pause(_)
                 | Self::LetGo
-        )
+        ) || matches!(self, Self::PluginCall { request, .. } if request == STOP_A_PLUGIN)
     }
 
     /// What the request needs.
@@ -2221,6 +2233,11 @@ event_kinds! {
     Activation = "activation",
         "An activation (door, lever, portal, NPC) ended: id, outcome, error.";
     UseCompleted = "use_completed", "A use ended: id, target, error.";
+    ItemRequest = "item_request",
+        "The server answered an inventory request (the agent's, a plugin's or the player's): kind \
+         (pickup, put_in_container, split_to_container, merge, move, drop_to_world, \
+         split_to_world, wield, give), item, refused, error (the server's number; a refusal \
+         often carries none, 0).";
     Equipment = "equipment", "An item went on or came off: id, location, removed.";
     Trade = "trade",
         "The secure trade changed: change, with the ids it is about.";
@@ -2298,7 +2315,7 @@ event_kinds! {
          name, stage, from_stage, status.";
     Teleported = "teleported", "The character came out of portal space: from, to.";
     Stuck = "stuck",
-        "A walk failed (no route, blocked, lost) or replanned three times: walk (its number), \
+        "A walk failed (no route, or blocked) or replanned three times: walk (its number), \
          and the members of navigation.";
     PluginStatus = "plugin.status",
         "A value a plugin publishes about itself changed (told at most once a second): owner, \
@@ -2844,6 +2861,20 @@ mod tests {
     fn stopping_is_not_an_action_to_ration() {
         for method in ["stop", "attack.stop", "trade.decline", "trade.end"] {
             assert!(parse(method, "{}").unwrap().only_stops(), "{method}");
+        }
+        // A plugin's hunt or journey is ended by this and nothing else.
+        let call = |request: &str| {
+            let params = format!(r#"{{"service":"a.b/c","request":{request}}}"#);
+            parse("plugin.call", &params).unwrap()
+        };
+        assert!(call(r#"{ "op": "stop" }"#).only_stops());
+        for other in [
+            r#"{"op":"go"}"#,
+            r#"{"op":"stop","then":"go"}"#,
+            r#"{"op":"stop.hunt"}"#,
+            "{}",
+        ] {
+            assert!(!call(other).only_stops(), "{other}");
         }
         let pause = parse("agent.pause", r#"{"paused":true}"#).unwrap();
         assert!(pause.only_stops());

@@ -370,6 +370,64 @@ fn a_hold_ends_the_agents_attack_and_walk() {
     }
 }
 
+// The server walks the character to what it uses, however far off: a hold
+// that let that go on would see it step into a portal. A plugin's use is
+// the plugin's.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_hold_stops_the_character_on_its_way_to_what_the_agent_uses() {
+    const PORTAL: u32 = 0x7000_0033;
+    for by_agent in [true, false] {
+        let mut session = Session::at(60.0, 150.0);
+        let here = session.state.world.object(walk_tests::PLAYER);
+        let mut there = *here.unwrap().position().unwrap();
+        there.origin.x += 20.0;
+        let fixed = PublicWeenieFlags::STUCK.bits();
+        let mut portal = described(PORTAL, 1, "Gateway", 0x1_0000, fixed, Some(there.cell_id));
+        if let ac_proto::Inbound::CreateObject(create) = &mut portal {
+            create.physics.position = Some(there);
+            if let Some(weenie) = &mut create.weenie {
+                weenie.useability = Some(ac_core::items::ItemUseable::REMOTE.bits());
+            }
+        }
+        session.now = super::tests::CLOCKS.session;
+        let clocks = session.clocks();
+        session
+            .state
+            .apply(&portal, &mut session.outbox, true, clocks);
+        session.outbox.drain().for_each(drop);
+        let Session { state, outbox, .. } = &mut session;
+        with_binding(state, outbox, |b| {
+            if by_agent {
+                let used = line(
+                    b,
+                    AgentRequest::Use {
+                        object: PORTAL,
+                        target: None,
+                    },
+                );
+                assert!(used.starts_with(r#"{"ok":true"#), "{used}");
+            } else {
+                let used = b.world_activate(PORTAL);
+                assert_eq!(used.status, ac_plugin::abi::items::ItemStatus::Started);
+            }
+        });
+        let used: Vec<Vec<u8>> = outbox.drain().map(|o| o.body).collect();
+        assert!(acted(&used, GameActionType::USE), "the use went out");
+        with_binding(state, outbox, |b| {
+            line(b, AgentRequest::LetGo);
+        });
+        // The stop goes out with the next movement step.
+        let mut sent: Vec<Vec<u8>> = outbox.drain().map(|o| o.body).collect();
+        sent.extend(sent_over(&mut session, 5));
+        assert_eq!(
+            acted(&sent, GameActionType::MOVE_TO_STATE),
+            by_agent,
+            "used by the agent: {by_agent}"
+        );
+    }
+}
+
 // With no body to swing with, the key is not left held down.
 #[test]
 fn an_attack_the_character_is_not_ready_for_says_so_and_holds_no_key() {
