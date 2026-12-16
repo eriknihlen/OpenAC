@@ -995,8 +995,11 @@ fn a_row_handler_follows_its_row_as_it_moves() {
 // (build 150 rows 7.6 ms, an unchanged frame 0.55 ms, shuffling all 150
 // keys 2.9 ms); each bound is 4x the measured value. Here an unchanged
 // frame also re-reads every row's values (a sync of a new revision).
+#[cfg(not(debug_assertions))]
 const BUILD_BOUND_MS: f64 = 30.4;
+#[cfg(not(debug_assertions))]
 const FRAME_BOUND_MS: f64 = 2.2;
+#[cfg(not(debug_assertions))]
 const SHUFFLE_BOUND_MS: f64 = 11.6;
 const ROW_COUNT: usize = 150;
 
@@ -1049,15 +1052,15 @@ fn scale_rows(order: &[usize]) -> UiValue {
     )
 }
 
+#[cfg(not(debug_assertions))]
 fn ms(since: std::time::Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.0
 }
 
+// Timed: built only in release (`cargo test --release -p ac-ui a_150_row`),
+// so that `--include-ignored` on a debug build does not run it.
+#[cfg(not(debug_assertions))]
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "timing: run with `cargo test --release -p ac-ui a_150_row`"
-)]
 fn a_150_row_repeat_builds_reconciles_and_lays_out_within_bounds() {
     // MarkupRepeatScaleTests.A_150_row_repeat_builds_reconciles_and_lays_out_within_bounds
     let (mut build, mut frame, mut shuffle) = (f64::MAX, f64::MAX, f64::MAX);

@@ -41,7 +41,7 @@ fn duration_spell() -> SpellMetadata {
     spell
 }
 
-fn with_spells(spells: Vec<SpellMetadata>, learned: &[u32]) -> SessionState {
+pub(super) fn with_spells(spells: Vec<SpellMetadata>, learned: &[u32]) -> SessionState {
     let table = Arc::new(SpellTable::create(spells).expect("unique ids"));
     let mut state = in_world_with(Some(table));
     state.world.update_spellbook(|book| {

@@ -52,7 +52,7 @@ use super::selection::SelectionSnapshot;
 use super::state::SessionState;
 use super::{CharacterSelector, Clocks, Phase, Queue, SessionError, SessionEvent, SessionFlow};
 use crate::communication::{ChatLine, ClientConfirmation, CommunicationPaths, ContractSummary};
-use crate::gameplay::{CorpseSummary, GameTables, GameplayEvent};
+use crate::gameplay::{CorpseSummary, GameTables, GameplayCommand, GameplayEvent};
 use crate::inventory::{AppraisalView, InventoryView, TradeView, VendorView};
 use crate::plugins::{LineOrigin, PluginBinding, PluginEvent, PluginLine};
 use crate::world::transit::{LogoutStage, PortalSnapshot};
@@ -214,6 +214,9 @@ pub enum HostEvent {
     /// A command could not be carried out (it named nothing known, the
     /// client's checks refused it, or it named an ended generation).
     CommandRefused(String),
+    /// A [`SessionCommand::Advance`] went out: what it spends, in words
+    /// ("Training Melee Defense for 4 skill credits.").
+    Advanced(String),
     /// The player typed `/remoteac`: a request for the host that owns the
     /// session's relay link. It never reaches the server.
     RemoteCommand(crate::communication::remote_command::RemoteCommand),
@@ -645,7 +648,12 @@ fn run(
             direct_launch: direct_launch(config, false, false),
             chargen: Arc::clone(&chargen),
         };
-        let attempt = connecting.connect(&mut driver, config, commands);
+        let attempt = connecting.connect(
+            &mut driver,
+            config,
+            commands,
+            &mut state.plugin_services.agent,
+        );
         let end = match attempt {
             Ok(ConnectAttempt::Shutdown) => {
                 lifecycle.report(Lifecycle::stopped(generation.next()));
@@ -768,7 +776,7 @@ fn run(
         match end {
             Ok(DriveEnd::Reconnect) => {
                 lifecycle.report(Lifecycle::stopped(generation));
-                if !wait_quiescence(commands, events) {
+                if !wait_quiescence(commands, events, &mut state.plugin_services.agent) {
                     break Ok(());
                 }
             }
@@ -934,12 +942,21 @@ fn record_world(summary: &mut SessionSummary, state: &SessionState) {
 /// shutdown (or the host going away) ends the wait and the session; other
 /// commands are refused until the new connection is up. Returns whether to
 /// reconnect.
-fn wait_quiescence(commands: &Receiver<SessionCommand>, events: &Sender<HostEvent>) -> bool {
+fn wait_quiescence(
+    commands: &Receiver<SessionCommand>,
+    events: &Sender<HostEvent>,
+    agent: &mut crate::plugins::agent::AgentListener,
+) -> bool {
     let deadline = Instant::now() + RECONNECT_QUIESCENCE;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match commands.recv_timeout(left) {
             Ok(SessionCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return false,
+            Ok(SessionCommand::AgentListen(listener)) => agent.listen(listener),
+            Ok(SessionCommand::Agent(call)) => refuse_agent(
+                &call,
+                "the session is reconnecting to the server; try again in a moment",
+            ),
             Ok(_) => {
                 let _ = events.send(HostEvent::CommandRefused(
                     "reconnecting: the request waits for the new connection".to_owned(),
@@ -948,6 +965,15 @@ fn wait_quiescence(commands: &Receiver<SessionCommand>, events: &Sender<HostEven
             Err(RecvTimeoutError::Timeout) => return true,
         }
     }
+}
+
+/// An agent's request while there is no connection: refused at once, with
+/// why.
+fn refuse_agent(call: &crate::agent::AgentCall, why: &str) {
+    let _ = call.reply.send(Err(crate::agent::AgentError::new(
+        crate::agent::codes::NO_SESSION,
+        why,
+    )));
 }
 
 /// An attempt to log in again failed (`error`): the server is still gone
@@ -997,12 +1023,10 @@ fn wait_relogin(
             }
             Ok(SessionCommand::Detach) => *window = None,
             Ok(SessionCommand::AgentListen(listener)) => agent.listen(listener),
-            Ok(SessionCommand::Agent(call)) => {
-                let _ = call.reply.send(Err(crate::agent::AgentError::new(
-                    crate::agent::codes::NO_SESSION,
-                    "the connection to the server was lost; the session is waiting to log in again",
-                )));
-            }
+            Ok(SessionCommand::Agent(call)) => refuse_agent(
+                &call,
+                "the connection to the server was lost; the session is waiting to log in again",
+            ),
             Ok(_) => {
                 let _ = events.send(HostEvent::CommandRefused(
                     "the connection to the server was lost: the request waits until the \
@@ -1763,6 +1787,14 @@ impl Drive<'_> {
 
     /// Carry out one host command.
     fn dispatch(&mut self, command: SessionCommand, now: Duration, clocks: Clocks) {
+        if let SessionCommand::Gameplay(
+            GameplayCommand::AttackInput(..) | GameplayCommand::Attack { .. },
+        ) = &command
+        {
+            // The player attacks (a plugin's and the agent's attacks do not
+            // come this way): the attack is the player's from here on.
+            self.state.plugin_services.agent.attacking = false;
+        }
         match command {
             SessionCommand::Shutdown => self.shutdown_requested = true,
             SessionCommand::AtGeneration {
@@ -2249,6 +2281,10 @@ impl Drive<'_> {
     /// as a plugin call made now would be answered; what only the runner
     /// can do (log off, another typed line) is carried out after.
     fn serve_agent(&mut self, call: crate::agent::AgentCall, now: Duration, clocks: Clocks) {
+        if !call.take() {
+            // The asker gave up waiting and was told it came to nothing.
+            return;
+        }
         let in_world = self.flow.phase() == Phase::InWorld;
         let in_stay = crate::plugins::events::in_stay(self.state);
         let mut facts = plugin_facts(&self.flow);
@@ -2550,6 +2586,7 @@ impl Connecting {
         driver: &mut UdpDriver,
         config: &SessionConfig,
         commands: &Receiver<SessionCommand>,
+        agent: &mut crate::plugins::agent::AgentListener,
     ) -> Result<ConnectAttempt, DriverError> {
         if let Some(window) = &self.window {
             self.present(&window.to, ConnectionStatus::Connecting, None, true);
@@ -2570,6 +2607,15 @@ impl Connecting {
                         self.window = Some(Presentation { to, remote: true });
                     }
                     Ok(SessionCommand::Detach) => self.window = None,
+                    // Kept by the session, not by this attempt, which may
+                    // fail.
+                    Ok(SessionCommand::AgentListen(listener)) => agent.listen(listener),
+                    // Answered now: an action asked for before the world is
+                    // there must not be carried out once it is.
+                    Ok(SessionCommand::Agent(call)) => refuse_agent(
+                        &call,
+                        "the session is connecting to the server; try again in a moment",
+                    ),
                     Ok(command) => self.queued.push(command),
                     Err(TryRecvError::Empty) => break,
                 }

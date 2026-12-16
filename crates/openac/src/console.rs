@@ -14,6 +14,7 @@ use crate::stdio::errln;
 use std::borrow::Cow;
 
 use ac_host::console_kind::ConsoleLineKind;
+use ac_runtime::character::advancement::AdvanceCommand;
 use ac_runtime::communication::{CLIENT_LOCAL_TAG, ChatLine, ContractSummary, JournalPage};
 use ac_runtime::gameplay::combat::{CombatAttackCommand, InputActivation};
 use ac_runtime::gameplay::{
@@ -172,6 +173,7 @@ pub fn parse<'a>(raw: &'a str, sessions: &[&str]) -> ConsoleInput<'a> {
         }
     } else if let Some(input) = item_verb(&verb[1..], argument)
         .or_else(|| gameplay_verb(&verb[1..], argument))
+        .or_else(|| advance_verb(&verb[1..], argument))
         .or_else(|| session_verb(&verb[1..], argument))
     {
         match input {
@@ -255,6 +257,7 @@ pub fn answer_kind(event: &HostEvent) -> bool {
         | HostEvent::Corpses(_)
         | HostEvent::CharacterOptions(_)
         | HostEvent::CommandRefused(_)
+        | HostEvent::Advanced(_)
         | HostEvent::CharacterSelection(_)
         | HostEvent::CharacterCreation(_)
         | HostEvent::Movement(
@@ -512,6 +515,9 @@ pub enum ConsoleCommand {
     LinkStatus,
     /// Let go of an object the server stopped talking about.
     DismissGhost(u32),
+    /// Train a skill, or raise a stat, priced and checked as the character
+    /// window does.
+    Advance(AdvanceCommand),
 }
 
 impl ConsoleCommand {
@@ -538,6 +544,7 @@ impl ConsoleCommand {
             Self::Ping => SessionCommand::Ping,
             Self::LinkStatus => SessionCommand::ShowLinkStatus,
             Self::DismissGhost(guid) => SessionCommand::DismissGhost(guid),
+            Self::Advance(command) => SessionCommand::Advance(command),
         }
     }
 }
@@ -1500,7 +1507,7 @@ pub fn event_lines(event: &HostEvent, session: Option<&str>) -> Vec<String> {
                 notice(&format!("options off: {}", off.join(", ")), session),
             ]
         }
-        HostEvent::CommandRefused(text) => vec![notice(text, session)],
+        HostEvent::CommandRefused(text) | HostEvent::Advanced(text) => vec![notice(text, session)],
         HostEvent::Gameplay(event) => gameplay_lines(event, session),
         HostEvent::Lifecycle(l) => vec![notice(
             &format!(
@@ -2088,6 +2095,38 @@ fn shade_slot(name: &str) -> Option<ShadeSlot> {
     })
 }
 
+/// `/train <skill>` and `/raise attr|vital|skill <name> [ranks]`: spend
+/// skill credits or experience as the character window's buttons do. A
+/// name may have spaces (or be quoted); a last word that is a number is the
+/// ranks (1 when there is none).
+fn advance_verb(verb: &str, argument: &str) -> Option<Result<ConsoleCommand, &'static str>> {
+    const TRAIN: &str = "usage: /train <skill name|id>";
+    const RAISE: &str = "usage: /raise attr|vital|skill <name|id> [ranks]";
+    let w = words(argument);
+    let command = match verb.to_ascii_lowercase().as_str() {
+        "train" => (!w.is_empty())
+            .then(|| AdvanceCommand::Train { skill: w.join(" ") })
+            .ok_or(TRAIN),
+        "raise" => {
+            let ranks = (w.len() >= 3)
+                .then(|| w.last().and_then(|r| r.parse::<u32>().ok()))
+                .flatten();
+            let name_end = w.len() - usize::from(ranks.is_some());
+            let name = w.get(1..name_end).map(|n| n.join(" ")).unwrap_or_default();
+            let ranks = ranks.unwrap_or(1);
+            match w.first().map(|k| k.to_ascii_lowercase()).as_deref() {
+                _ if name.is_empty() => Err(RAISE),
+                Some("attr" | "attribute") => Ok(AdvanceCommand::RaiseAttribute { name, ranks }),
+                Some("vital") => Ok(AdvanceCommand::RaiseVital { name, ranks }),
+                Some("skill") => Ok(AdvanceCommand::RaiseSkill { name, ranks }),
+                _ => Err(RAISE),
+            }
+        }
+        _ => return None,
+    };
+    Some(command.map(ConsoleCommand::Advance))
+}
+
 /// The console's help line.
 pub const HELP: &str = "console: /objects, /time, /contracts, /journal, /window, /close, \
      /screenshot [file.png], /quit; items: /inv, /use <obj>, /useon <item> <target>, \
@@ -2103,7 +2142,8 @@ pub const HELP: &str = "console: /objects, /time, /contracts, /journal, /window,
      /enchantments, /sheet, /vitae, /cast <spell> [target], /combat [peace|melee|missile|magic|status], \
      /attack [high|medium|low] [target], /power <0..1>, /stopattack, \
      /book [page <n>|write <text>|close], /fship [create|recruit|dismiss|quit|disband|leader|open|vitals], \
-     /alleg [swear|break|kick|info|update], /myhouse [query], /titles [set <id>]; characters: /chars, \
+     /alleg [swear|break|kick|info|update], /myhouse [query], /titles [set <id>], \
+     /train <skill>, /raise attr|vital|skill <name> [ranks]; characters: /chars, \
      /enter [name|#index|0xguid], /logoff, /reconnect, /delete <name> then /delete yes, \
      /restore [name], /cancel, /nextlogin <name>|off, /create [heritage|gender|template|attr|lock|\
      train|spec|untrain|look|shade|town|name|slot|finish [confirm]|ack|random]; \
@@ -2368,6 +2408,68 @@ mod tests {
                 matches!(parse(raw, &[]), ConsoleInput::Chat { .. }),
                 "{raw}"
             );
+        }
+    }
+
+    #[test]
+    fn train_and_raise_name_the_stat_and_the_ranks() {
+        let command = |raw| match parse(raw, &[]) {
+            ConsoleInput::Command { command, .. } => command,
+            other => panic!("{raw}: {other:?}"),
+        };
+        let advance = ConsoleCommand::Advance;
+        assert_eq!(
+            command("/train Melee Defense"),
+            advance(AdvanceCommand::Train {
+                skill: "Melee Defense".into()
+            })
+        );
+        assert_eq!(
+            command("/raise skill \"melee defense\" 10"),
+            advance(AdvanceCommand::RaiseSkill {
+                name: "melee defense".into(),
+                ranks: 10
+            })
+        );
+        assert_eq!(
+            command("/raise attr str"),
+            advance(AdvanceCommand::RaiseAttribute {
+                name: "str".into(),
+                ranks: 1
+            })
+        );
+        assert_eq!(
+            command("/raise attribute self 5"),
+            advance(AdvanceCommand::RaiseAttribute {
+                name: "self".into(),
+                ranks: 5
+            })
+        );
+        assert_eq!(
+            command("/raise vital health 3"),
+            advance(AdvanceCommand::RaiseVital {
+                name: "health".into(),
+                ranks: 3
+            })
+        );
+        // An id alone is the name; an id and a number are the name and the
+        // ranks.
+        assert_eq!(
+            command("/raise skill 6"),
+            advance(AdvanceCommand::RaiseSkill {
+                name: "6".into(),
+                ranks: 1
+            })
+        );
+        assert_eq!(
+            command("/raise skill 6 2"),
+            advance(AdvanceCommand::RaiseSkill {
+                name: "6".into(),
+                ranks: 2
+            })
+        );
+        for raw in ["/train", "/raise", "/raise skill", "/raise level 6"] {
+            assert!(matches!(parse(raw, &[]), ConsoleInput::Usage(_)), "{raw}");
         }
     }
 

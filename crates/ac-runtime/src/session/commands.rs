@@ -193,7 +193,7 @@ pub enum SessionCommand {
     Agent(crate::agent::AgentCall),
     /// The agent bridge listens to what happens in the session (`None`:
     /// stops). One listener at a time; a new one replaces the last.
-    AgentListen(Option<Sender<crate::agent::AgentFeed>>),
+    AgentListen(Option<crate::agent::AgentEar>),
     /// Reply with [`HostEvent::Objects`](super::HostEvent::Objects): every object the session knows.
     ListObjects,
     /// The player answered a question the client or the server asked
@@ -217,6 +217,14 @@ pub enum SessionCommand {
     GameTime,
     /// Spend experience or skill credits (the character window).
     Character(crate::character::CharacterCommand),
+    /// Spend experience or skill credits on a stat named by the player,
+    /// priced and checked as the character window checks its raise
+    /// buttons; the request goes out ([`HostEvent::Advanced`] says what it
+    /// spent) or is refused ([`HostEvent::CommandRefused`] says why).
+    ///
+    /// [`HostEvent::Advanced`]: super::HostEvent::Advanced
+    /// [`HostEvent::CommandRefused`]: super::HostEvent::CommandRefused
+    Advance(crate::character::advancement::AdvanceCommand),
     /// Ping the server (the link-status panel); the answer's round trip
     /// shows in the next [`HostEvent::LinkStatus`](super::HostEvent::LinkStatus).
     Ping,

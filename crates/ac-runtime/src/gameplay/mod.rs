@@ -675,6 +675,13 @@ impl Gameplay {
         self.combat.current_mode()
     }
 
+    /// Puts the character in a mode as if it stood in its stance.
+    #[cfg(test)]
+    pub(crate) fn set_combat_mode_for_tests(&mut self, mode: CombatMode) {
+        self.combat.set_combat_mode(mode);
+        self.attack.on_combat_mode_changed(mode);
+    }
+
     /// What the chase camera keeps in view (the ViewCombatTarget option,
     /// `view_combat_target`): in melee or missile combat, the selection
     /// when it is a creature the player may attack.

@@ -3,7 +3,8 @@
 //! file not handed in yet is a miss, kept as one as with any dat, until the
 //! misses are forgotten; then it is read again and found.
 //!
-//! Over packs filled from the installed dats (`Documents\Asheron's Call`).
+//! Over packs filled from the installed dats (`OPENAC_DAT_DIR`, else
+//! `Documents\Asheron's Call`).
 
 use std::sync::Arc;
 
@@ -20,7 +21,11 @@ const SURFACE: u32 = 0x0600_1100;
 const OTHER_SURFACE: u32 = 0x0600_10FA;
 
 fn installed() -> DatCollection {
-    DatCollection::open(ac_dat::default_dat_dir().expect("a user profile")).expect("the dats")
+    let dir = std::env::var_os("OPENAC_DAT_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(ac_dat::default_dat_dir)
+        .expect("no dat directory: set OPENAC_DAT_DIR");
+    DatCollection::open(dir).expect("the dats")
 }
 
 /// Empty packs with the installed dats' headers (no high-resolution dat).

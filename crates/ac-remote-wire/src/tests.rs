@@ -53,6 +53,7 @@ use ac_proto::{
     AnimPartChange, CharacterErrorCode, ModelData, PhysicsAttachment, Position, Quaternion,
     SubPalette, TextureChange, Vector3,
 };
+use ac_runtime::character::advancement::AdvanceCommand;
 use ac_runtime::character::{CharacterCommand, CharacterOptionsParts};
 use ac_runtime::communication::{
     ChatChannelKind, ChatEntryCommand, ChatLine, ClientConfirmation, ItemUseConfirmation,
@@ -2303,6 +2304,21 @@ fn every_command() -> Vec<SessionCommand> {
         }),
         C::Character(CharacterCommand::RaiseVital { vital: 2, xp: 3 }),
         C::Character(CharacterCommand::RaiseSkill { skill: 4, xp: 5 }),
+        C::Advance(AdvanceCommand::Train {
+            skill: "Melee Defense".into(),
+        }),
+        C::Advance(AdvanceCommand::RaiseAttribute {
+            name: "str".into(),
+            ranks: 10,
+        }),
+        C::Advance(AdvanceCommand::RaiseVital {
+            name: "health".into(),
+            ranks: 1,
+        }),
+        C::Advance(AdvanceCommand::RaiseSkill {
+            name: "6".into(),
+            ranks: u32::MAX,
+        }),
         C::ChatEntry(ChatEntryCommand::SetDraft("dra".into())),
         C::ChatEntry(ChatEntryCommand::Compose("/vt nav".into())),
         C::ChatEntry(ChatEntryCommand::SetChannel(ChatChannelKind::Society)),
@@ -2421,6 +2437,7 @@ fn command_name(command: &SessionCommand) -> &'static str {
         C::LoginShown(_) => "LoginShown",
         C::PresentsWorld(_) => "PresentsWorld",
         C::RevealWaited { .. } => "RevealWaited",
+        C::Advance(_) => "Advance",
     }
 }
 
@@ -2431,7 +2448,7 @@ fn every_wire_command_round_trips() {
     let names: HashSet<&str> = commands.iter().map(command_name).collect();
     assert_eq!(
         names.len(),
-        46 - 3,
+        47 - 3,
         "a wire command has no sample: {names:?}"
     );
     for command in &commands {
@@ -2454,14 +2471,16 @@ fn in_process_commands_have_no_encoding() {
         (SessionCommand::Detach, "Detach"),
         (SessionCommand::Shutdown, "Shutdown"),
         (
-            SessionCommand::Agent(ac_runtime::agent::AgentCall {
-                request: ac_runtime::agent::AgentRequest::State,
-                reply: std::sync::mpsc::channel().0,
-            }),
+            SessionCommand::Agent(
+                ac_runtime::agent::AgentCall::new(ac_runtime::agent::AgentRequest::State).0,
+            ),
             "Agent",
         ),
         (
-            SessionCommand::AgentListen(Some(std::sync::mpsc::channel().0)),
+            SessionCommand::AgentListen(Some(ac_runtime::agent::AgentEar {
+                feed: std::sync::mpsc::channel().0,
+                object_updates: false,
+            })),
             "AgentListen",
         ),
     ] {
@@ -2859,7 +2878,7 @@ fn the_subscription_filters_the_stateless_kinds() {
 /// a link must be built from the same layout).
 #[test]
 fn the_shape_is_pinned() {
-    assert_eq!(shape_hex(), "3919adf2a553653f", "{:#x}", shape());
+    assert_eq!(shape_hex(), "c7e056fab742a507", "{:#x}", shape());
 }
 
 /// The size of a representative attach: a snapshot of a busy spot, a full
@@ -2945,6 +2964,9 @@ variants! {
     character_variant, CHARACTER: CharacterCommand {
         RaiseAttribute, RaiseVital, RaiseSkill, TrainSkill,
     }
+    advance_variant, ADVANCE: AdvanceCommand {
+        Train, RaiseAttribute, RaiseVital, RaiseSkill,
+    }
     chat_entry_variant, CHAT_ENTRY: ChatEntryCommand {
         Submit, SetDraft, Compose, SetChannel, SetTellTarget, RecallPrevious, RecallNext,
         ResetRecall, Clear,
@@ -3014,6 +3036,7 @@ fn every_sub_variant_has_a_sample() {
             }
             SessionCommand::Movement(c) => note("movement", movement_variant(c)),
             SessionCommand::Character(c) => note("character", character_variant(c)),
+            SessionCommand::Advance(c) => note("advance", advance_variant(c)),
             SessionCommand::ChatEntry(c) => note("chat entry", chat_entry_variant(c)),
             SessionCommand::Journal(c) => note("journal", journal_variant(c)),
             SessionCommand::PluginUi(c) => note("ui input", ui_input_variant(c)),
@@ -3049,6 +3072,7 @@ fn every_sub_variant_has_a_sample() {
         ("creation", CREATION),
         ("movement", MOVEMENT),
         ("character", CHARACTER),
+        ("advance", ADVANCE),
         ("chat entry", CHAT_ENTRY),
         ("journal", JOURNAL),
         ("ui input", UI_INPUT),

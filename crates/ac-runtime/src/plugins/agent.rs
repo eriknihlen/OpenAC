@@ -6,22 +6,24 @@
 
 use std::fmt::Debug;
 
-use ac_plugin::abi::combat::{AttackRequest, CombatTarget};
+use ac_plugin::abi::combat::{AttackRequest, CombatStatus, CombatTarget};
 use ac_plugin::abi::items::{
     EquipRequest, InventoryItem, ItemAmount, LootContainer, PickupRequest,
 };
 use ac_plugin::abi::magic::{CastRequest, SpellInfo};
-use ac_plugin::abi::navigation::{GoToPlace, NavigationStatus};
+use ac_plugin::abi::navigation::{GoToPlace, GoToState, NavigationStatus};
 use ac_plugin::abi::world::Position;
 use ac_plugin::abi::{API_CURRENT, Event};
 
 use super::{PluginBinding, Ran};
 use crate::agent::{
-    AGENT_OWNER, AgentError, AgentFeed, AgentReply, AgentRequest, GoToTarget, ObjectQuery,
-    SpellRef, array, boolean, codes, integer, name, null, number32, object, optional,
+    AGENT_OWNER, AgentEar, AgentError, AgentFeed, AgentReply, AgentRequest, GoToTarget,
+    ObjectQuery, SpellRef, array, boolean, codes, integer, name, null, number32, object, optional,
     position_json, text, world_object_json,
 };
+use crate::communication::ClientConfirmation;
 use crate::session::SessionCommand;
+use ac_core::items::PublicWeenieFlags;
 use ac_host::json::Node;
 
 /// The status names that mean a request was taken (started, sent, or
@@ -35,7 +37,12 @@ const TAKEN: &[&str] = &[
     "already_ready",
     "already_accepted",
     "mode_change_sent",
+    "released",
+    "stopped",
 ];
+
+/// The farthest an arrival distance may be, as a refusal tells it.
+const MAXIMUM_ARRIVAL: f32 = ac_nav::automation::MAXIMUM_GO_TO_ARRIVAL_METERS;
 
 /// How an action went: `ok`, the status as the plugin API names it, and
 /// the owner's words when it said why.
@@ -66,6 +73,23 @@ fn yes(taken: bool) -> Node {
     verdict(if taken { "sent" } else { "refused" }, None)
 }
 
+/// How a walk or a turn was taken; the plugin API gives a bare status, so
+/// what a refusal means is said here.
+fn navigated(binding: &mut PluginBinding<'_>, status: NavigationStatus) -> Node {
+    let why = match status {
+        NavigationStatus::Held => Some(match binding.navigation_go_to_report().owner.as_deref() {
+            Some(owner) => format!("{owner} is walking the character"),
+            None => "another walk holds the character".to_owned(),
+        }),
+        NavigationStatus::Rejected => Some(format!(
+            "the client refused it: the target must be there, and the distance above 0 and at \
+             most {MAXIMUM_ARRIVAL} m"
+        )),
+        NavigationStatus::Unavailable | NavigationStatus::Accepted => None,
+    };
+    outcome(status, why.as_deref())
+}
+
 /// Answers `request` through `binding`.
 pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentReply {
     Ok(match request {
@@ -79,13 +103,30 @@ pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentRep
             })
         }
         AgentRequest::Inventory => array(binding.items_owned().iter().map(item_json)),
-        AgentRequest::Spells(list) => array(binding.spells_known(list).iter().map(spell_json)),
-        AgentRequest::Hostiles(maximum) => array(
-            binding
-                .combat_hostile_targets(maximum)
-                .iter()
-                .map(hostile_json),
-        ),
+        AgentRequest::Spells { list, name, limit } => {
+            let wanted = name.map(|n| n.to_lowercase());
+            array(
+                binding
+                    .spells_known(list)
+                    .iter()
+                    .filter(|s| {
+                        wanted
+                            .as_ref()
+                            .is_none_or(|w| s.name.to_lowercase().contains(w))
+                    })
+                    .take(limit)
+                    .map(spell_json),
+            )
+        }
+        AgentRequest::Hostiles(maximum) => {
+            let mut near = binding.combat_hostile_targets(maximum);
+            near.sort_by(|a, b| {
+                a.distance
+                    .total_cmp(&b.distance)
+                    .then(a.object_id.cmp(&b.object_id))
+            });
+            array(near.iter().map(hostile_json))
+        }
         AgentRequest::Corpses(maximum) => {
             array(binding.loot_corpses(maximum).iter().map(corpse_json))
         }
@@ -102,15 +143,9 @@ pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentRep
                 ("description", text(&c.description)),
             ])
         })),
-        AgentRequest::Select(id) => yes(binding.selection_select(id)),
+        AgentRequest::Select(id) => select(binding, id),
         AgentRequest::Use { object, target } => use_object(binding, object, target),
-        AgentRequest::PickUp { object, main_pack } => {
-            let r = binding.loot_pickup(PickupRequest {
-                object_id: object,
-                main_pack,
-            });
-            outcome(r.status, r.notice.as_deref())
-        }
+        AgentRequest::PickUp { object, main_pack } => pick_up(binding, object, main_pack),
         AgentRequest::Give {
             item,
             target,
@@ -154,17 +189,26 @@ pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentRep
             target,
             height,
             power,
-        } => {
-            let r = binding.combat_begin_attack(AttackRequest {
+        } => attack(
+            binding,
+            AttackRequest {
                 target_id: target,
                 height,
                 power,
-            });
-            outcome(r.status, r.notice.as_deref())
-        }
+            },
+        ),
         AgentRequest::StopAttack => {
+            binding.state.plugin_services.agent.attacking = false;
             let r = binding.combat_abort_attack();
             outcome(r.status, r.notice.as_deref())
+        }
+        AgentRequest::LetGo => {
+            // Only what the agent began: a plugin's swing or walk goes on.
+            if std::mem::take(&mut binding.state.plugin_services.agent.attacking) {
+                binding.combat_abort_attack();
+            }
+            binding.navigation_release(AGENT_OWNER);
+            verdict("stopped", None)
         }
         AgentRequest::Cast { spell, target } => return cast(binding, &spell, target),
         AgentRequest::GoTo { target, arrival } => {
@@ -189,12 +233,12 @@ pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentRep
                     },
                 ),
             };
-            outcome(status, None)
+            navigated(binding, status)
         }
-        AgentRequest::Follow { player, distance } => outcome(
-            binding.navigation_follow(AGENT_OWNER, (player, distance)),
-            None,
-        ),
+        AgentRequest::Follow { player, distance } => {
+            let status = binding.navigation_follow(AGENT_OWNER, (player, distance));
+            navigated(binding, status)
+        }
         AgentRequest::Stop => {
             // The walk ends, then every move as the stop key ends them; the
             // agent's hold on navigation is let go so the plugins' walks
@@ -202,33 +246,31 @@ pub fn serve(binding: &mut PluginBinding<'_>, request: AgentRequest) -> AgentRep
             let walk = binding.navigation_stop_go_to(AGENT_OWNER);
             let moves = binding.navigation_stop_moving(AGENT_OWNER, API_CURRENT, None);
             binding.navigation_release(AGENT_OWNER);
+            let report = binding.navigation_go_to_report();
+            let goes_on = matches!(
+                report.state,
+                GoToState::Planning | GoToState::Walking | GoToState::Waiting
+            );
             let taken = |s: NavigationStatus| s == NavigationStatus::Accepted;
-            outcome(
-                if taken(walk) || taken(moves) {
-                    NavigationStatus::Accepted
-                } else {
-                    moves
-                },
-                None,
-            )
+            let status = if walk == NavigationStatus::Held && goes_on {
+                // Another's walk, which the agent's stop does not end.
+                NavigationStatus::Held
+            } else if taken(walk) || taken(moves) {
+                NavigationStatus::Accepted
+            } else {
+                moves
+            };
+            navigated(binding, status)
         }
-        AgentRequest::Face(heading) => outcome(binding.navigation_face(AGENT_OWNER, heading), None),
+        AgentRequest::Face(heading) => {
+            let status = binding.navigation_face(AGENT_OWNER, heading);
+            navigated(binding, status)
+        }
         AgentRequest::Recall(kind) => {
             let r = binding.recall_go(kind);
             outcome(r.status, r.notice.as_deref())
         }
-        AgentRequest::Answer { accept, context } => {
-            let Some(open) = binding.dialog_open() else {
-                return Ok(verdict("unavailable", Some("no question is open")));
-            };
-            if context.is_some_and(|c| c != open.context_id) {
-                return Ok(verdict(
-                    "refused",
-                    Some("the open question is not the one named"),
-                ));
-            }
-            yes(binding.dialog_answer((open.context_id, accept)))
-        }
+        AgentRequest::Answer { accept, context } => answer(binding, accept, context),
         AgentRequest::Buy(items) => return buy(binding, &items),
         AgentRequest::Sell(items) => return sell(binding, &items),
         AgentRequest::TradeOpen(id) => {
@@ -269,6 +311,123 @@ fn distance_to(binding: &PluginBinding<'_>, id: u32) -> Option<f32> {
     Some(crate::world::distance(it, me))
 }
 
+/// Selects an object the client knows. Selecting what is selected already
+/// is no refusal, and an id of nothing known is no selection.
+fn select(binding: &mut PluginBinding<'_>, id: u32) -> Node {
+    if !binding.in_world() {
+        return verdict("unavailable", None);
+    }
+    if binding.world_object(id).is_none() {
+        return verdict("invalid_target", Some("no object with that id is known"));
+    }
+    binding.selection_select(id);
+    yes(binding.selection_state().selected == Some(id))
+}
+
+/// Swings at a creature: the attack key goes down and comes up again. The
+/// power bar then fills to the power asked for and the swing goes out by
+/// itself. (Held down, the key would only ever fill the bar.)
+fn attack(binding: &mut PluginBinding<'_>, request: AttackRequest) -> Node {
+    let pressed = binding.combat_begin_attack(request);
+    match pressed.status {
+        CombatStatus::Started => {}
+        CombatStatus::Busy => {
+            return outcome(
+                pressed.status,
+                Some("a swing at that creature is already under way"),
+            );
+        }
+        CombatStatus::WrongMode => {
+            return outcome(
+                pressed.status,
+                Some(
+                    "not in melee or missile mode: enter it first (combat.mode), with a weapon for \
+                     it in hand (with a wand in hand the server puts the character back in peace)",
+                ),
+            );
+        }
+        _ => return outcome(pressed.status, pressed.notice.as_deref()),
+    }
+    if !binding.combat_snapshot().build_in_progress {
+        // Let go now, the key would do nothing: the bar fills only once the
+        // character stands ready.
+        binding.combat_abort_attack();
+        return verdict(
+            "busy",
+            Some(
+                "the character is not ready to attack yet (still taking its stance or finishing \
+                 a swing); try again in a moment",
+            ),
+        );
+    }
+    let released = binding.combat_release_attack();
+    if released.status == CombatStatus::Released {
+        binding.state.plugin_services.agent.attacking = true;
+        return outcome(pressed.status, None);
+    }
+    outcome(released.status, released.notice.as_deref())
+}
+
+/// Takes an item out of the open container, or off the ground.
+fn pick_up(binding: &mut PluginBinding<'_>, id: u32, main_pack: bool) -> Node {
+    let loose = binding
+        .world_object(id)
+        .is_some_and(|o| !o.is_owned && o.container_id == 0 && o.wielder_id == 0);
+    let request = PickupRequest {
+        object_id: id,
+        main_pack,
+    };
+    if !loose {
+        let r = binding.loot_pickup(request);
+        return outcome(r.status, r.notice.as_deref());
+    }
+    let fixed = binding
+        .state
+        .world
+        .item(id)
+        .and_then(|i| i.public_weenie_bitfield)
+        .is_some_and(|f| f.contains(PublicWeenieFlags::STUCK));
+    if fixed {
+        return verdict("invalid_item", Some("it cannot be picked up"));
+    }
+    let r = binding.take_item(request);
+    outcome(r.status, r.notice.as_deref())
+}
+
+/// The question the player would be answering: the server's (with its
+/// context id) or the client's own, such as a use it asks about first.
+fn question_json(question: &ClientConfirmation) -> Node {
+    let server = super::events::server_question(question);
+    object([
+        (
+            "context",
+            optional(server.as_ref(), |q| integer(q.context_id)),
+        ),
+        ("kind", optional(server.as_ref(), |q| integer(q.kind))),
+        ("text", text(question.text())),
+    ])
+}
+
+/// Answers the question named by `context`, or with none the one on top.
+fn answer(binding: &mut PluginBinding<'_>, accept: bool, context: Option<u32>) -> Node {
+    if let Some(context) = context {
+        return match binding.dialog_open() {
+            Some(open) if open.context_id == context => {
+                yes(binding.dialog_answer((context, accept)))
+            }
+            Some(_) => verdict("refused", Some("the open question is not the one named")),
+            None => verdict("unavailable", Some("no question is open")),
+        };
+    }
+    let Some(confirmation) = binding.state.communication.open_confirmation() else {
+        return verdict("unavailable", Some("no question is open"));
+    };
+    ran(&binding.run(SessionCommand::AnswerConfirmation {
+        confirmation,
+        accepted: accept,
+    }))
+}
+
 fn vitals_json((current, maximum, _): (u32, u32, u32)) -> Node {
     object([("current", integer(current)), ("max", integer(maximum))])
 }
@@ -307,7 +466,10 @@ fn state(binding: &mut PluginBinding<'_>) -> Node {
     let combat = binding.combat_snapshot();
     let items = binding.items_state();
     let selection = binding.selection_state();
-    let question = binding.dialog_open();
+    let question = in_world
+        .then(|| binding.state.communication.open_confirmation())
+        .flatten();
+    let cast = binding.magic_last_completion();
     let container = binding.world_open_container();
     let vendor = binding.vendor_state();
     let trade = binding.trade_state();
@@ -327,9 +489,19 @@ fn state(binding: &mut PluginBinding<'_>) -> Node {
                 ("attack_height", name(combat.attack_height)),
                 ("attacking", boolean(combat.repeat_attack_in_progress)),
                 ("request_in_progress", boolean(combat.request_in_progress)),
+                ("swings_finished", integer(combat.completion_revision)),
+                ("last_swing_error", integer(combat.completion_weenie_error)),
             ]),
         ),
-        ("casting", boolean(binding.magic_is_casting())),
+        (
+            "last_cast",
+            object([
+                ("finished", integer(cast.revision)),
+                ("spell", integer(cast.spell_id)),
+                ("target", integer(cast.target_id)),
+                ("error", integer(cast.weenie_error)),
+            ]),
+        ),
         ("items_busy", boolean(items.is_busy)),
         (
             "selection",
@@ -338,16 +510,7 @@ fn state(binding: &mut PluginBinding<'_>) -> Node {
                 ("previous", optional(selection.previous, integer)),
             ]),
         ),
-        (
-            "question",
-            optional(question, |q| {
-                object([
-                    ("context", integer(q.context_id)),
-                    ("kind", integer(q.kind)),
-                    ("text", text(&q.text)),
-                ])
-            }),
-        ),
+        ("question", optional(question.as_ref(), question_json)),
         (
             "open_container",
             optional((container != 0).then_some(container), integer),
@@ -442,10 +605,12 @@ fn character(binding: &mut PluginBinding<'_>) -> Node {
 
 fn objects(binding: &PluginBinding<'_>, query: &ObjectQuery) -> Node {
     let wanted = query.name.as_ref().map(|n| n.to_lowercase());
+    let me = binding.state.world.player_guid();
     let mut found: Vec<_> = binding
         .world_objects()
         .into_iter()
         .filter(|o| o.position.is_some() && o.container_id == 0 && o.wielder_id == 0)
+        .filter(|o| Some(o.object_id) != me)
         .filter(|o| {
             query
                 .class
@@ -541,6 +706,20 @@ fn vendor(binding: &PluginBinding<'_>) -> Node {
         ("id", integer(v.vendor_id)),
         ("name", text(&v.vendor_name)),
         ("busy", boolean(v.is_busy)),
+        // What the prices are in: null for pyreals.
+        (
+            "currency",
+            optional(
+                Some(&v.profile).filter(|p| p.alternate_currency_weenie_class_id != 0),
+                |p| {
+                    object([
+                        ("wcid", integer(p.alternate_currency_weenie_class_id)),
+                        ("name", optional(p.alternate_currency_name.as_deref(), text)),
+                        ("amount", integer(p.alternate_currency_amount)),
+                    ])
+                },
+            ),
+        ),
         (
             "items",
             array(v.items.iter().map(|i| {
@@ -597,8 +776,8 @@ fn use_object(binding: &mut PluginBinding<'_>, id: u32, target: Option<u32>) -> 
 fn cast(binding: &mut PluginBinding<'_>, spell: &SpellRef, target: Option<u32>) -> AgentReply {
     let spell_id = match spell {
         SpellRef::Id(id) => *id,
-        SpellRef::Name(name) => match binding.spells_find((name.clone(), true)) {
-            Some(found) => found.spell_id,
+        SpellRef::Name(name) => match find_spell(binding, name) {
+            Some(found) => found,
             None => {
                 return Err(AgentError::new(
                     codes::BAD_PARAMS,
@@ -607,6 +786,7 @@ fn cast(binding: &mut PluginBinding<'_>, spell: &SpellRef, target: Option<u32>) 
             }
         },
     };
+    let spell_name = binding.spells_get(spell_id).map(|s| s.name);
     let result = binding.magic_cast(CastRequest {
         spell_id,
         target_id: target.unwrap_or(0),
@@ -618,23 +798,60 @@ fn cast(binding: &mut PluginBinding<'_>, spell: &SpellRef, target: Option<u32>) 
         ),
         ("status", name(result)),
         ("spell", integer(spell_id)),
+        ("name", optional(spell_name.as_deref(), text)),
     ]))
+}
+
+/// The spell a name means: one the character knows (exact, else the first
+/// containing it), else any spell, so that casting it says it is not known.
+fn find_spell(binding: &PluginBinding<'_>, name: &str) -> Option<u32> {
+    let wanted = name.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let known: Vec<(u32, String)> = binding
+        .spells_all()
+        .iter()
+        .filter(|s| binding.spells_is_known(s.spell_id))
+        .map(|s| (s.spell_id, s.name.to_lowercase()))
+        .collect();
+    known
+        .iter()
+        .find(|(_, name)| *name == wanted)
+        .or_else(|| known.iter().find(|(_, name)| name.contains(&wanted)))
+        .map(|(id, _)| *id)
+        .or_else(|| {
+            binding
+                .spells_find((name.trim().to_owned(), true))
+                .map(|s| s.spell_id)
+        })
+}
+
+/// Whether a status is one of [`TAKEN`].
+fn taken<S: Debug>(status: S) -> bool {
+    TAKEN.contains(&crate::agent::snake_name(status).as_str())
 }
 
 /// The buy list is cleared, filled with `items`, then bought; the first
 /// refusal ends it.
 fn buy(binding: &mut PluginBinding<'_>, items: &[(u32, i32)]) -> AgentReply {
     let r = binding.vendor_clear_buy();
-    if !TAKEN.contains(&crate::agent::snake_name(r.status).as_str()) {
+    if !taken(r.status) {
         return Ok(outcome(r.status, r.notice.as_deref()));
     }
     for &entry in items {
         let r = binding.vendor_add_buy(entry);
-        if !TAKEN.contains(&crate::agent::snake_name(r.status).as_str()) {
-            return Ok(outcome(r.status, r.notice.as_deref()));
+        if !taken(r.status) {
+            // Nothing stays listed for a later purchase to take along.
+            binding.vendor_clear_buy();
+            let why = format!("the vendor does not offer template {}", entry.0);
+            return Ok(outcome(r.status, Some(r.notice.as_deref().unwrap_or(&why))));
         }
     }
     let r = binding.vendor_buy_all();
+    if !taken(r.status) {
+        binding.vendor_clear_buy();
+    }
     Ok(outcome(r.status, r.notice.as_deref()))
 }
 
@@ -642,34 +859,37 @@ fn buy(binding: &mut PluginBinding<'_>, items: &[(u32, i32)]) -> AgentReply {
 /// refusal ends it.
 fn sell(binding: &mut PluginBinding<'_>, items: &[u32]) -> AgentReply {
     let r = binding.vendor_clear_sell();
-    if !TAKEN.contains(&crate::agent::snake_name(r.status).as_str()) {
+    if !taken(r.status) {
         return Ok(outcome(r.status, r.notice.as_deref()));
     }
     for &item in items {
         let r = binding.vendor_add_sell(item);
-        if !TAKEN.contains(&crate::agent::snake_name(r.status).as_str()) {
-            return Ok(outcome(r.status, r.notice.as_deref()));
+        if !taken(r.status) {
+            binding.vendor_clear_sell();
+            let why = format!("item {item} cannot go on the sell list");
+            return Ok(outcome(r.status, Some(r.notice.as_deref().unwrap_or(&why))));
         }
     }
     let r = binding.vendor_sell_all();
+    if !taken(r.status) {
+        binding.vendor_clear_sell();
+    }
     Ok(outcome(r.status, r.notice.as_deref()))
 }
-
-// Training and raising skills, attributes and vitals join the bridge once
-// the client's train/raise API lands: it adds the requests an `advance`
-// method here would call (planned as the next bridge change).
 
 /// Where what happens in the session goes for the agent bridge: one
 /// listener at a time, dropped when it stops listening. Kept by the
 /// session state, so it outlives a reconnect.
 #[derive(Debug, Default)]
 pub struct AgentListener {
-    to: Option<std::sync::mpsc::Sender<AgentFeed>>,
+    to: Option<AgentEar>,
+    /// The attack under way (or the last one) is the agent's.
+    pub(crate) attacking: bool,
 }
 
 impl AgentListener {
     /// A listener arrives (replacing the last) or, with `None`, leaves.
-    pub fn listen(&mut self, to: Option<std::sync::mpsc::Sender<AgentFeed>>) {
+    pub fn listen(&mut self, to: Option<AgentEar>) {
         self.to = to;
     }
 
@@ -682,18 +902,21 @@ impl AgentListener {
     /// Hands `feed` to the listener; one that has gone is forgotten.
     pub fn hear(&mut self, feed: AgentFeed) {
         if let Some(to) = &self.to
-            && to.send(feed).is_err()
+            && to.feed.send(feed).is_err()
         {
             self.to = None;
         }
     }
 
-    /// An event the plugins hear, for the listener too (the chat and the
-    /// status line reach it from the host events instead, so a line a
-    /// plugin heard early is not missed or doubled).
+    /// An event the plugins hear, for the listener too when agents are told
+    /// of it. The chat and the status line are not: they reach it from the
+    /// host events instead, so a line a plugin heard early is not missed or
+    /// doubled.
     pub fn hear_event(&mut self, event: &Event) {
-        if self.is_listening()
-            && !matches!(event, Event::ChatReceived(_) | Event::StatusTextReceived(_))
+        if self
+            .to
+            .as_ref()
+            .is_some_and(|to| crate::agent::tells(event, to.object_updates))
         {
             self.hear(AgentFeed::Plugin(Box::new(event.clone())));
         }

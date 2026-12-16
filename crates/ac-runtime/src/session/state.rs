@@ -201,6 +201,9 @@ pub struct SessionState {
     /// The teleport (its sequence and destination cell) whose arrival
     /// released the login complete held for the login, until that one goes.
     login_release_teleport: Option<(u16, u32)>,
+    /// The spend a plugin or the console sent that the server has not
+    /// answered: no other is priced or sent until it has.
+    unanswered_spend: Option<crate::character::advancement::UnansweredSpend>,
 }
 
 impl SessionState {
@@ -254,6 +257,7 @@ impl SessionState {
             answer_watch: AnswerWatch::default(),
             vital_watch: super::vital_watch::VitalWatch::default(),
             login_release_teleport: None,
+            unanswered_spend: None,
         }
     }
 
@@ -384,6 +388,7 @@ impl SessionState {
                 _ => {}
             }
         }
+        self.follow_unanswered_spend();
         let mut ctx = ItemContext {
             world: &mut self.world,
             outbox,
@@ -1673,6 +1678,7 @@ impl SessionState {
     /// over objects come down (what they draw at fixed positions stays).
     pub fn left_world(&mut self, wall_unix_ms: i64) {
         self.wall_unix_ms = wall_unix_ms;
+        self.unanswered_spend = None;
         self.plugin_ui.clear_labels();
         self.plugin_ui.clear_object_markers();
         self.communication.left_world(wall_unix_ms);
@@ -1780,6 +1786,26 @@ impl SessionState {
                 } else {
                     self.host_events
                         .push(HostEvent::CommandRefused("Not in the world.".to_owned()));
+                }
+            }
+            SessionCommand::Advance(request) => {
+                let planned = if active {
+                    self.plan_advance(|facts| {
+                        crate::character::advancement::plan_command(facts, &request)
+                    })
+                } else {
+                    Err(crate::character::advancement::Refusal::NotInWorld)
+                };
+                match planned {
+                    Ok(planned) => {
+                        outbox.send_action(|seq| planned.command.build(seq));
+                        self.spend_sent(&planned);
+                        self.host_events
+                            .push(HostEvent::Advanced(planned.describe()));
+                    }
+                    Err(refusal) => self
+                        .host_events
+                        .push(HostEvent::CommandRefused(refusal.to_string())),
                 }
             }
             SessionCommand::Ping => {
@@ -2137,6 +2163,71 @@ impl SessionState {
             "generation={} state={:?} position={position}",
             self.generation.0, self.lifecycle_state
         )
+    }
+
+    /// Price and check a spend on the player's numbers as they are now
+    /// (`plan` gets the facts it reads); refused outside the world, before
+    /// the player's description arrived, or while the server has not
+    /// answered the last spend.
+    pub(crate) fn plan_advance<T>(
+        &self,
+        plan: impl FnOnce(
+            &crate::character::advancement::AdvanceFacts<'_>,
+        ) -> Result<T, crate::character::advancement::Refusal>,
+    ) -> Result<T, crate::character::advancement::Refusal> {
+        use crate::character::advancement::Refusal;
+        let facts = self.advance_facts().ok_or(Refusal::NotInWorld)?;
+        if let Some(spend) = &self.unanswered_spend {
+            return Err(Refusal::AwaitingAnswer {
+                last: spend.name().to_owned(),
+            });
+        }
+        plan(&facts)
+    }
+
+    /// `planned` went to the server: no other spend is planned until it is
+    /// answered.
+    pub(crate) fn spend_sent(&mut self, planned: &crate::character::advancement::Planned) {
+        self.unanswered_spend = self
+            .advance_facts()
+            .map(|facts| crate::character::advancement::UnansweredSpend::new(planned, &facts));
+    }
+
+    /// The message just applied may have answered the last spend.
+    fn follow_unanswered_spend(&mut self) {
+        if let Some(mut spend) = self.unanswered_spend.take()
+            && !self
+                .advance_facts()
+                .is_some_and(|facts| spend.follow(&facts))
+        {
+            self.unanswered_spend = Some(spend);
+        }
+    }
+
+    /// The player's numbers and the tables a spend is priced on (`None`
+    /// outside the world or before the player's description arrived).
+    fn advance_facts(&self) -> Option<crate::character::advancement::AdvanceFacts<'_>> {
+        use ac_core::properties::{PropertyInt, PropertyInt64};
+        let player = self.world.player()?;
+        let guid = self.world.player_guid()?;
+        let properties = self.world.item(guid).map(|item| &item.properties);
+        let tables = self.gameplay.tables();
+        Some(crate::character::advancement::AdvanceFacts {
+            player: player.numbers(),
+            skill_credits: properties.map_or(0, |p| {
+                i64::from(p.get_int(PropertyInt::AVAILABLE_SKILL_CREDITS.0, 0))
+            }),
+            unassigned_xp: properties.map_or(0, |p| {
+                p.int64s
+                    .get(&PropertyInt64::AVAILABLE_EXPERIENCE.0)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(0)
+                    .cast_unsigned()
+            }),
+            skills: tables.skills(),
+            curves: tables.experience_curves(),
+        })
     }
 
     /// What client commands read about the player now.

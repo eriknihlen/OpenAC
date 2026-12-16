@@ -1208,6 +1208,15 @@ impl PluginBinding<'_> {
         {
             return ItemResult::of(ItemStatus::InvalidItem);
         }
+        self.take_item(request)
+    }
+
+    /// Puts an item that is not carried into the packs: one of the open
+    /// container's, or one lying on the ground.
+    pub(super) fn take_item(&mut self, request: PickupRequest) -> ItemResult {
+        if !self.in_world() {
+            return ItemResult::of(ItemStatus::Unavailable);
+        }
         if !self.state.inventory.transactions().can_begin_request() {
             return ItemResult::of(ItemStatus::Busy);
         }

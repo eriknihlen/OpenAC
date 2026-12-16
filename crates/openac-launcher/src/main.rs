@@ -131,6 +131,11 @@ fn run(arguments: &[String]) -> Result<ExitCode, String> {
         None
     };
 
+    // The window's icon on a Linux desktop; a launcher without one still runs.
+    if let Err(error) = ac_host_core::desktop_entry::LAUNCHER.register() {
+        log.line(&format!("desktop entry: {error}"));
+    }
+
     shell::run(
         shell::ShellOptions {
             title: "OpenAC".into(),

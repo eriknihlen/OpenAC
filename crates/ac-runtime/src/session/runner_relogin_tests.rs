@@ -796,6 +796,48 @@ fn a_window_sees_the_connecting_screen_and_its_cancel_ends_the_attempt() {
     );
 }
 
+/// While the server has not answered, an agent is told so at once rather
+/// than having its request carried out whenever the world is there, and who
+/// listens is the session's to keep, not the attempt's, which may fail.
+#[test]
+fn an_agent_is_answered_and_its_listening_kept_while_the_session_connects() {
+    use crate::agent::{AgentCall, AgentEar, AgentRequest, codes};
+    let (ports, address) = Ports::new();
+    let server = thread::spawn(move || {
+        // The login request arrives and is never answered.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        ports.listen(deadline, None).0.is_some()
+    });
+    let handle = spawn_timed(config(address, None), TIMING).unwrap();
+    assert!(server.join().unwrap(), "the login request went out");
+    let commands = handle.commands();
+    let (call, asker) = AgentCall::new(AgentRequest::State);
+    commands.send(SessionCommand::Agent(call)).unwrap();
+    let error = asker
+        .answer
+        .recv_timeout(Duration::from_secs(5))
+        .expect("answered while connecting")
+        .unwrap_err();
+    assert_eq!(error.code, codes::NO_SESSION);
+    // The listener given up again is let go now, not once connected.
+    let (feed, heard) = mpsc::channel();
+    let ear = AgentEar {
+        feed,
+        object_updates: false,
+    };
+    commands
+        .send(SessionCommand::AgentListen(Some(ear)))
+        .unwrap();
+    commands.send(SessionCommand::AgentListen(None)).unwrap();
+    assert!(matches!(
+        heard.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    commands.send(SessionCommand::Shutdown).unwrap();
+    Seen::default().end(&handle);
+    handle.join();
+}
+
 // This client's own rule (the game waits in portal space without a limit):
 // a session whose character never arrives ends its connection once portal
 // space has lasted longer than the limit, after telling what it knew. With
