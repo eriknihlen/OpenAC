@@ -1988,12 +1988,15 @@ impl AttachedWindow {
     /// Close the window in order: stop taking input (and give the cursor
     /// back), discard an open frame, let the GPU finish what was submitted,
     /// write the frame history, release the renderer (its loader thread is
-    /// joined), then the surface, device and native window. A stage that
-    /// fails is retried once; if it still fails the rest is released
-    /// anyway, since a window being closed cannot be kept. Returns the
-    /// frames presented and any stage failure, for the report.
-    pub(crate) fn close(self) -> (u64, Option<String>) {
+    /// joined), then the surface and native window. A stage that fails is
+    /// retried once; if it still fails the rest is released anyway, since a
+    /// window being closed cannot be kept. Returns the frames presented and
+    /// any stage failure, for the report, and the device's last handles:
+    /// dropping them can block in the driver, so the caller does it off the
+    /// event loop's thread ([`crate::device_release`]).
+    pub(crate) fn close(self) -> (u64, Option<String>, (wgpu::Device, wgpu::Queue)) {
         let frames = self.frames_presented;
+        let gpu = (self.device.clone(), self.queue.clone());
         let window = std::cell::RefCell::new(Some(self));
         let with = |f: &mut dyn FnMut(&mut Self) -> Result<(), String>| -> Result<(), String> {
             window.borrow_mut().as_mut().map_or(Ok(()), f)
@@ -2058,7 +2061,7 @@ impl AttachedWindow {
         drop(teardown);
         // Whatever a failed stage left behind goes now.
         drop(window.into_inner());
-        (frames, failure)
+        (frames, failure, gpu)
     }
 
     fn write_frame_history(&mut self) {
