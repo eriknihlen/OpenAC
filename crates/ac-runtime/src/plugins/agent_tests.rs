@@ -557,7 +557,7 @@ fn an_item_that_fits_no_pack_is_not_said_to_be_picked_up() {
             },
         );
         assert!(
-            gem.starts_with(r#"{"ok":false"#) && gem.contains("room"),
+            gem.starts_with(r#"{"ok":false"#) && gem.contains("full"),
             "{gem}"
         );
     });

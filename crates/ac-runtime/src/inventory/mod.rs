@@ -694,6 +694,18 @@ pub struct PendingPlacement {
     pub placement: i32,
 }
 
+/// What became of an item request the client was asked to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemAnswer {
+    /// It went out, or the client takes it from here: a walk there first, a
+    /// question to the player, or the word that no pack has room for a
+    /// pickup. False when nothing was sent.
+    pub taken: bool,
+    /// What the client said while running it: the reason of a refusal, else
+    /// the first line shown to the player.
+    pub said: Option<String>,
+}
+
 /// How a pickup into the packs went (OpenAC
 /// `RuntimeBackpackPlacementOutcome`): the one request went out, there was
 /// no room anywhere, a request is already in flight, or the merge it would

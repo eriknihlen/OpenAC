@@ -27,8 +27,8 @@ use ac_plugin::abi::items::{
 use ac_plugin::abi::world::ItemProperties;
 
 use super::world::{Ownership, classify, is_player_owned, position_of, properties_of};
-use super::{PluginBinding, Ran};
-use crate::inventory::{BackpackPlacement, ItemCommand, ObjectRef, use_waits_for_target};
+use super::{ItemRan, PluginBinding, Ran};
+use crate::inventory::{ItemCommand, ObjectRef, use_waits_for_target};
 use crate::session::SessionCommand;
 
 /// The public flag of a corpse.
@@ -363,12 +363,14 @@ impl PluginBinding<'_> {
     }
 
     /// Runs one item command and answers as OpenAC's bound functions do:
-    /// started when it went through, refused with the owner's words.
-    fn run_item(&mut self, command: ItemCommand) -> ItemResult {
-        match self.run(SessionCommand::Item(command)) {
-            Ran::NoConnection => ItemResult::of(ItemStatus::Unavailable),
-            Ran::Refused(why) => ItemResult::because(ItemStatus::Refused, &why),
-            Ran::Done => ItemResult::of(ItemStatus::Started),
+    /// started when it went through, refused (in the words the player is
+    /// shown) when nothing was sent; busy when it only came too early.
+    pub(super) fn run_item(&mut self, command: ItemCommand) -> ItemResult {
+        match self.run_item_command(command) {
+            ItemRan::NoConnection => ItemResult::of(ItemStatus::Unavailable),
+            ItemRan::Started => ItemResult::of(ItemStatus::Started),
+            ItemRan::Waiting(_) => ItemResult::of(ItemStatus::Busy),
+            ItemRan::Refused(why) => ItemResult::because(ItemStatus::Refused, &why),
         }
     }
 
@@ -905,10 +907,11 @@ impl PluginBinding<'_> {
         if self.state.inventory.is_wield_busy() || self.items_busy() {
             return answer(EquipmentStatus::Busy, None);
         }
-        match self.run(SessionCommand::Item(command)) {
-            Ran::NoConnection => answer(EquipmentStatus::Unavailable, None),
-            Ran::Refused(why) => answer(EquipmentStatus::Refused, Some(why)),
-            Ran::Done => answer(EquipmentStatus::Started, None),
+        match self.run_item_command(command) {
+            ItemRan::NoConnection => answer(EquipmentStatus::Unavailable, None),
+            ItemRan::Started => answer(EquipmentStatus::Started, None),
+            ItemRan::Waiting(_) => answer(EquipmentStatus::Busy, None),
+            ItemRan::Refused(why) => answer(EquipmentStatus::Refused, Some(why)),
         }
     }
 
@@ -958,22 +961,7 @@ impl PluginBinding<'_> {
                 "the character does not wear or wield it",
             );
         }
-        let _ = self.state.inventory.take_backpack_placement();
-        let ran = self.run_equip(ItemCommand::Unwield(ObjectRef::Guid(object_id)));
-        // As when picking up: an ending that sent nothing is no start.
-        match self.state.inventory.take_backpack_placement() {
-            Some(BackpackPlacement::NoRoom) => {
-                because(EquipmentStatus::Refused, "no pack has room for it")
-            }
-            Some(BackpackPlacement::AlreadyPending) => because(
-                EquipmentStatus::Busy,
-                "another item is still on its way into a pack",
-            ),
-            Some(BackpackPlacement::NotDispatched) => {
-                because(EquipmentStatus::Refused, "it was not sent")
-            }
-            Some(BackpackPlacement::Sent) | None => ran,
-        }
+        self.run_equip(ItemCommand::Unwield(ObjectRef::Guid(object_id)))
     }
 
     /// Wield an item in the off hand (OpenAC `EquipSecondary`).
@@ -1296,27 +1284,11 @@ impl PluginBinding<'_> {
             return ItemResult::of(ItemStatus::Busy);
         }
         let item = ObjectRef::Guid(request.object_id);
-        let _ = self.state.inventory.take_backpack_placement();
-        let ran = self.run_item(if request.main_pack {
+        self.run_item(if request.main_pack {
             ItemCommand::PickUpToMainPack(item)
         } else {
             ItemCommand::PlaceInPack(item)
-        });
-        // The placement's endings that send nothing are not a start: a
-        // plugin looting into full packs would wait for a completion that
-        // never comes.
-        match self.state.inventory.take_backpack_placement() {
-            Some(BackpackPlacement::NoRoom) => ItemResult::because(
-                ItemStatus::Refused,
-                "no pack the player has open has room for it",
-            ),
-            Some(BackpackPlacement::AlreadyPending) => ItemResult::of(ItemStatus::Busy),
-            Some(BackpackPlacement::NotDispatched) => ItemResult::because(
-                ItemStatus::Refused,
-                "the merge this would have become did not go out",
-            ),
-            Some(BackpackPlacement::Sent) | None => ran,
-        }
+        })
     }
 
     /// Put an item into the open container at a slot, as a drop on that
@@ -1381,26 +1353,14 @@ impl PluginBinding<'_> {
         {
             return ItemResult::of(ItemStatus::Completed);
         }
-        let ran = self.run_item(ItemCommand::DropInto {
+        self.run_item(ItemCommand::DropInto {
             item: ObjectRef::Guid(request.object_id),
             container: ObjectRef::Guid(root),
             slot: request.placement,
             amount: request.amount,
             pickup: false,
             join_stack: false,
-        });
-        // A put the inventory did not send is never a start, or a plugin
-        // would wait for an answer that never comes.
-        let sent = self
-            .state
-            .inventory
-            .transactions()
-            .pending()
-            .is_some_and(|p| p.dispatched && p.item_id == request.object_id);
-        if ran.status == ItemStatus::Started && !sent {
-            return ItemResult::because(ItemStatus::Refused, "the put did not go out");
-        }
-        ran
+        })
     }
 }
 

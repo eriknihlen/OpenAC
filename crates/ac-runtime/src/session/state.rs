@@ -37,7 +37,7 @@ use crate::gameplay::{
     GameTables, Gameplay, GameplayCommand, GameplayContext, GameplayEvent, GameplayNotice,
 };
 use crate::inventory::{
-    Inventory, InventoryEvent, ItemCommand, ItemContext, Notice, inventory_view,
+    Inventory, InventoryEvent, ItemAnswer, ItemCommand, ItemContext, Notice, inventory_view,
 };
 use crate::movement::{Movement, MovementCommand};
 use crate::navigation::{Navigation, NavigationContext};
@@ -1759,9 +1759,9 @@ impl SessionState {
         let wall = clocks.wall_unix_ms;
         self.wall_unix_ms = wall;
         self.session_now = clocks.session;
-        // The agent notes its own use after its command ran, so whatever
-        // comes through here is someone else's, or a later one.
-        if takes_over(&command) {
+        if let SessionCommand::Movement(movement) = &command
+            && moves_the_character(movement)
+        {
             self.plugin_services.agent.using = None;
         }
         match command {
@@ -1772,8 +1772,8 @@ impl SessionState {
                 self.drop_selection(amount, outbox, active, clocks);
             }
             SessionCommand::Item(item) => {
-                let item = self.with_selection(item);
-                self.run_item(&item, outbox, active, clocks);
+                self.item_command(item, outbox, active, clocks);
+                return None;
             }
             SessionCommand::Gameplay(GameplayCommand::Escape) => {
                 return self.escape(outbox, active, clocks);
@@ -1999,6 +1999,27 @@ impl SessionState {
         None
     }
 
+    /// [`Self::command`] for one item request, with its answer.
+    pub(crate) fn item_command(
+        &mut self,
+        item: ItemCommand,
+        outbox: &mut Outbox,
+        active: bool,
+        clocks: Clocks,
+    ) -> ItemAnswer {
+        self.wall_unix_ms = clocks.wall_unix_ms;
+        self.session_now = clocks.session;
+        let item = self.with_selection(item);
+        // The agent notes its own use after its request ran, so whatever
+        // comes through here is someone else's, or a later one.
+        if begins_a_use(&item) {
+            self.plugin_services.agent.using = None;
+        }
+        let answer = self.run_item(&item, outbox, active, clocks);
+        self.forward();
+        answer
+    }
+
     /// Let go of an object the client still believes in although the
     /// server stopped talking about it: it leaves exactly as a server
     /// delete of its current incarnation would take it (never the
@@ -2119,7 +2140,7 @@ impl SessionState {
             target: Some(ObjectRef::Guid(target)),
             amount,
         };
-        if self.run_item(&place, outbox, active, clocks) {
+        if self.run_item(&place, outbox, active, clocks).taken {
             let select = GameplayCommand::Select(ObjectRef::Guid(target));
             self.command(SessionCommand::Gameplay(select), outbox, active, clocks);
         }
@@ -2147,14 +2168,14 @@ impl SessionState {
         self.run_item(&place, outbox, active, clocks);
     }
 
-    /// Run one item request as a host command does; whether it went out.
+    /// Run one item request as a host command does.
     fn run_item(
         &mut self,
         item: &ItemCommand,
         outbox: &mut Outbox,
         active: bool,
         clocks: Clocks,
-    ) -> bool {
+    ) -> ItemAnswer {
         let mut ctx = ItemContext {
             world: &mut self.world,
             outbox,
@@ -2164,11 +2185,11 @@ impl SessionState {
             in_peace: self.gameplay.combat_mode() == CombatMode::NON_COMBAT,
             approach: Some(&mut self.movement),
         };
-        let sent = self.inventory.execute(item, &mut ctx);
+        let answer = self.inventory.execute(item, &mut ctx);
         self.inventory.observe(&mut ctx);
         self.begin_games(outbox, active, clocks);
         self.select_merged_stacks(outbox, active, clocks);
-        sent
+        answer
     }
 
     /// Each merge sent selects the stack it joins (a pickup that joins a
@@ -2915,43 +2936,44 @@ impl SessionState {
     }
 }
 
-/// Whether `command` uses something or moves the character: the use that
-/// was under way is no longer what moves it.
-fn takes_over(command: &SessionCommand) -> bool {
+/// Whether `item` uses something or picks it up: the use that was under way
+/// is no longer what moves the character.
+fn begins_a_use(item: &ItemCommand) -> bool {
     use ItemCommand as I;
-    match command {
-        SessionCommand::Item(item) => matches!(
-            item,
-            I::Use(_)
-                | I::UseWorldObject(_)
-                | I::UseOn { .. }
-                | I::UseSelected
-                | I::OfferTarget(_)
-                | I::PickUp(_)
-                | I::PickUpSelected
-                | I::PlaceInPack(_)
-                | I::PlaceSelectedInPack
-                | I::PickUpToMainPack(_)
-                | I::DropInto { pickup: true, .. }
-        ),
-        SessionCommand::Movement(movement) => match movement {
-            // A window says so as well when none is held.
-            MovementCommand::Keys(keys) => {
-                let pace = crate::movement::MovementKeys {
-                    walk: keys.walk,
-                    ..crate::movement::MovementKeys::default()
-                };
-                *keys != pace
-            }
-            MovementCommand::Stop
-            | MovementCommand::StopMoves
-            | MovementCommand::ToggleRunLock
-            | MovementCommand::Posture(_)
-            | MovementCommand::Move(_)
-            | MovementCommand::Jump { .. }
-            | MovementCommand::TurnToHeading(_) => true,
-            _ => false,
-        },
+    matches!(
+        item,
+        I::Use(_)
+            | I::UseWorldObject(_)
+            | I::UseOn { .. }
+            | I::UseSelected
+            | I::OfferTarget(_)
+            | I::PickUp(_)
+            | I::PickUpSelected
+            | I::PlaceInPack(_)
+            | I::PlaceSelectedInPack
+            | I::PickUpToMainPack(_)
+            | I::DropInto { pickup: true, .. }
+    )
+}
+
+/// Whether `movement` moves the character, or stops it.
+fn moves_the_character(movement: &MovementCommand) -> bool {
+    match movement {
+        // A window says so as well when none is held.
+        MovementCommand::Keys(keys) => {
+            let pace = crate::movement::MovementKeys {
+                walk: keys.walk,
+                ..crate::movement::MovementKeys::default()
+            };
+            *keys != pace
+        }
+        MovementCommand::Stop
+        | MovementCommand::StopMoves
+        | MovementCommand::ToggleRunLock
+        | MovementCommand::Posture(_)
+        | MovementCommand::Move(_)
+        | MovementCommand::Jump { .. }
+        | MovementCommand::TurnToHeading(_) => true,
         _ => false,
     }
 }

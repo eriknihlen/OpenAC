@@ -813,6 +813,14 @@ fn a_hold_takes_up_the_agents_attack_and_use_and_no_one_elses() {
         )),
     );
     assert_eq!(using(&state), None);
+    // A plugin does, through its own calls.
+    let mut state = fresh();
+    with_binding(&mut state, &mut Outbox::new(), |b| {
+        b.run_item(crate::inventory::ItemCommand::UseWorldObject(
+            crate::inventory::ObjectRef::Guid(THING),
+        ));
+    });
+    assert_eq!(using(&state), None);
     // Putting a gem away is neither.
     let mut state = fresh();
     with_binding(&mut state, &mut Outbox::new(), |b| {

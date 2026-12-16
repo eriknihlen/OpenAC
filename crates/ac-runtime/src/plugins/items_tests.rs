@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use ac_plugin::abi::calls;
 use ac_plugin::abi::items::{
-    EquipRequest, EquipmentStatus, InventoryCompletion, ItemAmount, ItemStatus, MergeRequest,
-    MoveRequest, PickupRequest, SalvageRequest,
+    EquipRequest, EquipmentStatus, InventoryCompletion, ItemAmount, ItemResult, ItemStatus,
+    MergeRequest, MoveRequest, PickupRequest, SalvageRequest,
 };
 
 use super::tests::{CLOCKS, PLAYER, call, in_world, with_binding};
@@ -2076,6 +2076,357 @@ fn an_item_in_the_open_chest_reports_its_place_among_the_loose_items() {
             [0, 1, 0, 0]
         );
     });
+}
+
+// -- What the client itself will not send ------------------------------------
+
+const MELEE_SLOT: u32 = 0x0010_0000;
+const AXE: u32 = 0x8000_0004;
+const PACKS_FULL: &str = "Backpack is completely full!";
+
+/// One item command a plugin makes.
+type ItemCall = fn(&mut PluginBinding<'_>) -> ItemResult;
+
+/// [`packed`] with an axe in the weapon hand and a main pack of `slots`
+/// places, three of which the gem, the kit and the sword take.
+fn axe_in_hand(slots: i8) -> SessionState {
+    let mut state = packed();
+    let mut player = crate::world::tests::create(PLAYER, crate::world::tests::stamps(1, 1), None);
+    if let ac_proto::Inbound::CreateObject(create) = &mut player {
+        create.weenie = Some(ac_proto::PublicWeenieDesc {
+            name: "Player".into(),
+            item_type: 0x10,
+            items_capacity: Some(slots),
+            containers_capacity: Some(0),
+            ..ac_proto::PublicWeenieDesc::default()
+        });
+    }
+    state.world.apply(&player);
+    state.world.apply(&owned(SWORD, "Sword", 0x1, |w| {
+        w.valid_locations = Some(MELEE_SLOT);
+        w.combat_use = Some(1);
+        w.stack_size = None;
+    }));
+    state.world.apply(&owned(AXE, "Axe", 0x1, |w| {
+        w.valid_locations = Some(MELEE_SLOT);
+        w.combat_use = Some(1);
+        w.stack_size = None;
+        w.container_id = None;
+        w.wielder_id = Some(PLAYER);
+        w.currently_wielded_location = Some(MELEE_SLOT);
+    }));
+    state.world.drain_changes().for_each(drop);
+    state
+}
+
+fn equip_sword(b: &mut PluginBinding<'_>) -> ac_plugin::abi::items::EquipmentResult {
+    call::<calls::EquipmentEquip>(
+        b,
+        &EquipRequest {
+            object_id: SWORD,
+            location: 0,
+        },
+    )
+}
+
+// OpenAC `Equip` answers refused whenever the wield was not dispatched. The
+// axe has nowhere to go, so nothing is sent and no answer will come: the
+// plugin hears the words the screen shows.
+#[test]
+fn an_equip_with_no_room_for_the_held_weapon_is_refused_in_the_screens_words() {
+    let mut state = axe_in_hand(3);
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let equipped = equip_sword(b);
+        assert_eq!(equipped.status, EquipmentStatus::Refused);
+        assert_eq!(equipped.notice.as_deref(), Some(PACKS_FULL));
+        assert!(!call::<calls::EquipmentBusy>(b, &()));
+    });
+    assert!(outbox.is_empty());
+
+    // With room for the axe the same equip goes out.
+    let mut state = axe_in_hand(4);
+    with_binding(&mut state, &mut outbox, |b| {
+        let equipped = equip_sword(b);
+        assert_eq!(equipped.status, EquipmentStatus::Started);
+        assert_eq!(equipped.notice, None);
+    });
+    assert_eq!(
+        sent(&mut outbox),
+        [ac_proto::inventory::build_put_item_in_container(
+            1, AXE, PLAYER, 0
+        )]
+    );
+}
+
+#[test]
+fn an_equip_over_worn_armor_is_refused_in_the_screens_words() {
+    const CHEST_ARMOR: u32 = 0x0000_0200;
+    const WORN: u32 = 0x8000_0005;
+    const OTHER: u32 = 0x8000_0006;
+    let mut state = packed();
+    for (guid, name, worn) in [(WORN, "Breastplate", true), (OTHER, "Cuirass", false)] {
+        state.world.apply(&owned(guid, name, 0x2, |w| {
+            w.valid_locations = Some(CHEST_ARMOR);
+            w.priority = Some(0x400);
+            w.stack_size = None;
+            if worn {
+                w.container_id = None;
+                w.wielder_id = Some(PLAYER);
+                w.currently_wielded_location = Some(CHEST_ARMOR);
+            }
+        }));
+    }
+    state.world.drain_changes().for_each(drop);
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let equipped = call::<calls::EquipmentEquip>(
+            b,
+            &EquipRequest {
+                object_id: OTHER,
+                location: 0,
+            },
+        );
+        assert_eq!(equipped.status, EquipmentStatus::Refused);
+        assert_eq!(
+            equipped.notice.as_deref(),
+            Some("You must remove your Breastplate to wear that")
+        );
+    });
+    assert!(outbox.is_empty());
+}
+
+// Using a held weapon puts it away, and using a loose item in the world
+// picks it up (OpenAC `RuntimeWorldObjectUse.PickUp`: no room is a refusal).
+// With every pack full neither sends anything.
+#[test]
+fn a_use_that_needs_room_in_a_full_pack_is_refused_in_the_screens_words() {
+    let loose = owned(LOOSE, "Loose Gem", 0x800, |w| {
+        w.weenie_class_id = 7;
+        w.container_id = None;
+    });
+    let uses: [(&str, ItemCall); 3] = [
+        ("put away", |b| call::<calls::ItemsUse>(b, &AXE)),
+        ("use", |b| call::<calls::ItemsUse>(b, &LOOSE)),
+        ("activate", |b| call::<calls::WorldActivate>(b, &LOOSE)),
+    ];
+    for (name, use_it) in uses {
+        let mut outbox = Outbox::new();
+        let mut full = axe_in_hand(3);
+        full.world.apply(&loose);
+        with_binding(&mut full, &mut outbox, |b| {
+            let used = use_it(b);
+            assert_eq!(used.status, ItemStatus::Refused, "{name}");
+            assert_eq!(used.notice.as_deref(), Some(PACKS_FULL), "{name}");
+            assert!(b.state.inventory.is_ready(true), "{name}");
+        });
+        assert!(outbox.is_empty(), "{name}");
+
+        let mut room = axe_in_hand(4);
+        room.world.apply(&loose);
+        with_binding(&mut room, &mut outbox, |b| {
+            assert_eq!(use_it(b).status, ItemStatus::Started, "{name}");
+        });
+        assert_eq!(sent(&mut outbox).len(), 1, "{name}");
+    }
+}
+
+/// Ends the wield's request while the wield itself stays under way: a
+/// refusal naming the player answers the one, not the other. The outbox is
+/// emptied.
+fn refuse_request_not_wield(state: &mut SessionState, outbox: &mut Outbox) {
+    let refused = crate::world::tests::game_event(
+        ac_proto::GameEventType::INVENTORY_SERVER_SAVE_FAILED,
+        &[PLAYER, 0],
+    );
+    let refused = ac_proto::Inbound::parse(&refused).expect("a game event");
+    state.apply(&refused, outbox, true, CLOCKS);
+    outbox.drain().for_each(drop);
+    assert!(state.inventory.transactions().can_begin_request());
+    assert!(state.inventory.is_wield_busy());
+}
+
+// An item still being wielded holds every item request up, also when none
+// is in flight. That passes, so the answer is busy, never started: nothing
+// was sent.
+#[test]
+fn an_item_command_while_an_item_is_being_wielded_is_busy_and_not_sent() {
+    const TOOL: u32 = 0x8000_0007;
+    const GEM2: u32 = 0x8000_0008;
+    const DOOR: u32 = 0x7000_0020;
+    let commands: [(&str, ItemCall); 9] = [
+        ("use", |b| call::<calls::ItemsUse>(b, &GEM)),
+        ("apply", |b| call::<calls::ItemsApply>(b, &(KIT, PLAYER))),
+        ("move", |b| {
+            call::<calls::ItemsMove>(
+                b,
+                &MoveRequest {
+                    object_id: GEM,
+                    container_id: PLAYER,
+                    amount: 0,
+                    placement: 0,
+                },
+            )
+        }),
+        ("merge", |b| {
+            call::<calls::ItemsMerge>(
+                b,
+                &MergeRequest {
+                    source_id: GEM,
+                    target_id: GEM2,
+                    amount: 0,
+                },
+            )
+        }),
+        ("drop", |b| {
+            call::<calls::ItemsDrop>(
+                b,
+                &ItemAmount {
+                    object_id: GEM,
+                    target_id: 0,
+                    amount: 0,
+                },
+            )
+        }),
+        ("give", |b| {
+            call::<calls::ItemsGive>(
+                b,
+                &ItemAmount {
+                    object_id: GEM,
+                    target_id: DOOR,
+                    amount: 0,
+                },
+            )
+        }),
+        ("salvage", |b| {
+            call::<calls::ItemsSalvage>(
+                b,
+                &SalvageRequest {
+                    tool_id: TOOL,
+                    item_ids: vec![GEM],
+                },
+            )
+        }),
+        ("activate", |b| call::<calls::WorldActivate>(b, &DOOR)),
+        ("open", |b| call::<calls::LootOpen>(b, &DOOR)),
+    ];
+    for (name, command) in commands {
+        let mut state = axe_in_hand(102);
+        for item in [
+            owned(GEM2, "Gem", 0x800, |_| {}),
+            owned(TOOL, "Ust", 0x2000_0000, |w| w.stack_size = None),
+            owned(DOOR, "Door", 0x80, |w| {
+                w.container_id = None;
+                w.useability = Some(0x20);
+                // Stuck in place, and it opens.
+                w.object_description_flags = 0x0000_0005;
+            }),
+        ] {
+            state.world.apply(&item);
+        }
+        state.world.drain_changes().for_each(drop);
+        let mut outbox = Outbox::new();
+        with_binding(&mut state, &mut outbox, |b| {
+            assert_eq!(equip_sword(b).status, EquipmentStatus::Started);
+        });
+        refuse_request_not_wield(&mut state, &mut outbox);
+
+        with_binding(&mut state, &mut outbox, |b| {
+            assert_eq!(command(b).status, ItemStatus::Busy, "{name}");
+        });
+        assert!(outbox.is_empty(), "{name}");
+    }
+}
+
+// The client took the use and asks the player first: nothing is sent yet,
+// and that is not a refusal.
+#[test]
+fn a_use_the_client_asks_about_first_has_started() {
+    const RARE: u32 = 0x8000_0005;
+    let mut state = packed();
+    state
+        .options
+        .set_bit(crate::character::option_id::CONFIRM_VOLATILE_RARE_USE, true);
+    state.world.apply(&owned(RARE, "Rare", 0x800, |w| {
+        w.useability = Some(ac_core::items::ItemUseable::CONTAINED.bits());
+        w.object_description_flags = ac_core::items::PublicWeenieFlags::VOLATILE_RARE.bits();
+    }));
+    state.world.drain_changes().for_each(drop);
+    let mut outbox = Outbox::new();
+    with_binding(&mut state, &mut outbox, |b| {
+        let used = call::<calls::ItemsUse>(b, &RARE);
+        assert_eq!(used.status, ItemStatus::Started, "{:?}", used.notice);
+    });
+    assert!(outbox.is_empty());
+    assert!(
+        state
+            .drain_host_events()
+            .iter()
+            .any(|e| matches!(e, crate::session::HostEvent::Confirmation(_)))
+    );
+}
+
+// A pickup out of the open chest that never went out (OpenAC `Loot.Pickup`:
+// not started, or the looter waits for an answer that never comes). A full
+// pack is a refusal, in the words on the screen; one that only waits for a
+// wield to end is busy, also when the item would join a carried stack and
+// so needs no room.
+#[test]
+fn a_pickup_that_does_not_go_out_is_refused_or_busy_as_its_cause_is() {
+    let pickup = |b: &mut PluginBinding<'_>| {
+        call::<calls::LootPickup>(
+            b,
+            &PickupRequest {
+                object_id: RUBY,
+                main_pack: false,
+            },
+        )
+    };
+    let full = || {
+        let (mut state, outbox) = with_open_chest();
+        // The gem, the kit and the sword fill the main pack.
+        let mut player =
+            crate::world::tests::create(PLAYER, crate::world::tests::stamps(1, 1), None);
+        if let ac_proto::Inbound::CreateObject(create) = &mut player {
+            create.weenie = Some(ac_proto::PublicWeenieDesc {
+                name: "Player".into(),
+                item_type: 0x10,
+                items_capacity: Some(3),
+                containers_capacity: Some(0),
+                ..ac_proto::PublicWeenieDesc::default()
+            });
+        }
+        state.world.apply(&player);
+        state.world.drain_changes().for_each(drop);
+        (state, outbox)
+    };
+    let (mut state, mut outbox) = full();
+    with_binding(&mut state, &mut outbox, |b| {
+        let picked = pickup(b);
+        assert_eq!(picked.status, ItemStatus::Refused);
+        assert_eq!(picked.notice.as_deref(), Some(PACKS_FULL));
+    });
+    assert!(outbox.is_empty());
+
+    // The same ruby as a stack that joins the carried gems.
+    let (mut state, mut outbox) = full();
+    for (guid, container) in [(GEM, PLAYER), (RUBY, CHEST)] {
+        state.world.apply(&owned(guid, "Gem", 0x800, |w| {
+            w.weenie_class_id = 7;
+            w.container_id = Some(container);
+            w.stack_size = Some(2);
+            w.max_stack_size = Some(10);
+        }));
+    }
+    state.world.drain_changes().for_each(drop);
+    at(&mut state, &mut outbox, Duration::from_secs(5), |b| {
+        assert_eq!(equip_sword(b).status, EquipmentStatus::Started);
+    });
+    refuse_request_not_wield(&mut state, &mut outbox);
+    at(&mut state, &mut outbox, Duration::from_secs(6), |b| {
+        assert_eq!(pickup(b).status, ItemStatus::Busy);
+    });
+    assert!(outbox.is_empty());
 }
 
 /// A plugin's request for an owned stack of five.

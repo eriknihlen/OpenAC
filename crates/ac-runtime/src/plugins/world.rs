@@ -18,10 +18,9 @@ use ac_plugin::abi::world::{
 
 use ac_core::items::PublicWeenieFlags;
 
-use super::{PluginBinding, PluginEvent, Ran};
+use super::{PluginBinding, PluginEvent};
 use crate::inventory::{ItemCommand, ObjectRef, REQUEST_NOT_SENT};
 use crate::session::HostEvent;
-use crate::session::SessionCommand;
 use crate::world::World;
 use ac_plugin::abi::LogLevel;
 
@@ -560,15 +559,11 @@ impl PluginBinding<'_> {
     /// the route `Objects.Activate`, `Items.Use` and `Loot.Open` share): the
     /// container it opens is asked for once the use goes out.
     pub(super) fn use_world_object(&mut self, object_id: u32, useable: bool) -> ItemResult {
-        let command = SessionCommand::Item(ItemCommand::UseWorldObject(ObjectRef::Guid(object_id)));
-        match self.run(command) {
-            Ran::NoConnection => ItemResult::of(ItemStatus::Unavailable),
-            Ran::Refused(why) if why == REQUEST_NOT_SENT && !useable => {
-                ItemResult::because(ItemStatus::Refused, NOT_USEABLE)
-            }
-            Ran::Refused(why) => ItemResult::because(ItemStatus::Refused, &why),
-            Ran::Done => ItemResult::of(ItemStatus::Started),
+        let result = self.run_item(ItemCommand::UseWorldObject(ObjectRef::Guid(object_id)));
+        if !useable && result.notice.as_deref() == Some(REQUEST_NOT_SENT) {
+            return ItemResult::because(ItemStatus::Refused, NOT_USEABLE);
         }
+        result
     }
 
     /// The last activation that ended.
