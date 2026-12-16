@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ac_plugin_abi::callback::{Callback, CallbackAnswer, InterceptDecision};
+use ac_plugin_abi::services::{ServiceCall, ServiceError, ServiceInfo};
 use ac_plugin_abi::ui::UiEvent;
 use ac_plugin_abi::verbs::split_command_line;
 use ac_plugin_abi::{
@@ -33,11 +34,12 @@ use crate::commands::CommandRegistry;
 use crate::discovery::{self, Discovered};
 use crate::engine::CheckedModule;
 use crate::engine::{PluginEngine, check_api_version, check_module};
-use crate::host_calls::{Context, Others, Services, handle_import};
+use crate::host_calls::{Context, Others, Services, call_service, handle_import};
 use crate::instance::{Handled, ImportHandler, Instance, SlowCall};
 use crate::manifest::PluginManifest;
 use crate::reload::FolderWatch;
 use crate::settings::PluginSessionSettings;
+use crate::status::StatusBoard;
 use crate::tick::TickClock;
 use crate::version::{HostVersion, incompatibility};
 use crate::watchdog::{Entry, duration_words};
@@ -681,9 +683,6 @@ impl PluginSession {
             plugins,
             services,
             options,
-            reports,
-            seconds,
-            slow_calls,
             ..
         } = self;
         let (before, rest) = plugins.split_at_mut(index);
@@ -699,7 +698,7 @@ impl PluginSession {
         let directory: &std::path::Path = directory;
         let mut others = Others { before, after };
         let mut cx = Context {
-            api,
+            api: &mut *api,
             services,
             settings: &options.settings,
             storage_roots: &options.storage,
@@ -733,32 +732,89 @@ impl PluginSession {
             })
         };
         let result = call(instance, &mut handler);
-        // The slow calls: this one, and those of the plugins it asked
-        // something. They keep running.
-        for loaded in plugins.iter_mut() {
+        self.report_slow_calls(api);
+        result
+    }
+
+    /// Reports the calls that took long since the last look, the last one
+    /// and those of the plugins it asked something: the slow ones, which
+    /// keep running, and those over the slow log's threshold.
+    fn report_slow_calls(&mut self, api: &mut dyn SessionApi) {
+        for loaded in &mut self.plugins {
             for slow in loaded.instance.take_slow_calls() {
-                slow_calls.report(
-                    *seconds,
+                self.slow_calls.report(
+                    self.seconds,
                     &loaded.manifest.id,
                     &loaded.manifest.display_name,
                     &slow,
-                    cx.api,
+                    api,
                 );
             }
         }
-        // The calls over the slow log's threshold: this one, and those of
-        // the plugins it asked something.
-        if options.slow_log.is_some() {
-            for loaded in plugins.iter_mut() {
+        if self.options.slow_log.is_some() {
+            for loaded in &mut self.plugins {
                 for message in loaded.instance.take_slow_notes() {
-                    reports.push(PluginReport::SlowCall {
+                    self.reports.push(PluginReport::SlowCall {
                         id: loaded.manifest.id.clone(),
                         message,
                     });
                 }
             }
         }
-        result
+    }
+
+    /// The services the plugins offer now, by id.
+    #[must_use]
+    pub fn services(&self) -> Vec<ServiceInfo> {
+        self.services.plugin_services.available()
+    }
+
+    /// What the plugins publish for one another.
+    #[must_use]
+    pub fn status(&self) -> &StatusBoard {
+        &self.services.status
+    }
+
+    /// Calls the service `service_id` with `request` for `caller`, someone
+    /// at the client rather than a plugin, as a plugin's own call goes: the
+    /// same limits and refusals, the answer under its own deadline, and a
+    /// plugin that fails or never ends answering is unloaded. The answering
+    /// plugin reads `caller` as the caller's id.
+    ///
+    /// # Errors
+    /// As a plugin's call of a service.
+    pub fn call_service(
+        &mut self,
+        caller: &str,
+        service_id: &str,
+        request: Vec<u8>,
+        api: &mut dyn SessionApi,
+    ) -> Result<Vec<u8>, ServiceError> {
+        let mut others = Others {
+            before: &mut self.plugins,
+            after: &mut [],
+        };
+        let mut cx = Context {
+            api: &mut *api,
+            services: &mut self.services,
+            settings: &self.options.settings,
+            storage_roots: &self.options.storage,
+            lent: std::time::Duration::ZERO,
+            lent_epochs: 0,
+            // One question, asked by no plugin: the answer's own deadline
+            // is the only bound.
+            lent_in_call: 0,
+            lend_ceiling: u64::MAX,
+        };
+        let call = ServiceCall {
+            service_id: service_id.to_owned(),
+            payload: request,
+        };
+        let reply = call_service(caller, call, Some(&mut others), &mut cx);
+        self.report_slow_calls(api);
+        self.settle(api);
+        self.unload_faulted(api);
+        reply
     }
 
     /// Unloads the plugins that faulted while answering another plugin's

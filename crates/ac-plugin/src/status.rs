@@ -30,6 +30,8 @@ pub struct StatusBoard {
     /// publisher, key), with its value at the subscription, so a change
     /// made before it is not told.
     started: BTreeMap<(String, String, String), Option<String>>,
+    /// Grows with every value that changed.
+    revision: u64,
 }
 
 impl StatusBoard {
@@ -44,6 +46,9 @@ impl StatusBoard {
             Some(value) => self.values.insert(slot.clone(), value),
             None => self.values.remove(&slot),
         };
+        if self.values.get(&slot) != was.as_ref() {
+            self.revision += 1;
+        }
         // Held only while it differs from the value at the pass's start, or
         // a subscription made since then holds another value for it.
         let start = self.before.entry(slot.clone()).or_insert(was);
@@ -76,6 +81,19 @@ impl StatusBoard {
             .filter(|((o, _), _)| *o == owner)
             .map(|((_, k), v)| (k.clone(), v.clone()))
             .collect()
+    }
+
+    /// Every value on the board, by (publisher id in lower case, key).
+    #[must_use]
+    pub fn values(&self) -> &BTreeMap<(String, String), String> {
+        &self.values
+    }
+
+    /// Another number after every change of a value: a reader that
+    /// compares the whole board looks at it only then.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// `subscriber` hears `owner`'s changes from now on; false for a blank
@@ -158,6 +176,7 @@ impl StatusBoard {
             .partition(|((o, _), _)| *o == id);
         self.values = kept;
         for (slot, value) in gone {
+            self.revision += 1;
             self.before.entry(slot).or_insert(Some(value));
         }
         self.subscriptions.remove(&id);
@@ -191,6 +210,27 @@ mod tests {
         assert_eq!(board.read("mosstank", "metaState"), None);
         board.release("OTHER");
         assert!(board.capture("other").is_empty());
+    }
+
+    // The revision moves with a value that changed, not with one published
+    // again as it was.
+    #[test]
+    fn the_revision_tells_whether_anything_changed() {
+        let mut board = StatusBoard::default();
+        let mut last = board.revision();
+        let mut moved = |board: &StatusBoard| {
+            std::mem::replace(&mut last, board.revision()) != board.revision()
+        };
+        board.publish("a", "k", Some("1".into()));
+        assert!(moved(&board));
+        board.publish("a", "k", Some("1".into()));
+        board.publish("a", "none", None);
+        board.release("b");
+        assert!(!moved(&board));
+        board.publish("a", "k", Some("2".into()));
+        assert!(moved(&board));
+        board.release("A");
+        assert!(moved(&board) && board.values().is_empty());
     }
 
     // A subscriber hears one change per key per pass, with the value at
