@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use ac_core::quests::{ContractCatalog, build_progress_text};
+use ac_core::quests::{ContractCatalog, build_progress_text, is_available};
 use ac_proto::contract::{ContractTracker, ContractTrackerUpdate};
 
 /// One tracked contract and when its state arrived.
@@ -143,6 +143,26 @@ impl ContractState {
         if changed {
             self.revision += 1;
         }
+    }
+
+    /// Where every contract stands at `now_unix_ms`: its id, its stage and
+    /// whether it can be taken (again). Words nothing, for a caller that
+    /// only looks whether something changed.
+    #[must_use]
+    pub fn standings(&self, catalog: &ContractCatalog, now_unix_ms: i64) -> Vec<(u32, u32, bool)> {
+        self.contracts
+            .values()
+            .map(|c| {
+                let available = is_available(
+                    c.tracker.stage,
+                    c.tracker.time_when_repeats,
+                    ms_to_seconds(c.received_unix_ms),
+                    catalog.lookup(c.tracker.contract_id),
+                    ms_to_seconds(now_unix_ms),
+                );
+                (c.tracker.contract_id, c.tracker.stage, available)
+            })
+            .collect()
     }
 
     /// Every contract named from `catalog` with its progress text at

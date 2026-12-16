@@ -2,31 +2,59 @@
 //! by comparing the session between passes (level, experience, stats,
 //! vitals, inventory, enchantments, contracts, teleports, stuck walks).
 //!
-//! Nothing here is new game logic. Every reading comes from the same
-//! [`PluginBinding`] functions the `state`, `character`, `inventory` and
-//! `contracts` requests answer with; the watch only remembers the last
-//! reading and says what changed, so an agent hears it instead of polling.
-//! The thresholds below (vital bands, how long before "expiring", how long
-//! without experience) are the bridge's own reporting choices, not game
-//! rules.
+//! Nothing here is new game logic. Every reading comes from the owners the
+//! `state`, `character`, `inventory` and `contracts` requests read; the
+//! watch only remembers the last reading and says what changed, so an agent
+//! hears it instead of polling. The thresholds below (when a vital is low,
+//! how long before "expiring", how full is nearly full, how long without
+//! experience) are the bridge's own reporting choices, not game rules.
+//!
+//! It runs for as long as the bridge is on, whoever listens, so it reads
+//! only the numbers it compares; names and whole records are read when
+//! there is something to tell.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use ac_core::items::ClientObjectTable;
+use ac_core::items::placement::{empty_item_slots, is_pack};
+use ac_core::player::VitalKind;
+use ac_core::properties::{PropertyInt, PropertyInt64};
+use ac_core::spells::BUCKET_COOLDOWN;
 use ac_host::json::Node;
 use ac_plugin::abi::navigation::GoToState;
+use ac_plugin::abi::world::Position;
 
 use super::PluginBinding;
-use crate::agent::{integer, name, number, number32, object, optional, position_json, text};
+use super::character::{ATTRIBUTES, VITALS, training};
+use super::navigation::{go_to_state, standing_at};
+use crate::agent::{
+    integer, name, number, number32, object, optional, position_json, snake_name, text,
+};
+use crate::world::{ItemChange, WorldChange};
 
+/// How often the quick readings (vitals, level, experience, place, walk)
+/// are compared.
+const FAST_EVERY: Duration = Duration::from_millis(100);
 /// How often the slower readings (stats, inventory, enchantments,
 /// contracts) are compared.
 const SLOW_EVERY: Duration = Duration::from_secs(1);
-/// A vital is reported low below these fractions of its maximum (half,
-/// then a quarter), and recovered at or above the first.
-const VITAL_BANDS: [f64; 2] = [0.5, 0.25];
-/// An enchantment is reported expiring once when it has this little left.
+/// A vital is told low as it falls below the first fraction of its maximum,
+/// and again below the second.
+const VITAL_LOW: [f64; 2] = [0.5, 0.25];
+/// It counts as out of each again only from this fraction up, so one that
+/// hovers about the mark is told once.
+const VITAL_OUT: [f64; 2] = [0.6, 0.35];
+/// An enchantment is told expiring once it has this many seconds left.
 const EXPIRING_SECONDS: f64 = 60.0;
+/// An enchantment whose end moved this many seconds further away was cast
+/// again.
+const REFRESHED_SECONDS: f64 = 1.0;
+/// The packs are nearly full at this many free item slots.
+const PACK_NEARLY_FULL: i32 = 5;
+/// They are told so again only after this many were free.
+const PACK_ROOM_AGAIN: i32 = 10;
 /// A walk is reported stuck after replanning this many times.
 const STUCK_REPLANS: i32 = 3;
 /// In the world this long without the experience total changing is
@@ -36,25 +64,55 @@ const NO_EXPERIENCE_FOR: Duration = Duration::from_secs(10 * 60);
 /// A change found: its event kind and body.
 pub type Observation = (&'static str, Node);
 
-/// The last readings, per stay in the world.
+/// An attribute (0), vital (1) or skill (2) by its id.
+type StatKey = (u8, u32);
+
+/// One carried item, as far as a comparison needs it.
+#[derive(Debug, Clone, Default)]
+struct Held {
+    /// Its class; 0 while the server has listed it but not described it.
+    class: u32,
+    /// How many it is (1 for what does not stack).
+    count: i32,
+    name: String,
+}
+
+/// One casting of a spell on the character.
+#[derive(Debug, Clone, Copy)]
+struct Cast {
+    /// When it ends, session seconds.
+    ends: f64,
+    /// It was told expiring.
+    warned: bool,
+}
+
+/// The last readings, per stay in the world. What is `None` has not been
+/// read in this stay: its first reading only seeds.
 #[derive(Debug, Default)]
 pub struct AgentWatch {
-    /// Readings were taken in this stay (the first reading only seeds).
-    seeded: bool,
+    last_fast: Option<Duration>,
     last_slow: Option<Duration>,
     level: Option<i32>,
-    experience: Option<i64>,
-    experience_since: Option<Duration>,
-    /// Vital id (health 1, stamina 2, mana 3 as the `character` request
-    /// numbers them here) → its band (0 fine, 1 below half, 2 below a
-    /// quarter).
-    vital_bands: [usize; 3],
-    stats: BTreeMap<(u8, u32), (String, u32, String)>,
-    items: BTreeMap<u32, (String, i32)>,
-    enchantments: BTreeMap<(u32, u32), bool>,
-    contracts: BTreeMap<u32, (String, u32, String)>,
-    portal_from: Option<Node>,
-    was_in_portal_space: bool,
+    /// The total, and when it last rose.
+    experience: Option<(i64, Duration)>,
+    /// How many of [`VITAL_LOW`] each vital is under.
+    vitals: [Option<usize>; 3],
+    stats: Option<BTreeMap<StatKey, (u32, u32)>>,
+    items: Option<BTreeMap<u32, Held>>,
+    /// The item table's revision the items were read at, and when.
+    items_read: Option<(u64, Duration)>,
+    /// Where items were before each move since the items were read: item
+    /// and container (0: none), oldest first.
+    moved_from: Vec<(u32, u32)>,
+    /// The packs were told nearly full.
+    pack_full: Option<bool>,
+    enchantments: Option<BTreeMap<(u32, u32), Cast>>,
+    /// Stage, and whether it can be taken.
+    contracts: Option<BTreeMap<u32, (u32, bool)>>,
+    /// The last place read outside portal space.
+    stood_at: Option<Position>,
+    between_places: bool,
+    /// The walk last told stuck.
     stuck_walk: Option<i64>,
 }
 
@@ -64,317 +122,539 @@ impl AgentWatch {
         *self = Self::default();
     }
 
+    /// Remembers where moved items were, for the source of an item gained.
+    pub fn note_moves(&mut self, changes: &[WorldChange]) {
+        for change in changes {
+            if let WorldChange::Item(ItemChange::Moved { guid, previous, .. }) = change {
+                self.moved_from.push((*guid, previous.container_id));
+            }
+        }
+    }
+
     /// The changes since the last pass, read through `binding` at session
     /// time `now`.
     pub fn observe(&mut self, binding: &mut PluginBinding<'_>, now: Duration) -> Vec<Observation> {
         let mut out = Vec::new();
         if !binding.in_world() {
-            if self.seeded {
-                self.forget();
-            }
+            self.forget();
             return out;
         }
-        self.fast(binding, now, &mut out);
-        let slow_due = self
-            .last_slow
-            .is_none_or(|last| now.saturating_sub(last) >= SLOW_EVERY);
-        if slow_due {
+        let due = |last: Option<Duration>, every| {
+            last.is_none_or(|last| now.saturating_sub(last) >= every)
+        };
+        if due(self.last_fast, FAST_EVERY) {
+            self.last_fast = Some(now);
+            self.vitals(binding, &mut out);
+            self.progress(binding, now, &mut out);
+            self.travel(binding, &mut out);
+        }
+        self.inventory(binding, now, &mut out);
+        if due(self.last_slow, SLOW_EVERY) {
             self.last_slow = Some(now);
-            self.slow(binding, &mut out);
-            self.seeded = true;
+            self.stats(binding, &mut out);
+            self.enchantments(binding, now.as_secs_f64(), &mut out);
+            self.contracts(binding, &mut out);
         }
         out
     }
 
-    /// Every pass: vitals, level, experience, portal space and the walk.
-    fn fast(&mut self, binding: &mut PluginBinding<'_>, now: Duration, out: &mut Vec<Observation>) {
-        let seeded = self.seeded;
-        if let Some(info) = binding.character_info() {
-            if let Some(before) = self.level
-                && info.level > before
-                && seeded
-            {
-                out.push((
-                    "level_up",
-                    object([("from", integer(before)), ("to", integer(info.level))]),
-                ));
+    fn vitals(&mut self, binding: &PluginBinding<'_>, out: &mut Vec<Observation>) {
+        let Some(player) = binding.state.world.player() else {
+            return;
+        };
+        let numbers = player.numbers();
+        for (known, (kind, vital)) in self.vitals.iter_mut().zip([
+            (VitalKind::Health, "health"),
+            (VitalKind::Stamina, "stamina"),
+            (VitalKind::Mana, "mana"),
+        ]) {
+            let (Some(now), Some(maximum @ 1..)) =
+                (numbers.get(kind), numbers.get_max_approx(kind))
+            else {
+                continue;
+            };
+            let fraction = f64::from(now.current) / f64::from(maximum);
+            let before = known.unwrap_or(0);
+            let under = low_marks(before, fraction);
+            if known.replace(under).is_none() || under == before {
+                continue;
             }
-            self.level = Some(info.level);
-            for (index, (vital, (current, maximum, _))) in [
-                ("health", info.health),
-                ("stamina", info.stamina),
-                ("mana", info.mana),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if maximum == 0 {
-                    continue;
-                }
-                let fraction = f64::from(current) / f64::from(maximum);
-                let band = VITAL_BANDS.iter().filter(|b| fraction < **b).count();
-                let before = self.vital_bands[index];
-                self.vital_bands[index] = band;
-                if !seeded || band == before {
-                    continue;
-                }
-                let body = object([
-                    ("vital", text(vital)),
-                    ("current", integer(current)),
-                    ("max", integer(maximum)),
-                    ("fraction", number(fraction)),
-                ]);
-                if band > before {
-                    out.push(("vital_low", body));
-                } else if band == 0 {
-                    out.push(("vital_recovered", body));
-                }
+            let body = object([
+                ("vital", text(vital)),
+                ("current", integer(now.current)),
+                ("max", integer(maximum)),
+                ("fraction", number(fraction)),
+            ]);
+            if under > before {
+                out.push(("vital_low", body));
+            } else if under == 0 {
+                out.push(("vital_recovered", body));
             }
-        }
-        if let Some(x) = super::character::experience(binding.state) {
-            match self.experience {
-                Some(before) if x.total > before => {
-                    if seeded {
-                        out.push((
-                            "experience_gained",
-                            object([
-                                ("amount", integer(x.total - before)),
-                                ("total", integer(x.total)),
-                                ("unassigned", integer(x.unassigned)),
-                            ]),
-                        ));
-                    }
-                    self.experience_since = Some(now);
-                }
-                None => self.experience_since = Some(now),
-                _ => {}
-            }
-            self.experience = Some(x.total);
-            if let Some(since) = self.experience_since
-                && now.saturating_sub(since) >= NO_EXPERIENCE_FOR
-            {
-                out.push((
-                    "no_experience",
-                    object([("minutes", integer(now.saturating_sub(since).as_secs() / 60))]),
-                ));
-                self.experience_since = Some(now);
-            }
-        }
-        let snapshot = binding.navigation_snapshot();
-        if snapshot.is_available {
-            if snapshot.is_portal_space && !self.was_in_portal_space {
-                // The place left is the last one read before portal space.
-                self.was_in_portal_space = true;
-            } else if !snapshot.is_portal_space {
-                let here = position_json(&snapshot.position);
-                if self.was_in_portal_space {
-                    out.push((
-                        "teleported",
-                        object([
-                            ("from", optional(self.portal_from.take(), |n| n)),
-                            ("to", here.clone()),
-                        ]),
-                    ));
-                    self.was_in_portal_space = false;
-                }
-                self.portal_from = Some(here);
-            }
-        }
-        let walk = binding.navigation_go_to_report();
-        let failed = matches!(
-            walk.state,
-            GoToState::NoRoute | GoToState::Blocked | GoToState::Lost
-        );
-        let stuck = failed || (walk.state == GoToState::Walking && walk.replans >= STUCK_REPLANS);
-        if stuck && self.stuck_walk != Some(walk.sequence) {
-            self.stuck_walk = Some(walk.sequence);
-            out.push((
-                "stuck",
-                object([
-                    ("walk", integer(walk.sequence)),
-                    ("state", name(walk.state)),
-                    ("replans", integer(walk.replans)),
-                    ("reason", optional(walk.reason.as_deref(), text)),
-                    ("blocked_by", integer(walk.blocked_by_object_id)),
-                    ("remaining", number32(walk.remaining_meters)),
-                    ("owner", optional(walk.owner.as_deref(), text)),
-                ]),
-            ));
         }
     }
 
-    /// Once a second: stats, inventory, enchantments and contracts.
-    fn slow(&mut self, binding: &mut PluginBinding<'_>, out: &mut Vec<Observation>) {
-        let seeded = self.seeded;
-        let mut stats = BTreeMap::new();
-        for a in binding.character_attributes() {
-            stats.insert((0, a.stat_id), (a.name, a.base, String::new()));
+    /// Level and experience.
+    fn progress(&mut self, binding: &PluginBinding<'_>, now: Duration, out: &mut Vec<Observation>) {
+        let world = &binding.state.world;
+        let Some(record) = world.player_guid().and_then(|player| world.item(player)) else {
+            return;
+        };
+        let properties = &record.properties;
+        if let Some(level) = properties.ints.get(&PropertyInt::LEVEL.0).copied()
+            && let Some(before) = self.level.replace(level)
+            && level > before
+        {
+            out.push((
+                "level_up",
+                object([("from", integer(before)), ("to", integer(level))]),
+            ));
         }
-        for v in binding.character_vitals() {
-            stats.insert((1, v.stat_id), (v.name, v.base, String::new()));
-        }
-        for s in binding.character_skills() {
-            let training = crate::agent::snake_name(s.training);
-            stats.insert((2, s.skill_id), (s.name, s.base, training));
-        }
-        if seeded && !stats.is_empty() && !self.stats.is_empty() {
-            for (key, (stat, base, training)) in &stats {
-                let Some((_, before, trained_before)) = self.stats.get(key) else {
-                    continue;
-                };
-                let kind = ["attribute", "vital", "skill"][usize::from(key.0)];
-                if training != trained_before {
-                    out.push((
-                        "skill_trained",
-                        object([
-                            ("id", integer(key.1)),
-                            ("name", text(stat)),
-                            ("from", text(trained_before)),
-                            ("to", text(training)),
-                        ]),
-                    ));
-                }
-                if base > before {
-                    out.push((
-                        "stat_raised",
-                        object([
-                            ("kind", text(kind)),
-                            ("id", integer(key.1)),
-                            ("name", text(stat)),
-                            ("from", integer(*before)),
-                            ("to", integer(*base)),
-                        ]),
-                    ));
-                }
-            }
-        }
-        if !stats.is_empty() {
-            self.stats = stats;
-        }
-
-        let container = binding.world_open_container();
-        let items: BTreeMap<u32, (String, i32)> = binding
-            .items_owned()
-            .into_iter()
-            .map(|i| (i.object_id, (i.name, i.stack_size)))
-            .collect();
-        if seeded {
-            for (id, (item, stack)) in &items {
-                if !self.items.contains_key(id) {
-                    out.push((
-                        "item_gained",
-                        object([
-                            ("id", integer(*id)),
-                            ("name", text(item)),
-                            ("stack", integer(*stack)),
-                            (
-                                "from_container",
-                                optional((container != 0).then_some(container), integer),
-                            ),
-                        ]),
-                    ));
-                }
-            }
-            for (id, (item, stack)) in &self.items {
-                if !items.contains_key(id) {
-                    out.push((
-                        "item_lost",
-                        object([
-                            ("id", integer(*id)),
-                            ("name", text(item)),
-                            ("stack", integer(*stack)),
-                        ]),
-                    ));
-                }
-            }
-        }
-        self.items = items;
-
-        let mut enchantments = BTreeMap::new();
-        for e in binding.character_all_enchantments() {
-            let key = (e.spell_id, e.caster_id);
-            let expiring =
-                e.seconds_remaining.is_finite() && e.seconds_remaining <= EXPIRING_SECONDS;
-            let told = self.enchantments.get(&key).copied();
-            let spell = binding.spells_get(e.spell_id).map(|s| s.name);
-            let body = || {
+        let int64 = |key: PropertyInt64| properties.int64s.get(&key.0).copied();
+        let Some(total) = int64(PropertyInt64::TOTAL_EXPERIENCE) else {
+            return;
+        };
+        let Some((before, since)) = self.experience else {
+            self.experience = Some((total, now));
+            return;
+        };
+        if total > before {
+            out.push((
+                "experience_gained",
                 object([
-                    ("spell", integer(e.spell_id)),
-                    ("name", optional(spell.as_deref(), text)),
-                    ("family", integer(e.family)),
-                    ("tier", integer(e.tier)),
-                    ("seconds_remaining", number(e.seconds_remaining)),
-                    ("caster", integer(e.caster_id)),
-                ])
-            };
-            if seeded && told.is_none() {
-                out.push(("enchantment_gained", body()));
-            }
-            if seeded && expiring && told != Some(true) {
-                out.push(("enchantment_expiring", body()));
-            }
-            enchantments.insert(key, expiring || told == Some(true));
+                    ("amount", integer(total - before)),
+                    ("total", integer(total)),
+                    (
+                        "unassigned",
+                        optional(int64(PropertyInt64::AVAILABLE_EXPERIENCE), integer),
+                    ),
+                ]),
+            ));
+            self.experience = Some((total, now));
+            return;
         }
-        if seeded {
-            for (spell, caster) in self.enchantments.keys() {
-                if !enchantments.contains_key(&(*spell, *caster)) {
+        let without = now.saturating_sub(since);
+        self.experience = if without >= NO_EXPERIENCE_FOR {
+            out.push((
+                "no_experience",
+                object([("minutes", integer(without.as_secs() / 60))]),
+            ));
+            Some((total, now))
+        } else {
+            Some((total, since))
+        };
+    }
+
+    /// Portal space and the walk.
+    fn travel(&mut self, binding: &mut PluginBinding<'_>, out: &mut Vec<Observation>) {
+        match standing_at(binding.state) {
+            None => self.between_places = true,
+            Some(here) => {
+                // Arriving in the world is no teleport: nowhere was left.
+                if std::mem::take(&mut self.between_places)
+                    && let Some(left) = &self.stood_at
+                {
                     out.push((
-                        "enchantment_lost",
-                        object([("spell", integer(*spell)), ("caster", integer(*caster))]),
+                        "teleported",
+                        object([("from", position_json(left)), ("to", position_json(&here))]),
                     ));
                 }
+                self.stood_at = Some(here);
             }
         }
-        self.enchantments = enchantments;
+        let walk = binding.state.navigation.report();
+        let failed = matches!(
+            go_to_state(walk.state),
+            GoToState::NoRoute | GoToState::Blocked | GoToState::Lost
+        );
+        let circling =
+            go_to_state(walk.state) == GoToState::Walking && walk.replans >= STUCK_REPLANS;
+        if !(failed || circling) || self.stuck_walk == Some(walk.sequence) {
+            return;
+        }
+        let walk = binding.navigation_go_to_report();
+        self.stuck_walk = Some(walk.sequence);
+        out.push((
+            "stuck",
+            object([
+                ("walk", integer(walk.sequence)),
+                ("state", name(walk.state)),
+                ("replans", integer(walk.replans)),
+                ("reason", optional(walk.reason.as_deref(), text)),
+                ("blocked_by", integer(walk.blocked_by_object_id)),
+                ("remaining", number32(walk.remaining_meters)),
+                ("owner", optional(walk.owner.as_deref(), text)),
+            ]),
+        ));
+    }
 
-        let contracts: BTreeMap<u32, (String, u32, String)> = binding
-            .world_contracts()
-            .into_iter()
-            .map(|c| (c.contract_id, (c.name, c.stage, c.status)))
-            .collect();
-        if seeded {
-            let ids: BTreeSet<u32> = contracts
-                .keys()
-                .chain(self.contracts.keys())
-                .copied()
-                .collect();
-            for id in ids {
-                let before = self.contracts.get(&id);
-                let after = contracts.get(&id);
-                if before == after {
-                    continue;
-                }
-                let (contract, _, status) = after.or(before).cloned().unwrap_or_default();
+    fn stats(&mut self, binding: &PluginBinding<'_>, out: &mut Vec<Observation>) {
+        let Some(player) = binding.state.world.player() else {
+            return;
+        };
+        let numbers = player.numbers();
+        let attributes = ATTRIBUTES.iter().filter_map(|(kind, _)| {
+            Some(((0, kind.id()), (numbers.get_attribute(*kind)?.current(), 0)))
+        });
+        let vitals = (1u32..).step_by(2).zip(&VITALS);
+        let vitals = vitals.filter_map(|(id, (kind, _))| {
+            Some(((1, id), (numbers.get_base_max_approx(*kind)?, 0)))
+        });
+        let skills = numbers
+            .skills()
+            .iter()
+            .map(|(id, skill)| ((2, *id), (skill.current_level(), skill.status)));
+        let stats: BTreeMap<StatKey, (u32, u32)> = attributes.chain(vitals).chain(skills).collect();
+        let Some(before) = self.stats.replace(stats) else {
+            return;
+        };
+        for (key, (base, status)) in self.stats.iter().flatten() {
+            let Some((base_before, status_before)) = before.get(key) else {
+                continue;
+            };
+            if base <= base_before && status == status_before {
+                continue;
+            }
+            let (kind, id) = *key;
+            let stat = match kind {
+                0 => ATTRIBUTES
+                    .iter()
+                    .find(|(k, _)| k.id() == id)
+                    .map_or_else(String::new, |(_, name)| (*name).to_owned()),
+                1 => VITALS[id as usize / 2].1.to_owned(),
+                _ => binding.skill_name(id),
+            };
+            if status != status_before {
+                let told = |status: &u32| text(&snake_name(training(*status)));
                 out.push((
-                    "contract_changed",
+                    "skill_trained",
                     object([
                         ("id", integer(id)),
-                        ("name", text(&contract)),
-                        ("stage", optional(after.map(|a| a.1), integer)),
-                        ("from_stage", optional(before.map(|b| b.1), integer)),
-                        (
-                            "status",
-                            text(if after.is_some() { &status } else { "removed" }),
-                        ),
+                        ("name", text(&stat)),
+                        ("from", told(status_before)),
+                        ("to", told(status)),
+                    ]),
+                ));
+            }
+            if base > base_before {
+                let kind = ["attribute", "vital", "skill"][usize::from(kind)];
+                out.push((
+                    "stat_raised",
+                    object([
+                        ("kind", text(kind)),
+                        ("id", integer(id)),
+                        ("name", text(&stat)),
+                        ("from", integer(*base_before)),
+                        ("to", integer(*base)),
                     ]),
                 ));
             }
         }
-        self.contracts = contracts;
+    }
+
+    /// What the character carries and wears, and the room left. Read only
+    /// after something changed, once the server has listed every pack and
+    /// no move waits for its answer: until then an item missing here may
+    /// well be the character's.
+    fn inventory(
+        &mut self,
+        binding: &PluginBinding<'_>,
+        now: Duration,
+        out: &mut Vec<Observation>,
+    ) {
+        let items = binding.state.world.items();
+        let revision = items.mutation_revision();
+        if self
+            .items_read
+            .is_some_and(|(read, when)| read == revision || now.saturating_sub(when) < SLOW_EVERY)
+            || !binding.items_inventory_complete()
+        {
+            return;
+        }
+        self.items_read = Some((revision, now));
+        let mut before = self.items.take();
+        let mut held = BTreeMap::new();
+        binding.for_each_carried(|item, _| {
+            let id = item.object_id();
+            let known = before.as_mut().and_then(|b| b.get_mut(&id));
+            let class = item.weenie_class_id;
+            if class == 0 {
+                // Not described yet. One that is new is told when it is.
+                if let Some(known) = known {
+                    held.insert(id, known.clone());
+                } else if before.is_none() {
+                    held.insert(id, Held::default());
+                }
+                return;
+            }
+            let count = item.stack_size.max(1);
+            let mut name = String::new();
+            if let Some(known) = known {
+                if known.class == 0 {
+                    // Known by its id alone until now: no change.
+                    *known = Held {
+                        class,
+                        count,
+                        name: item.name.clone(),
+                    };
+                }
+                name.clone_from(&known.name);
+            }
+            if name.is_empty() {
+                name.clone_from(&item.name);
+            }
+            held.insert(id, Held { class, count, name });
+        });
+        let moved_from = std::mem::take(&mut self.moved_from);
+        if let Some(before) = &before {
+            let source = |id: u32| {
+                // The last place it was that is not the character's own.
+                let own =
+                    |c: u32| Some(c) == binding.state.world.player_guid() || held.contains_key(&c);
+                let last = moved_from.iter().rev().find(|(i, c)| *i == id && !own(*c));
+                last.map(|(_, container)| *container).filter(|c| *c != 0)
+            };
+            count_changes(before, &held, source, out);
+        }
+        self.items = Some(held);
+
+        let Some((free, capacity)) = binding
+            .state
+            .world
+            .player_guid()
+            .and_then(|player| room(items, player))
+        else {
+            return;
+        };
+        let full_before = self.pack_full;
+        let full = if full_before == Some(true) {
+            free <= PACK_ROOM_AGAIN
+        } else {
+            free <= PACK_NEARLY_FULL
+        };
+        self.pack_full = Some(full);
+        if full && full_before == Some(false) {
+            out.push((
+                "pack_nearly_full",
+                object([("free", integer(free)), ("capacity", integer(capacity))]),
+            ));
+        }
+    }
+
+    fn enchantments(&mut self, binding: &PluginBinding<'_>, now: f64, out: &mut Vec<Observation>) {
+        let Some(book) = binding.state.world.spellbook() else {
+            return;
+        };
+        // Cooldowns are kept in the same list but are no enchantments. Of
+        // several layers of one casting the one that lasts longest counts.
+        let mut active = BTreeMap::new();
+        for record in book.active_enchantments() {
+            if record.bucket == BUCKET_COOLDOWN {
+                continue;
+            }
+            let (ends, lasts) = if record.duration < 0.0 {
+                (f64::INFINITY, f64::INFINITY)
+            } else {
+                (record.start_time + record.duration, record.duration)
+            };
+            let longest = active
+                .entry((record.spell_id, record.caster_guid))
+                .or_insert((ends, lasts));
+            if ends > longest.0 {
+                *longest = (ends, lasts);
+            }
+        }
+        let named = |spell: u32| book.try_get_metadata(spell);
+        let body = |spell: u32, caster: u32, ends: f64| {
+            let meta = named(spell);
+            object([
+                ("spell", integer(spell)),
+                ("name", optional(meta.map(|m| m.name.as_str()), text)),
+                ("family", integer(meta.map_or(0, |m| m.family))),
+                ("tier", integer(meta.map_or(0, |m| m.generation))),
+                ("seconds_remaining", number((ends - now).max(0.0))),
+                ("caster", integer(caster)),
+            ])
+        };
+        let before = self.enchantments.take();
+        let mut casts = BTreeMap::new();
+        for (&(spell, caster), &(ends, lasts)) in &active {
+            let mut warned = false;
+            if let Some(before) = &before {
+                match before.get(&(spell, caster)) {
+                    None => out.push(("enchantment_gained", body(spell, caster, ends))),
+                    Some(cast) if ends > cast.ends + REFRESHED_SECONDS => {
+                        out.push(("enchantment_refreshed", body(spell, caster, ends)));
+                    }
+                    Some(cast) => warned = cast.warned,
+                }
+                if !warned && lasts > EXPIRING_SECONDS && ends - now <= EXPIRING_SECONDS {
+                    warned = true;
+                    out.push(("enchantment_expiring", body(spell, caster, ends)));
+                }
+            }
+            casts.insert((spell, caster), Cast { ends, warned });
+        }
+        for &(spell, caster) in before.iter().flat_map(BTreeMap::keys) {
+            if !casts.contains_key(&(spell, caster)) {
+                out.push((
+                    "enchantment_lost",
+                    object([
+                        ("spell", integer(spell)),
+                        (
+                            "name",
+                            optional(named(spell).map(|m| m.name.as_str()), text),
+                        ),
+                        ("caster", integer(caster)),
+                    ]),
+                ));
+            }
+        }
+        self.enchantments = Some(casts);
+    }
+
+    /// Contracts by their stage, and by whether they can be taken again:
+    /// the status text counts down every second and says nothing new.
+    fn contracts(&mut self, binding: &PluginBinding<'_>, out: &mut Vec<Observation>) {
+        let communication = &binding.state.communication;
+        let contracts: BTreeMap<u32, (u32, bool)> = communication
+            .contract_standings(binding.wall_unix_ms)
+            .into_iter()
+            .map(|(id, stage, available)| (id, (stage, available)))
+            .collect();
+        let Some(before) = self.contracts.replace(contracts.clone()) else {
+            return;
+        };
+        let ids: BTreeSet<u32> = contracts.keys().chain(before.keys()).copied().collect();
+        for id in ids {
+            let (was, is) = (before.get(&id), contracts.get(&id));
+            let moved_on = was.map(|w| w.0) != is.map(|i| i.0);
+            let opened = is.is_some_and(|i| i.1) && was.is_some_and(|w| !w.1);
+            if !moved_on && !opened {
+                continue;
+            }
+            let summary = communication
+                .contract_summaries(binding.wall_unix_ms)
+                .into_iter()
+                .find(|c| c.contract_id == id);
+            out.push((
+                "contract_changed",
+                object([
+                    ("id", integer(id)),
+                    ("name", text(&communication.contract_name(id))),
+                    ("stage", optional(is.map(|i| i.0), integer)),
+                    ("from_stage", optional(was.map(|w| w.0), integer)),
+                    (
+                        "status",
+                        text(summary.as_ref().map_or("removed", |c| &c.progress)),
+                    ),
+                ]),
+            ));
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// How many of [`VITAL_LOW`] a vital at `fraction` is under, when it was
+/// under `before` of them.
+fn low_marks(before: usize, fraction: f64) -> usize {
+    VITAL_LOW
+        .iter()
+        .zip(VITAL_OUT)
+        .enumerate()
+        .filter(|(mark, (low, out))| fraction < if before > *mark { *out } else { **low })
+        .count()
+}
 
-    #[test]
-    fn vital_bands_are_half_then_a_quarter() {
-        let band = |fraction: f64| VITAL_BANDS.iter().filter(|b| fraction < **b).count();
-        assert_eq!(band(1.0), 0);
-        assert_eq!(band(0.5), 0);
-        assert_eq!(band(0.49), 1);
-        assert_eq!(band(0.25), 1);
-        assert_eq!(band(0.1), 2);
+/// Tells what the character has more or fewer of. Counted by item class,
+/// as splitting a stack and joining two make and end objects while the
+/// character has as many as before.
+fn count_changes(
+    before: &BTreeMap<u32, Held>,
+    held: &BTreeMap<u32, Held>,
+    source: impl Fn(u32) -> Option<u32>,
+    out: &mut Vec<Observation>,
+) {
+    let mut totals: BTreeMap<u32, (i64, i64)> = BTreeMap::new();
+    for item in before.values() {
+        totals.entry(item.class).or_default().0 += i64::from(item.count);
     }
+    for item in held.values() {
+        totals.entry(item.class).or_default().1 += i64::from(item.count);
+    }
+    for (class, (from, to)) in totals {
+        if from == to {
+            continue;
+        }
+        let (here, gone) = if to > from {
+            (held, before)
+        } else {
+            (before, held)
+        };
+        // The objects that came (or went), as far as they account for the
+        // difference: one split off a stack came too, but made nothing
+        // more. One known to come from elsewhere is surely none of those.
+        let mut objects: Vec<(u32, &Held, Option<u32>)> = here
+            .iter()
+            .filter(|(id, item)| item.class == class && !gone.contains_key(*id))
+            .map(|(id, item)| (*id, item, source(*id).filter(|_| to > from)))
+            .collect();
+        objects.sort_by_key(|(_, item, source)| (Reverse(source.is_some()), Reverse(item.count)));
+        let mut left = (to - from).abs();
+        for (id, item, source) in objects {
+            let count = i64::from(item.count);
+            if count > left {
+                continue;
+            }
+            left -= count;
+            let mut members = vec![
+                ("id", integer(id)),
+                ("name", text(&item.name)),
+                ("wcid", integer(class)),
+                ("stack", integer(item.count)),
+            ];
+            if to > from {
+                members.push(("from_container", optional(source, integer)));
+                out.push(("item_gained", object(members)));
+            } else {
+                out.push(("item_lost", object(members)));
+            }
+        }
+        if left > 0 {
+            // The rest came to stacks the character had, or left them.
+            let from = if to > from { to - left } else { to + left };
+            let name = here
+                .values()
+                .find(|item| item.class == class)
+                .map_or("", |item| &item.name);
+            out.push((
+                "item_count_changed",
+                object([
+                    ("name", text(name)),
+                    ("wcid", integer(class)),
+                    ("from", integer(from)),
+                    ("to", integer(to)),
+                ]),
+            ));
+        }
+    }
+}
+
+/// The free item slots and all item slots of the main pack and the packs in
+/// it; none when the main pack's size is not known, or one takes any number.
+fn room(items: &ClientObjectTable, player: u32) -> Option<(i32, i32)> {
+    let mut packs = vec![player];
+    packs.extend(items.get_contents(player).iter().copied().filter(|id| {
+        items
+            .get(*id)
+            .is_some_and(|item| is_pack(item) && item.items_capacity != 0)
+    }));
+    let mut sum = (0, 0);
+    for pack in packs {
+        let capacity = items.get(pack)?.items_capacity;
+        if capacity <= 0 {
+            return None;
+        }
+        sum.0 += empty_item_slots(items, pack).max(0);
+        sum.1 += capacity;
+    }
+    Some(sum)
 }

@@ -483,6 +483,23 @@ impl Communication {
             .summaries(&self.contract_catalog, now_unix_ms)
     }
 
+    /// A contract's authored name (empty when the catalog lacks it).
+    #[must_use]
+    pub fn contract_name(&self, contract_id: u32) -> String {
+        self.contract_catalog
+            .lookup(contract_id)
+            .contract_name
+            .clone()
+    }
+
+    /// Where every tracked contract stands: id, stage, whether it can be
+    /// taken (again).
+    #[must_use]
+    pub fn contract_standings(&self, now_unix_ms: i64) -> Vec<(u32, u32, bool)> {
+        self.contracts
+            .standings(&self.contract_catalog, now_unix_ms)
+    }
+
     /// The journal.
     #[must_use]
     pub fn journal(&self) -> &JournalState {

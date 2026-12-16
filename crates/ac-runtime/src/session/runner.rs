@@ -1509,6 +1509,7 @@ impl Drive<'_> {
         }
         self.present_identity();
         let changes: Vec<_> = self.state.world.drain_changes().collect();
+        self.state.plugin_services.agent.hear_changes(&changes);
         if let Some(plugins) = self.plugins.as_deref_mut()
             && !changes.is_empty()
             && !self.plugin_feed_closed

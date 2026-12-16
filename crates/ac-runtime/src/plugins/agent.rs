@@ -18,11 +18,14 @@ use ac_plugin::abi::{API_CURRENT, Event};
 use super::{PluginBinding, Ran};
 use crate::agent::{
     AGENT_OWNER, AgentEar, AgentError, AgentFeed, AgentReply, AgentRequest, GoToTarget,
-    ObjectQuery, SpellRef, array, boolean, codes, integer, name, null, number32, object, optional,
-    position_json, text, world_object_json,
+    ObjectQuery, SpellRef, array, boolean, codes, integer, name, null, number, number32, object,
+    optional, position_json, text, world_object_json,
 };
 use crate::communication::ClientConfirmation;
+use crate::gameplay::GameplayEvent;
 use crate::session::SessionCommand;
+use ac_core::chat::combat_text::damage_type_text;
+use ac_core::chat::{ChatKind, CombatNotice};
 use ac_core::items::PublicWeenieFlags;
 use ac_host::json::Node;
 
@@ -935,7 +938,15 @@ impl AgentListener {
         }
     }
 
-    /// The chat lines and status notices among a pass's host events.
+    /// The world's changes: where an item was before the character had it.
+    pub fn hear_changes(&mut self, changes: &[crate::world::WorldChange]) {
+        if self.is_listening() {
+            self.watch.note_moves(changes);
+        }
+    }
+
+    /// The chat lines, the status notices and what the server said of a
+    /// fight, among a pass's host events.
     pub fn hear_host_events(&mut self, events: &[crate::session::HostEvent]) {
         if !self.is_listening() {
             return;
@@ -943,7 +954,18 @@ impl AgentListener {
         for event in events {
             match event {
                 crate::session::HostEvent::Chat(line) => {
-                    self.hear(AgentFeed::Chat(Box::new(super::plugin_chat_line(line))));
+                    let told = Box::new(super::plugin_chat_line(line));
+                    if line.kind == ChatKind::Tell {
+                        self.hear(AgentFeed::Chat(told.clone()));
+                        self.hear(AgentFeed::Tell(told));
+                    } else {
+                        self.hear(AgentFeed::Chat(told));
+                    }
+                }
+                crate::session::HostEvent::Gameplay(event) => {
+                    if let Some((kind, data)) = gameplay_event(event) {
+                        self.hear(AgentFeed::Derived { kind, data });
+                    }
                 }
                 crate::session::HostEvent::StatusNotice { text, .. } => {
                     self.hear(AgentFeed::Status(text.clone()));
@@ -952,4 +974,95 @@ impl AgentListener {
             }
         }
     }
+}
+
+/// What the server said of a fight or a cast, as an event.
+fn gameplay_event(event: &GameplayEvent) -> Option<(&'static str, Node)> {
+    Some(match event {
+        GameplayEvent::CombatNotice(CombatNotice::DamageDealt {
+            defender_name,
+            damage_type,
+            damage,
+            damage_percent,
+            critical,
+            ..
+        }) => (
+            "combat.hit",
+            hit_json(
+                true,
+                defender_name,
+                *damage,
+                *damage_type,
+                *critical,
+                *damage_percent,
+            ),
+        ),
+        GameplayEvent::CombatNotice(CombatNotice::DamageTaken {
+            attacker_name,
+            damage_type,
+            damage,
+            damage_percent,
+            critical,
+            ..
+        }) => (
+            "combat.hit",
+            hit_json(
+                false,
+                attacker_name,
+                *damage,
+                *damage_type,
+                *critical,
+                *damage_percent,
+            ),
+        ),
+        GameplayEvent::CombatNotice(CombatNotice::MissedOutgoing { defender_name }) => (
+            "combat.evade",
+            object([("dealt", boolean(true)), ("name", text(defender_name))]),
+        ),
+        GameplayEvent::CombatNotice(CombatNotice::EvadedIncoming { attacker_name }) => (
+            "combat.evade",
+            object([("dealt", boolean(false)), ("name", text(attacker_name))]),
+        ),
+        GameplayEvent::AttackDone(error) => ("attack_done", object([("error", integer(*error))])),
+        GameplayEvent::CastCompleted(c) => (
+            "cast_done",
+            object([
+                ("spell", integer(c.spell_id)),
+                (
+                    "target",
+                    optional((c.target_id != 0).then_some(c.target_id), integer),
+                ),
+                ("error", integer(c.weenie_error)),
+            ]),
+        ),
+        GameplayEvent::Killed(words) => ("kill", object([("text", text(words))])),
+        GameplayEvent::CreatureDied(id) => ("creature_died", object([("id", integer(*id))])),
+        _ => return None,
+    })
+}
+
+/// A hit: the other one's name, the points, the damage type by name (null
+/// for one with none) and as its bits, and the part of the full health of
+/// the one hit that it took.
+fn hit_json(
+    dealt: bool,
+    other: &str,
+    damage: u32,
+    damage_type: u32,
+    critical: bool,
+    fraction: f64,
+) -> Node {
+    let named = damage_type_text(damage_type).to_lowercase();
+    object([
+        ("dealt", boolean(dealt)),
+        ("name", text(other)),
+        ("damage", integer(damage)),
+        (
+            "damage_type",
+            optional((!named.is_empty()).then_some(named.as_str()), text),
+        ),
+        ("damage_bits", integer(damage_type)),
+        ("critical", boolean(critical)),
+        ("damage_fraction", number(fraction)),
+    ])
 }

@@ -5,4 +5,4 @@ mod contract;
 mod progress_text;
 
 pub use contract::{ContractCatalog, ContractEntry};
-pub use progress_text::build_progress_text;
+pub use progress_text::{build_progress_text, is_available};

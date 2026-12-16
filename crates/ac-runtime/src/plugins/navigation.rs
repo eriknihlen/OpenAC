@@ -80,6 +80,25 @@ fn snapshot(state: &mut SessionState, in_world: bool) -> NavigationSnapshot {
     watch.published.clone().unwrap_or_default()
 }
 
+/// Whether the character is between places.
+fn in_portal_space(state: &SessionState) -> bool {
+    let portal = state.transit.snapshot();
+    portal.kind != crate::world::transit::PortalKind::None && !portal.completed && !portal.cancelled
+}
+
+/// Where the character stands now; none between places, or with no body yet.
+pub(super) fn standing_at(state: &SessionState) -> Option<Position> {
+    if in_portal_space(state) {
+        return None;
+    }
+    let cell = state.movement.controller()?.current_cell_position();
+    Some(Position::from_cell(
+        cell.obj_cell_id,
+        cell.frame.origin.to_array(),
+        get_heading(cell.frame.orientation),
+    ))
+}
+
 fn raw_snapshot(state: &mut SessionState, in_world: bool) -> NavigationSnapshot {
     let Some(player) = state.world.player_guid().filter(|_| in_world) else {
         return NavigationSnapshot::default();
@@ -96,7 +115,7 @@ fn raw_snapshot(state: &mut SessionState, in_world: bool) -> NavigationSnapshot 
     let is_moving =
         controller.body_velocity().length_squared() > 0.0001 || state.movement.has_intent();
     let is_airborne = controller.is_airborne();
-    let portal = state.transit.snapshot();
+    let is_portal_space = in_portal_space(state);
     let accepted = state
         .world
         .object(player)
@@ -111,9 +130,7 @@ fn raw_snapshot(state: &mut SessionState, in_world: bool) -> NavigationSnapshot 
     let confirmed = accepted.map_or_else(|| live.clone(), |(p, _)| position_of(&p));
     NavigationSnapshot {
         is_available: true,
-        is_portal_space: portal.kind != crate::world::transit::PortalKind::None
-            && !portal.completed
-            && !portal.cancelled,
+        is_portal_space,
         local_object_id: player,
         position: live,
         is_moving,

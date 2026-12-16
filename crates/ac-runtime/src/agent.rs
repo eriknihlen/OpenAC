@@ -215,10 +215,13 @@ pub enum AgentFeed {
     Plugin(Box<Event>),
     /// A chat line, as a plugin reads one.
     Chat(Box<ac_plugin_abi::ChatLine>),
+    /// A chat line that is a tell, told a second time as one.
+    Tell(Box<ac_plugin_abi::ChatLine>),
     /// A notice on the status line.
     Status(String),
-    /// A change the session noticed by comparing its readings between
-    /// passes (a level-up, a vital running low, an item gained, ...): its
+    /// What no plugin event carries: a change the session noticed by
+    /// comparing its readings between passes (a level-up, a vital running
+    /// low, an item gained, ...), or what the server said of a fight. Its
     /// event kind and body.
     Derived {
         /// The event kind (one of [`EVENT_KINDS`]).
@@ -504,7 +507,7 @@ const RECALLS: &[&str] = &["lifestone", "marketplace", "house", "mansion", "alle
 
 /// Every method the session answers, with what it needs. The bridge's own
 /// methods (`auth`, `bridge.info`, `sessions`, `events.subscribe`,
-/// `events.unsubscribe`) are the host's and not listed here.
+/// `events.unsubscribe`, `events.replay`) are the host's and not listed here.
 pub const METHODS: &[Method] = &[
     Method {
         name: "state",
@@ -1532,64 +1535,163 @@ pub struct EventFilter {
     pub kinds: Vec<String>,
 }
 
+/// Whether `kind` is `name` or one of the kinds under it (`object` takes
+/// `object.created`).
+#[must_use]
+pub fn kind_under(kind: &str, name: &str) -> bool {
+    kind.strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The kinds that tell of objects changing description or place.
+const OBJECT_UPDATES: [&str; 2] = ["object.updated", "object.moved"];
+
 impl EventFilter {
-    /// Whether events of `kind` pass the kind list.
+    /// The filter a list of kinds and the wish for object updates make.
+    /// Naming a kind of object update asks for it.
+    ///
+    /// # Errors
+    /// A name that is no kind, nor the start of any: an agent that
+    /// misspelled one would wait for it forever.
+    pub fn new(kinds: Vec<String>, object_updates: bool) -> Result<Self, AgentError> {
+        for name in &kinds {
+            if !EVENT_KINDS.iter().any(|(kind, _)| kind_under(kind, name)) {
+                return Err(AgentError::bad_params(format!(
+                    "no event kind {name}; bridge.info lists them"
+                )));
+            }
+        }
+        let named = kinds.iter().any(|k| OBJECT_UPDATES.contains(&k.as_str()));
+        Ok(Self {
+            object_updates: object_updates || named,
+            kinds,
+        })
+    }
+
+    /// Whether events of `kind` are wanted.
     #[must_use]
     pub fn takes(&self, kind: &str) -> bool {
-        self.kinds.is_empty()
-            || self.kinds.iter().any(|k| {
-                kind == k
-                    || kind
-                        .strip_prefix(k.as_str())
-                        .is_some_and(|rest| rest.starts_with('.'))
-            })
+        (self.object_updates || !OBJECT_UPDATES.contains(&kind))
+            && (self.kinds.is_empty() || self.kinds.iter().any(|name| kind_under(kind, name)))
+    }
+
+    /// Whether any object update is wanted: the session is asked for them
+    /// only then.
+    #[must_use]
+    pub fn wants_object_updates(&self) -> bool {
+        OBJECT_UPDATES.iter().any(|kind| self.takes(kind))
     }
 }
 
 /// Every event kind an agent may hear, with what it tells. The plugin
-/// projection's kinds come first, then the chat and status lines, then the
-/// kinds the session finds by comparing its readings between passes.
+/// projection's kinds come first, then the chat and status lines, then what
+/// the server says of a fight, then the kinds the session finds by comparing
+/// its readings between passes.
 pub const EVENT_KINDS: &[(&str, &str)] = &[
     (
         "entered_world",
         "The character finished entering the world (again after a reconnect).",
     ),
     ("leaving_world", "The character is leaving the world."),
-    ("died", "The character died: the server's death message."),
-    ("object.created", "An object came into view."),
-    ("object.released", "An object left view."),
-    ("object.appraised", "An object's appraisal arrived."),
+    ("died", "The character died: message, the server's words."),
+    (
+        "object.created",
+        "An object came into view: id, object (as objects lists it).",
+    ),
+    (
+        "object.released",
+        "An object left view: id (object is null).",
+    ),
+    (
+        "object.appraised",
+        "An object's appraisal arrived: id, object.",
+    ),
     (
         "object.updated",
-        "An object's description changed (only with object_updates).",
+        "An object's description changed (only when asked for: object_updates, or by name): id, \
+         object.",
     ),
     (
         "object.moved",
-        "An object moved (only with object_updates).",
+        "An object moved (only when asked for: object_updates, or by name): id, object.",
     ),
-    ("portal", "A portal or login transition moved on."),
+    (
+        "portal",
+        "A portal or login transition moved on: destination_cell, ready, materialized, \
+         completed, cancelled, kind (1 login, 2 portal).",
+    ),
     (
         "question",
-        "The server asked a yes/no question (answer it with answer).",
+        "The server asked a yes/no question (answer it with answer): context, kind, text.",
     ),
     (
         "container.opened",
-        "An outside container (corpse, chest) opened.",
+        "An outside container (corpse, chest) opened: id.",
     ),
-    ("container.closed", "The open outside container closed."),
-    ("selection", "The selection changed."),
+    ("container.closed", "The open outside container closed: id."),
+    ("selection", "The selection changed: selected, previous."),
     (
         "activation",
-        "An activation (door, lever, portal, NPC) ended.",
+        "An activation (door, lever, portal, NPC) ended: id, outcome, error.",
     ),
-    ("use_completed", "A use ended."),
-    ("equipment", "An item went on or came off."),
-    ("trade", "The secure trade changed."),
-    ("vendor", "The vendor changed."),
-    ("navigation", "A walk changed state."),
-    ("experience", "The experience reading changed."),
-    ("chat", "A chat line."),
-    ("status", "A status line notice."),
+    ("use_completed", "A use ended: id, target, error."),
+    (
+        "equipment",
+        "An item went on or came off: id, location, removed.",
+    ),
+    (
+        "trade",
+        "The secure trade changed: change, with the ids it is about.",
+    ),
+    (
+        "vendor",
+        "The vendor changed: change (opened, closed, transaction_completed), id, transaction, \
+         success, notice.",
+    ),
+    (
+        "navigation",
+        "A walk changed state: state, id, remaining, replans, reason, blocked_by, owner.",
+    ),
+    (
+        "experience",
+        "The experience reading changed: total, unassigned, to_next_level.",
+    ),
+    (
+        "chat",
+        "A chat line: sequence, kind (0 speech, 1 ranged speech, 2 channel, 3 tell, 4 system, \
+         5 popup, 6 emote, 7 soul emote, 8 combat), sender, sender_id, channel, text, \
+         display_text.",
+    ),
+    (
+        "tell",
+        "A tell, also sent as chat: sequence, sender, sender_id, text; outgoing true when the character \
+         sent it (sender is then who it went to).",
+    ),
+    ("status", "A status line notice: text."),
+    (
+        "combat.hit",
+        "A melee or missile hit: dealt (true: the character's own), name of the other, damage, \
+         damage_type, damage_bits, critical, damage_fraction (the part of the full health of \
+         the one hit that it took, 0 to 1).",
+    ),
+    (
+        "combat.evade",
+        "A melee or missile attack was evaded: dealt (true: the character's own attack), name \
+         of the other.",
+    ),
+    (
+        "attack_done",
+        "The server ended a melee or missile attack: error (0: it was carried out).",
+    ),
+    (
+        "cast_done",
+        "The server answered a cast: spell, target (null: none), error (0: it was cast).",
+    ),
+    (
+        "kill",
+        "The character killed something: text, the server's words.",
+    ),
+    ("creature_died", "A creature in view died: id."),
     ("level_up", "The character's level rose: from, to."),
     (
         "experience_gained",
@@ -1597,7 +1699,7 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
     ),
     (
         "no_experience",
-        "No experience earned for a while (every 10 minutes in the world).",
+        "No experience earned for a while (every 10 minutes in the world): minutes.",
     ),
     (
         "stat_raised",
@@ -1609,29 +1711,53 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
     ),
     (
         "vital_low",
-        "Health, stamina or mana fell below half, then below a quarter.",
+        "Health, stamina or mana fell below half, or below a quarter: vital, current, max, \
+         fraction.",
     ),
     (
         "vital_recovered",
-        "A vital that was low is at half or more again.",
+        "A vital that was low is at 60% or more again: vital, current, max, fraction.",
     ),
     (
         "item_gained",
-        "An item joined the inventory (with the open container it came from, if any).",
+        "The character has an item more: id, name, wcid, stack, from_container (the corpse or \
+         chest it was in; null: none).",
     ),
-    ("item_lost", "An item left the inventory."),
+    (
+        "item_lost",
+        "The character has an item less: id, name, wcid, stack.",
+    ),
+    (
+        "item_count_changed",
+        "Stacks of one kind of item grew or shrank (used, merged with what was picked up, \
+         partly given): name, wcid, from, to.",
+    ),
+    (
+        "pack_nearly_full",
+        "The packs have five item slots or fewer left: free, capacity.",
+    ),
     (
         "enchantment_gained",
-        "An enchantment took hold on the character.",
+        "An enchantment took hold on the character: spell, name, family, tier, \
+         seconds_remaining (null: it does not run out), caster.",
+    ),
+    (
+        "enchantment_refreshed",
+        "An enchantment was cast again and lasts longer: as enchantment_gained.",
     ),
     (
         "enchantment_expiring",
-        "An enchantment has a minute or less left (once).",
+        "An enchantment has a minute or less left, told once for each casting that lasts \
+         longer than that: as enchantment_gained.",
     ),
-    ("enchantment_lost", "An enchantment ended or was dispelled."),
+    (
+        "enchantment_lost",
+        "An enchantment ended or was dispelled: spell, name, caster.",
+    ),
     (
         "contract_changed",
-        "A contract (quest) was added, moved on a stage, or removed.",
+        "A contract (quest) was added, changed stage, can be taken again, or was removed: id, \
+         name, stage, from_stage, status.",
     ),
     (
         "teleported",
@@ -1639,39 +1765,67 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
     ),
     (
         "stuck",
-        "A walk failed (no route, blocked, lost) or replanned three times.",
+        "A walk failed (no route, blocked, lost) or replanned three times: walk, state, \
+         replans, reason, blocked_by, remaining, owner.",
     ),
 ];
+
+/// The event kind a plugin event is told to agents as; none for what they
+/// are not told (the plugins' own window, verb, network and interface
+/// traffic).
+fn plugin_kind(event: &Event) -> Option<&'static str> {
+    Some(match event {
+        Event::LoginComplete => "entered_world",
+        Event::Logoff => "leaving_world",
+        Event::LocalPlayerDied(_) => "died",
+        Event::ObjectChanged(change) => match change.kind {
+            ObjectChangeKind::Created => "object.created",
+            ObjectChangeKind::Released => "object.released",
+            ObjectChangeKind::Updated => "object.updated",
+            ObjectChangeKind::IdentReceived => "object.appraised",
+            ObjectChangeKind::Moved => "object.moved",
+        },
+        Event::PortalTransition(_) => "portal",
+        Event::ConfirmationRequested(_) => "question",
+        Event::ContainerOpened(_) => "container.opened",
+        Event::ContainerClosed(_) => "container.closed",
+        Event::SelectionChanged(_) => "selection",
+        Event::ActivationCompleted(_) => "activation",
+        Event::ItemUseCompleted(_) => "use_completed",
+        Event::EquipmentPlacement(_) => "equipment",
+        Event::Trade(_) => "trade",
+        Event::Vendor(_) => "vendor",
+        Event::NavigationChanged(_) => "navigation",
+        Event::ExperienceChanged(_) => "experience",
+        _ => return None,
+    })
+}
+
+/// Whether `kind` tells of an object changing description or place.
+#[must_use]
+pub fn is_object_update(kind: &str) -> bool {
+    OBJECT_UPDATES.contains(&kind)
+}
 
 /// Whether agents are told of `event` at all; what they are not told is not
 /// worth handing on. Objects changing description or place count only when
 /// `object_updates` asks for them.
 #[must_use]
 pub fn tells(event: &Event, object_updates: bool) -> bool {
-    match event {
-        Event::ObjectChanged(change) => {
-            object_updates
-                || !matches!(
-                    change.kind,
-                    ObjectChangeKind::Updated | ObjectChangeKind::Moved
-                )
+    plugin_kind(event).is_some_and(|kind| object_updates || !is_object_update(kind))
+}
+
+impl AgentFeed {
+    /// The event kind it is told as; none when agents are not told of it.
+    #[must_use]
+    pub fn kind(&self) -> Option<&'static str> {
+        match self {
+            Self::Plugin(event) => plugin_kind(event),
+            Self::Chat(_) => Some("chat"),
+            Self::Tell(_) => Some("tell"),
+            Self::Status(_) => Some("status"),
+            Self::Derived { kind, .. } => Some(kind),
         }
-        Event::LoginComplete
-        | Event::Logoff
-        | Event::LocalPlayerDied(_)
-        | Event::PortalTransition(_)
-        | Event::ConfirmationRequested(_)
-        | Event::ContainerOpened(_)
-        | Event::ContainerClosed(_)
-        | Event::SelectionChanged(_)
-        | Event::ActivationCompleted(_)
-        | Event::ItemUseCompleted(_)
-        | Event::EquipmentPlacement(_)
-        | Event::Trade(_)
-        | Event::Vendor(_)
-        | Event::NavigationChanged(_)
-        | Event::ExperienceChanged(_) => true,
-        _ => false,
     }
 }
 
@@ -1723,131 +1877,101 @@ fn vendor_event(event: &VendorEvent) -> Node {
 }
 
 /// A feed item as an event: its kind and its JSON body (without the
-/// envelope the bridge adds), or none for what agents are not told (the
-/// plugins' own window, verb, network and interface traffic).
+/// envelope the bridge adds), or none when agents are not told of it or
+/// `filter` does not take it.
 #[must_use]
 pub fn feed_event(feed: &AgentFeed, filter: &EventFilter) -> Option<(&'static str, Node)> {
-    match feed {
-        AgentFeed::Chat(line) => Some((
-            "chat",
-            object([
-                ("sequence", integer(line.sequence)),
-                ("kind", integer(line.kind)),
-                ("sender", text(&line.sender)),
-                ("sender_id", integer(line.sender_id)),
-                ("channel", text(&line.channel)),
-                ("text", text(&line.text)),
-                ("display_text", text(&line.display_text)),
-            ]),
-        )),
-        AgentFeed::Status(notice) => Some(("status", object([("text", text(notice))]))),
-        AgentFeed::Plugin(event) => plugin_event(event, filter),
-        AgentFeed::Derived { kind, data } => Some((*kind, data.clone())),
-    }
-    .filter(|(kind, _)| filter.takes(kind))
+    let kind = feed.kind().filter(|kind| filter.takes(kind))?;
+    let body = match feed {
+        AgentFeed::Chat(line) => object([
+            ("sequence", integer(line.sequence)),
+            ("kind", integer(line.kind)),
+            ("sender", text(&line.sender)),
+            ("sender_id", integer(line.sender_id)),
+            ("channel", text(&line.channel)),
+            ("text", text(&line.text)),
+            ("display_text", text(&line.display_text)),
+        ]),
+        // The line of a tell the character sent names who it went to, and
+        // carries no sender's id.
+        AgentFeed::Tell(line) => object([
+            ("sequence", integer(line.sequence)),
+            ("sender", text(&line.sender)),
+            ("sender_id", integer(line.sender_id)),
+            ("outgoing", boolean(line.sender_id == 0)),
+            ("text", text(&line.text)),
+        ]),
+        AgentFeed::Status(notice) => object([("text", text(notice))]),
+        AgentFeed::Plugin(event) => plugin_event(event)?,
+        AgentFeed::Derived { data, .. } => data.clone(),
+    };
+    Some((kind, body))
 }
 
-fn plugin_event(event: &Event, filter: &EventFilter) -> Option<(&'static str, Node)> {
+/// The body of a plugin event agents are told of.
+fn plugin_event(event: &Event) -> Option<Node> {
     Some(match event {
-        Event::LoginComplete => ("entered_world", object([])),
-        Event::Logoff => ("leaving_world", object([])),
-        Event::LocalPlayerDied(message) => ("died", object([("message", text(message))])),
-        Event::ObjectChanged(change) => {
-            let kind = match change.kind {
-                ObjectChangeKind::Created => "object.created",
-                ObjectChangeKind::Released => "object.released",
-                ObjectChangeKind::Updated if filter.object_updates => "object.updated",
-                ObjectChangeKind::IdentReceived => "object.appraised",
-                ObjectChangeKind::Moved if filter.object_updates => "object.moved",
-                ObjectChangeKind::Updated | ObjectChangeKind::Moved => return None,
-            };
+        Event::LoginComplete | Event::Logoff => object([]),
+        Event::LocalPlayerDied(message) => object([("message", text(message))]),
+        Event::ObjectChanged(change) => object([
+            ("id", integer(change.object_id)),
             (
-                kind,
-                object([
-                    ("id", integer(change.object_id)),
-                    (
-                        "object",
-                        optional(change.current.as_ref(), |o| world_object_json(o, None)),
-                    ),
-                ]),
-            )
-        }
-        Event::PortalTransition(t) => (
-            "portal",
+                "object",
+                optional(change.current.as_ref(), |o| world_object_json(o, None)),
+            ),
+        ]),
+        Event::PortalTransition(t) => object([
+            ("destination_cell", integer(t.destination_cell)),
+            ("ready", boolean(t.is_ready)),
+            ("materialized", boolean(t.is_materialized)),
+            ("completed", boolean(t.is_completed)),
+            ("cancelled", boolean(t.is_cancelled)),
+            ("kind", integer(t.kind)),
+        ]),
+        Event::ConfirmationRequested(c) => object([
+            ("context", integer(c.context_id)),
+            ("kind", integer(c.kind)),
+            ("text", text(&c.text)),
+        ]),
+        Event::ContainerOpened(id) => object([("id", integer(*id))]),
+        Event::ContainerClosed(id) => object([("id", integer(*id))]),
+        Event::SelectionChanged(s) => object([
+            ("selected", optional(s.selected, integer)),
+            ("previous", optional(s.previous, integer)),
+        ]),
+        Event::ActivationCompleted(a) => object([
+            ("id", integer(a.object_id)),
+            ("outcome", name(a.outcome)),
+            ("error", integer(a.weenie_error)),
+        ]),
+        Event::ItemUseCompleted(u) => object([
+            ("id", integer(u.source_id)),
+            ("target", integer(u.target_id)),
+            ("error", integer(u.weenie_error)),
+        ]),
+        Event::EquipmentPlacement(e) => object([
+            ("id", integer(e.object_id)),
+            ("location", integer(e.equipped_location)),
+            ("removed", boolean(e.is_removal)),
+        ]),
+        Event::Trade(t) => trade_event(t),
+        Event::Vendor(v) => vendor_event(v),
+        Event::NavigationChanged(r) => object([
+            ("state", name(r.state)),
+            ("id", integer(r.object_id)),
+            ("remaining", number32(r.remaining_meters)),
+            ("replans", integer(r.replans)),
+            ("reason", optional(r.reason.as_deref(), text)),
+            ("blocked_by", integer(r.blocked_by_object_id)),
+            ("owner", optional(r.owner.as_deref(), text)),
+        ]),
+        Event::ExperienceChanged(x) => optional(x.as_ref(), |x| {
             object([
-                ("destination_cell", integer(t.destination_cell)),
-                ("ready", boolean(t.is_ready)),
-                ("materialized", boolean(t.is_materialized)),
-                ("completed", boolean(t.is_completed)),
-                ("cancelled", boolean(t.is_cancelled)),
-                ("kind", integer(t.kind)),
-            ]),
-        ),
-        Event::ConfirmationRequested(c) => (
-            "question",
-            object([
-                ("context", integer(c.context_id)),
-                ("kind", integer(c.kind)),
-                ("text", text(&c.text)),
-            ]),
-        ),
-        Event::ContainerOpened(id) => ("container.opened", object([("id", integer(*id))])),
-        Event::ContainerClosed(id) => ("container.closed", object([("id", integer(*id))])),
-        Event::SelectionChanged(s) => (
-            "selection",
-            object([
-                ("selected", optional(s.selected, integer)),
-                ("previous", optional(s.previous, integer)),
-            ]),
-        ),
-        Event::ActivationCompleted(a) => (
-            "activation",
-            object([
-                ("id", integer(a.object_id)),
-                ("outcome", name(a.outcome)),
-                ("error", integer(a.weenie_error)),
-            ]),
-        ),
-        Event::ItemUseCompleted(u) => (
-            "use_completed",
-            object([
-                ("id", integer(u.source_id)),
-                ("target", integer(u.target_id)),
-                ("error", integer(u.weenie_error)),
-            ]),
-        ),
-        Event::EquipmentPlacement(e) => (
-            "equipment",
-            object([
-                ("id", integer(e.object_id)),
-                ("location", integer(e.equipped_location)),
-                ("removed", boolean(e.is_removal)),
-            ]),
-        ),
-        Event::Trade(t) => ("trade", trade_event(t)),
-        Event::Vendor(v) => ("vendor", vendor_event(v)),
-        Event::NavigationChanged(r) => (
-            "navigation",
-            object([
-                ("state", name(r.state)),
-                ("id", integer(r.object_id)),
-                ("remaining", number32(r.remaining_meters)),
-                ("replans", integer(r.replans)),
-                ("reason", optional(r.reason.as_deref(), text)),
-                ("blocked_by", integer(r.blocked_by_object_id)),
-                ("owner", optional(r.owner.as_deref(), text)),
-            ]),
-        ),
-        Event::ExperienceChanged(x) => (
-            "experience",
-            optional(x.as_ref(), |x| {
-                object([
-                    ("total", integer(x.total)),
-                    ("unassigned", integer(x.unassigned)),
-                    ("to_next_level", optional(x.to_next_level, integer)),
-                ])
-            }),
-        ),
+                ("total", integer(x.total)),
+                ("unassigned", integer(x.unassigned)),
+                ("to_next_level", optional(x.to_next_level, integer)),
+            ])
+        }),
         _ => return None,
     })
 }
@@ -2106,10 +2230,7 @@ mod tests {
 
     #[test]
     fn a_kind_list_takes_the_kinds_under_a_name() {
-        let filter = EventFilter {
-            object_updates: false,
-            kinds: vec!["object".into(), "level_up".into()],
-        };
+        let filter = EventFilter::new(vec!["object".into(), "level_up".into()], false).unwrap();
         assert!(filter.takes("object.created"));
         assert!(filter.takes("level_up"));
         assert!(!filter.takes("objects"));
@@ -2122,6 +2243,38 @@ mod tests {
             data: object([]),
         };
         assert_eq!(feed_event(&derived, &filter).unwrap().0, "level_up");
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused_by_its_name() {
+        for unknown in ["level_ups", "object.create", "obj", ""] {
+            let error = EventFilter::new(vec!["chat".into(), unknown.into()], false).unwrap_err();
+            assert_eq!(error.code, codes::BAD_PARAMS);
+            assert!(
+                error.message.contains(&format!("no event kind {unknown};")),
+                "{error}"
+            );
+        }
+        assert!(EventFilter::new(vec!["combat".into(), "combat.evade".into()], false).is_ok());
+    }
+
+    #[test]
+    fn naming_an_object_update_asks_for_it() {
+        let moved = EventFilter::new(vec!["object.moved".into()], false).unwrap();
+        assert!(moved.takes("object.moved") && moved.wants_object_updates());
+        assert!(!moved.takes("object.updated"));
+        // The group alone does not: a crowd makes many a second.
+        let objects = EventFilter::new(vec!["object".into()], false).unwrap();
+        assert!(objects.takes("object.created") && !objects.takes("object.moved"));
+        assert!(!objects.wants_object_updates());
+        // Wished for, but no kind listed would take them.
+        let chat = EventFilter::new(vec!["chat".into()], true).unwrap();
+        assert!(!chat.wants_object_updates());
+        assert!(
+            EventFilter::new(vec![], true)
+                .unwrap()
+                .wants_object_updates()
+        );
     }
 
     #[test]

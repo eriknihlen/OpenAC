@@ -19,7 +19,7 @@ use crate::character::{CharacterCommand, OPTIONS, OptionEntry, option_by_name, o
 use crate::session::SessionCommand;
 
 /// The attributes in id order, with their names (OpenAC `AttributeNames`).
-const ATTRIBUTES: [(AttributeKind, &str); 6] = [
+pub(super) const ATTRIBUTES: [(AttributeKind, &str); 6] = [
     (AttributeKind::Strength, "Strength"),
     (AttributeKind::Endurance, "Endurance"),
     (AttributeKind::Quickness, "Quickness"),
@@ -29,7 +29,7 @@ const ATTRIBUTES: [(AttributeKind, &str); 6] = [
 ];
 
 /// The pools in the order a plugin reads them (OpenAC `VitalNames`).
-const VITALS: [(VitalKind, &str); 3] = [
+pub(super) const VITALS: [(VitalKind, &str); 3] = [
     (VitalKind::Health, "Health"),
     (VitalKind::Stamina, "Stamina"),
     (VitalKind::Mana, "Mana"),
@@ -71,7 +71,7 @@ pub(crate) fn experience(state: &crate::session::SessionState) -> Option<Charact
     })
 }
 
-fn training(status: u32) -> Training {
+pub(super) fn training(status: u32) -> Training {
     match status {
         1 => Training::Untrained,
         2 => Training::Trained,
@@ -150,7 +150,7 @@ impl PluginBinding<'_> {
         })
     }
 
-    fn skill_name(&self, skill_id: u32) -> String {
+    pub(super) fn skill_name(&self, skill_id: u32) -> String {
         self.state
             .gameplay
             .tables()

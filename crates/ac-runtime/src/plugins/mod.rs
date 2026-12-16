@@ -727,6 +727,8 @@ pub fn filter_held_chat(plugins: &mut ac_plugin::PluginSession, binding: &mut Pl
 #[cfg(test)]
 mod advancement_tests;
 #[cfg(test)]
+mod agent_events_tests;
+#[cfg(test)]
 mod agent_tests;
 #[cfg(test)]
 mod chat_tests;

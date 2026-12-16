@@ -429,6 +429,41 @@ impl PluginBinding<'_> {
         owned
     }
 
+    /// Calls `each` with everything the character carries and wears, and the
+    /// pack it lies in (0 for what is worn). Follows the contents lists, so
+    /// it costs what the character has, not what the client knows of.
+    pub(super) fn for_each_carried(&self, mut each: impl FnMut(&ClientObject, u32)) {
+        let items = self.state.world.items();
+        let player = self.player();
+        for worn in items.get_equipped_by(player) {
+            each(worn, 0);
+        }
+        let mut pending = vec![player];
+        let mut seen = HashSet::new();
+        while let Some(container) = pending.pop() {
+            if !seen.insert(container) {
+                continue;
+            }
+            for &id in items.get_contents(container) {
+                // One the list still names but that lies elsewhere by its
+                // own word is not here.
+                let Some(item) = items.get(id).filter(|item| {
+                    item.container_id == container
+                        || (item.container_id == 0 && item.wielder_id == 0)
+                }) else {
+                    continue;
+                };
+                if item.currently_equipped_location != EquipMask::NONE {
+                    continue;
+                }
+                each(item, container);
+                if items.contents_list(id).is_some() {
+                    pending.push(id);
+                }
+            }
+        }
+    }
+
     /// The server has listed the inventory and every nested pack and no
     /// inventory move or request is pending (OpenAC
     /// `IsOwnedInventoryComplete`).
