@@ -12,6 +12,7 @@
 //! an open question.
 
 mod account_name;
+mod agent_settings;
 mod checked_accounts;
 mod console_settings;
 mod document;
@@ -22,6 +23,10 @@ mod text;
 pub mod thwarg;
 
 pub use account_name::{find_account, same_account};
+pub use agent_settings::{
+    AGENT_SETTINGS_FILE_NAME, AgentSettingsError, ClientAgentAccess, LauncherAgentAccess,
+    LauncherAgentSettings, LauncherAgentSettingsStore,
+};
 pub use checked_accounts::{
     CHECKED_ACCOUNTS_FILE_NAME, CheckedAccountsError, LauncherCheckedAccount,
     LauncherCheckedAccountStore,

@@ -17,6 +17,7 @@ use ac_host_core::PathSet;
 use ac_host_core::local_time::LocalZone;
 
 use super::capabilities::{LauncherCapability, LauncherPlatformCapabilities};
+use super::client_agent::{GivenBridge, TokenFactory};
 use super::ending::{self, LauncherSessionEnding, exit_code_text};
 use super::executables::LauncherExecutableSet;
 use super::exit_reason::{ClientExit, describe_client_exit};
@@ -34,9 +35,9 @@ use crate::launching::{
 };
 use crate::plugins::PluginCatalog;
 use crate::profiles::{
-    AccountProfile, CharacterProfile, CharacterRosterEntry, LaunchMode, LauncherProfileStore,
-    LauncherTextEditorKind, ProfileError, ServerProfile, apply_text, describe_account_removals,
-    read_text, same_account,
+    AccountProfile, CharacterProfile, CharacterRosterEntry, ClientAgentAccess, LaunchMode,
+    LauncherProfileStore, LauncherTextEditorKind, ProfileError, ServerProfile, apply_text,
+    describe_account_removals, read_text, same_account,
     thwarg::{self, ThwargFiles, ThwargImportReport},
 };
 use crate::status::{
@@ -135,6 +136,9 @@ pub struct OrchestratorParts {
     pub update_session_barrier: Option<UpdateSessionBarrier>,
     /// The clock (default: the system clock).
     pub clock: Option<Clock>,
+    /// Makes the token of a client's agent bridge, from the system's random
+    /// source; without it no client gets one.
+    pub agent_token: Option<TokenFactory>,
 }
 
 impl std::fmt::Debug for OrchestratorParts {
@@ -177,6 +181,7 @@ pub(super) struct Inner {
     listeners: Mutex<Vec<StateChangedListener>>,
     pub(super) changes: Changes,
     next_serial: AtomicU64,
+    agent_token: Option<TokenFactory>,
 }
 
 pub(super) struct State {
@@ -193,6 +198,8 @@ pub(super) struct State {
     pub(super) cleared_holds: Vec<(String, String, SystemTime)>,
     /// The accounts being restarted: each is its restart's until that ends.
     pub(super) restarts: Vec<Restart>,
+    /// The agent bridge the next started clients are given.
+    pub(super) client_agents: Option<ClientAgentAccess>,
     disposed: bool,
 }
 
@@ -285,6 +292,8 @@ pub(super) struct Activity {
     pub(super) window: LauncherSessionWindow,
     /// When the pending switch was sent.
     window_switch_sent_at: Option<SystemTime>,
+    /// The agent bridge its client was given.
+    pub(super) agent: Option<GivenBridge>,
 }
 
 impl Activity {
@@ -730,6 +739,7 @@ impl LauncherOrchestrator {
                 closing: false,
                 cleared_holds: Vec::new(),
                 restarts: Vec::new(),
+                client_agents: None,
                 disposed: false,
             }),
             paths,
@@ -754,6 +764,7 @@ impl LauncherOrchestrator {
             listeners: Mutex::new(Vec::new()),
             changes: Changes::default(),
             next_serial: AtomicU64::new(1),
+            agent_token: parts.agent_token,
         };
         Self {
             inner: Arc::new(inner),
@@ -1098,6 +1109,47 @@ impl LauncherOrchestrator {
                 account_name,
                 Some(new_account_name),
                 new_password,
+            )?)
+        })
+    }
+
+    /// Changes what is given of an account, by the accounts text's rules: a
+    /// password or profile tags at any time (a running session keeps what it
+    /// logged in with), another name only while the account is idle.
+    pub fn change_account(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        new_account_name: Option<&str>,
+        new_password: Option<&str>,
+        profiles: Option<&[String]>,
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, activities| {
+            if let Some(profiles) = profiles {
+                store.set_account_profiles(server_name, account_name, profiles)?;
+            }
+            if new_account_name.is_some_and(|name| !same_account(name, account_name)) {
+                ensure_account_idle(activities, server_name, account_name)?;
+            }
+            Ok(store.edit_account(server_name, account_name, new_account_name, new_password)?)
+        })
+    }
+
+    /// The commands a character runs, in order, after it logs in; they take
+    /// effect at the next login.
+    pub fn update_login_commands(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        character_name: &str,
+        commands: &[String],
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, _| {
+            Ok(store.set_character_login_commands(
+                server_name,
+                account_name,
+                character_name,
+                commands,
             )?)
         })
     }
@@ -1972,6 +2024,7 @@ impl Inner {
                 ..LauncherSessionWindow::default()
             },
             window_switch_sent_at: None,
+            agent: None,
         }
     }
 
@@ -2242,6 +2295,12 @@ impl Inner {
         // file or whatever the shell exported.
         spec.environment
             .extend(crate::launching::child_environment(&inner.paths));
+        let agents = inner.locked_state().client_agents;
+        if let Some(access) = agents.filter(|_| !request.is_probe()) {
+            let bridge = GivenBridge::new(inner.agent_token.as_ref());
+            spec.environment.extend(bridge.environment(access));
+            inner.with_activity(request.serial, |activity| activity.agent = Some(bridge));
+        }
         supervisor
             .start(&spec, password)
             .map_err(|error| StartFailure::Error(error.to_string()))?;
@@ -2435,6 +2494,12 @@ impl Inner {
             activity.error = Some("Ignored a status event for a different session id.".into());
             return;
         }
+        if let StatusEventKind::AgentBridge { address } = &event.kind {
+            if let Some(agent) = &mut activity.agent {
+                agent.address = Some(address.clone());
+            }
+            return;
+        }
         // Any line is progress; a heartbeat also says the client keeps them
         // coming while it is well.
         activity.last_progress_at = Some(now);
@@ -2559,6 +2624,8 @@ impl Inner {
             // Character creation is reported to the creation screen, not
             // to the session row.
             StatusEventKind::CharacterCreated { .. } | StatusEventKind::CreationFailed { .. } => {}
+            // Taken above: it says nothing about the session.
+            StatusEventKind::AgentBridge { .. } => {}
             StatusEventKind::WindowOpened => {
                 activity.window.is_open = true;
                 if activity.window.switching_to == Some(true) {

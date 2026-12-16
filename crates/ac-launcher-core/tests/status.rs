@@ -356,6 +356,22 @@ fn every_line_the_host_writer_produces_parses_back() {
 }
 
 #[test]
+fn parses_where_a_clients_agent_bridge_listens() {
+    let told = parse_status_line(
+        r#"{"v":1,"e":"agentBridge","t":"2026-12-16T12:00:00Z","sessionId":"s1","address":"127.0.0.1:50123"}"#,
+    );
+    assert_eq!(
+        told.kind,
+        StatusEventKind::AgentBridge {
+            address: "127.0.0.1:50123".into()
+        }
+    );
+    assert!(is_malformed(&parse_status_line(
+        r#"{"v":1,"e":"agentBridge","t":"2026-12-16T12:00:00Z","sessionId":"s1"}"#
+    )));
+}
+
+#[test]
 fn parses_the_window_events() {
     // An addition over OpenAC: the client reports its game
     // window so a running row shows its real mode.

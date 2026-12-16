@@ -13,6 +13,8 @@ thiserror.workspace = true
 # The session-config document, paths, layout, status file and JSON reader the
 # client uses too (not the client itself).
 ac-host-core.workspace = true
+# The token type and the agent file of the agent bridges.
+ac-agent-wire.workspace = true
 # The client's own plugin.json parser, version rules, permissions and icon rules
 # (one reader for the launcher and the session). The launcher never links the
 # plugin host and never loads or runs a module.

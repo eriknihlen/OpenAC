@@ -527,3 +527,29 @@ fn a_request_without_an_id_is_not_answered() {
     );
     let _ = std::fs::remove_file(&audit);
 }
+
+#[test]
+fn a_port_the_system_chose_is_told_in_the_status_file_without_the_token() {
+    let audit = audit_path("address");
+    let status = audit_path("address-status");
+    let (bridge, _listener) = bridge(Access::Read, 10, &audit);
+    bridge.report_address([("alpha", Some(status.as_path())), ("beta", None)]);
+    let told = std::fs::read_to_string(&status).unwrap();
+    let line = ac_host::json::parse(told.trim().as_bytes()).unwrap();
+    assert_eq!(text_member(Some(&line), "e"), Some("agentBridge"));
+    assert_eq!(text_member(Some(&line), "sessionId"), Some("alpha"));
+    assert_eq!(
+        text_member(Some(&line), "address"),
+        Some(bridge.address.to_string().as_str())
+    );
+    assert!(!told.contains(TOKEN));
+    // Whoever named the port knows it: nothing is written.
+    std::fs::remove_file(&status).unwrap();
+    let named = Bridge {
+        address: bridge.address,
+        chosen: false,
+    };
+    named.report_address([("alpha", Some(status.as_path()))]);
+    assert!(!status.exists());
+    let _ = std::fs::remove_file(&audit);
+}

@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use ac_agent_wire::{
     Audit, Budget, MAX_CONNECTIONS, MINIMUM_TOKEN_LENGTH, Outlet, RpcError, same_token, unix_ms,
 };
+use ac_host::StatusWriter;
 use ac_host::json::{Member, Node, Value};
 use ac_host::json_line::{bool_member, member, text_member};
 use ac_runtime::agent::{
@@ -234,6 +235,25 @@ struct Hub {
 pub(crate) struct Bridge {
     /// Where it listens (the port the system chose, for port 0).
     pub address: SocketAddr,
+    /// The system chose the port, so nobody knows it yet.
+    chosen: bool,
+}
+
+impl Bridge {
+    /// Writes where the bridge listens to each session's status file
+    /// (session id, file), when the system chose the port: the launcher that
+    /// asked for the bridge finds it there. The token is never written.
+    pub(crate) fn report_address<'a>(
+        &self,
+        sessions: impl IntoIterator<Item = (&'a str, Option<&'a Path>)>,
+    ) {
+        if !self.chosen {
+            return;
+        }
+        for (id, file) in sessions {
+            StatusWriter::for_file(file).agent_bridge(id, &self.address.to_string());
+        }
+    }
 }
 
 /// Starts the bridge for `sessions` (id, commands), when the environment
@@ -308,7 +328,10 @@ pub(crate) fn start(
         .name("agent-bridge".into())
         .spawn(move || accept(&listener, &accepting))
         .map_err(|e| e.to_string())?;
-    let bridge = Bridge { address };
+    let bridge = Bridge {
+        address,
+        chosen: hub.options.address.port() == 0,
+    };
     errln!(
         "agent bridge: listening on {} (access {}, audit {})",
         bridge.address,

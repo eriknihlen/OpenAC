@@ -124,6 +124,12 @@ pub enum StatusEventKind {
         /// Why.
         error: String,
     },
+    /// The client's agent bridge listens (an addition to OpenAC's
+    /// vocabulary): written by a client this launcher gave one.
+    AgentBridge {
+        /// Where: a loopback address with the port the system chose.
+        address: String,
+    },
     /// An event this launcher does not know, or a line that is not JSON.
     Unknown {
         /// The line as read.
@@ -152,7 +158,7 @@ impl StatusEvent {
     }
 }
 
-const KNOWN: [&str; 15] = [
+const KNOWN: [&str; 16] = [
     "started",
     "connected",
     "characterList",
@@ -168,6 +174,7 @@ const KNOWN: [&str; 15] = [
     "windowClosed",
     "windowFailed",
     "heartbeat",
+    "agentBridge",
 ];
 
 fn member<'a>(root: &'a Node, name: &str) -> Option<&'a Node> {
@@ -339,6 +346,9 @@ fn parse_known(root: &Node, e: &str) -> Result<(StatusEnvelope, StatusEventKind)
         },
         "windowFailed" => StatusEventKind::WindowFailed {
             error: require_string(root, "error")?,
+        },
+        "agentBridge" => StatusEventKind::AgentBridge {
+            address: require_string(root, "address")?,
         },
         _ => return Err("known event dispatch is incomplete.".into()),
     };

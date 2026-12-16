@@ -3,6 +3,7 @@
 //! when, and the read-only snapshots the window draws from.
 
 mod capabilities;
+mod client_agent;
 mod ending;
 mod executables;
 mod exit_reason;
@@ -16,6 +17,7 @@ pub use capabilities::{
     LauncherCapability, LauncherPlatformCapabilities,
     UNSUPPORTED_PLATFORM_GRAPHICAL_LAUNCH_DISABLED_REASON,
 };
+pub use client_agent::{AgentConnection, TokenFactory};
 pub use ending::LauncherSessionEnding;
 pub use executables::{
     ExecutablePaths, HEADLESS_ENVIRONMENT_VARIABLE, LauncherExecutableSet, PathPredicate,

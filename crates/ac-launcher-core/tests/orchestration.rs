@@ -3986,3 +3986,111 @@ fn nobody_else_starts_on_an_account_that_is_restarting() {
     .unwrap_err();
     assert!(!rig.launcher.cancel_restart("Local ACE", "testaccount"));
 }
+
+// ---- the clients' agent bridges ------------------------------------------------
+
+#[test]
+fn a_client_gets_a_bridge_of_its_own_only_while_agents_are_allowed() {
+    use ac_launcher_core::orchestration::AgentConnection;
+    use ac_launcher_core::profiles::ClientAgentAccess;
+
+    let root = TempDir::new("client-agents");
+    let paths = root.path_set();
+    let mut store = LauncherProfileStore::new(profile_path(&paths), None).unwrap();
+    store.add_server("Local ACE", "127.0.0.1", 9000).unwrap();
+    for account in ["one", "two", "three"] {
+        store.add_account("Local ACE", account, PASSWORD).unwrap();
+    }
+    store.save().unwrap();
+    let supervisors = Arc::new(FakeSupervisorFactory::default());
+    let statuses = Arc::new(QueueStatusSourceFactory::default());
+    let made = Arc::new(AtomicUsize::new(0));
+    let sessions = Arc::new(AtomicUsize::new(0));
+    let launcher = LauncherOrchestrator::with_parts(
+        store,
+        paths,
+        test_executables(),
+        Some(install()),
+        OrchestratorParts {
+            platform: Some(windows_capabilities()),
+            supervisor_factory: Some(Arc::clone(&supervisors) as Arc<dyn ProcessSupervisorFactory>),
+            status_source_factory: Some(Arc::clone(&statuses) as Arc<dyn StatusEventSourceFactory>),
+            session_id_factory: Some(Arc::new(move || {
+                format!("s{}", sessions.fetch_add(1, Ordering::SeqCst) + 1)
+            })),
+            agent_token: Some(Arc::new(move || {
+                let n = made.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("made-token-number-{n:0>10}"))
+            })),
+            ..OrchestratorParts::default()
+        },
+    );
+    let start = |account: &str| {
+        launcher
+            .launch("Local ACE", account, None, LaunchMode::GuiSelect, &none())
+            .unwrap()
+    };
+    let variable = |index: usize, name: &str| {
+        supervisors.created()[index]
+            .spec()
+            .environment
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value.clone())
+    };
+
+    start("one");
+    assert_eq!(variable(0, "OPENAC_AGENT_BRIDGE"), None);
+    assert_eq!(
+        launcher.agent_connection("s1").unwrap(),
+        AgentConnection::NotOffered
+    );
+
+    launcher
+        .set_client_agents(Some(ClientAgentAccess::Act))
+        .unwrap();
+    start("two");
+    start("three");
+    for index in [1, 2] {
+        assert_eq!(
+            variable(index, "OPENAC_AGENT_BRIDGE").as_deref(),
+            Some("127.0.0.1:0")
+        );
+        assert_eq!(
+            variable(index, "OPENAC_AGENT_ACCESS").as_deref(),
+            Some("act")
+        );
+    }
+    let tokens = [1, 2].map(|index| variable(index, "OPENAC_AGENT_TOKEN").unwrap());
+    assert_ne!(tokens[0], tokens[1], "each client has its own");
+    // One already running is not reached: it has none.
+    assert_eq!(
+        launcher.agent_connection("s1").unwrap(),
+        AgentConnection::NotOffered
+    );
+    assert_eq!(
+        launcher.agent_connection("s3").unwrap(),
+        AgentConnection::Starting
+    );
+    enqueue(
+        &lock(&statuses.created)[2].0,
+        event(
+            "s3",
+            "agentBridge",
+            StatusEventKind::AgentBridge {
+                address: "127.0.0.1:50123".into(),
+            },
+        ),
+    );
+    launcher.poll_status().unwrap();
+    let connection = launcher.agent_connection("s3").unwrap();
+    let AgentConnection::Ready { address, token } = &connection else {
+        panic!("{connection:?}");
+    };
+    assert_eq!(address, "127.0.0.1:50123");
+    assert!(token.is(&tokens[1]));
+    // Nothing the launcher shows or logs holds a token.
+    let shown = format!("{connection:?} {:?}", launcher.snapshot().unwrap());
+    assert!(tokens.iter().all(|token| !shown.contains(token)), "{shown}");
+    assert!(!shown.contains("unknown host event"), "{shown}");
+}

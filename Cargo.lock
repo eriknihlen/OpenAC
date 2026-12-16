@@ -89,6 +89,7 @@ dependencies = [
 name = "ac-launcher-core"
 version = "0.2.25"
 dependencies = [
+ "ac-agent-wire",
  "ac-host-core",
  "ac-plugin-icon",
  "ac-plugin-manifest",
