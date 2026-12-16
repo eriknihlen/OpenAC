@@ -3857,10 +3857,10 @@ fn a_killed_client_starts_again_once_the_server_lets_go() {
                 capability.reason.as_deref().unwrap().contains("Restarting"),
                 "{capability:?}"
             );
-            assert_eq!(
-                single_session(&rig.launcher).stop,
-                Some(LauncherSessionStop::Forced)
-            );
+            // Told by the stop as it returns, a moment after the exit.
+            until("the kill", || {
+                single_session(&rig.launcher).stop == Some(LauncherSessionStop::Forced)
+            });
             rig.pass(SERVER_SESSION_HOLD - Duration::from_secs(1));
             std::thread::sleep(Duration::from_millis(100));
             assert_eq!(rig.started(), 1, "the server may still hold it");
