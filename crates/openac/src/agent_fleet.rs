@@ -58,7 +58,8 @@ const FLEET_INSTRUCTIONS: &str = "Uses the OpenAC launcher (Asheron's Call) and 
     <server>/<account>, running or not. `launcher_client_start` starts one, \
     `launcher_client_stop` logs it out; long work answers an operation, whose end comes as \
     `operation.finished` in `launcher_events` and in `launcher_operations`. Every other tool \
-    plays in one client: name it with `client` (it may be left out while only one runs). What \
+    plays in one client: name it with `client` (it may be left out while only one runs); the \
+    answer is `{client, result}` and says which one it was. What \
     cannot be undone, and what a plugin may do, the launcher asks about first: show the answer \
     to your user and call again only when they agree. In a client: ";
 
@@ -391,29 +392,26 @@ impl Fleet {
         array(all)
     }
 
-    /// The running clients' ids.
+    /// The ids of the clients a game tool may be for: those running, and
+    /// those on their way up or down.
     fn running(&mut self) -> Result<Vec<String>, String> {
         let clients = self.ask_launcher("clients", &object([]))?;
         Ok(items(Some(&clients))
             .iter()
-            .filter(|row| matches!(text_of(member(row, "state")), Some("running" | "starting")))
+            .filter(|row| {
+                text_of(member(row, "state")) != Some("stopped")
+                    || text_of(member(row, "underway")).is_some()
+            })
             .filter_map(|row| text_of(member(row, "id")).map(str::to_owned))
             .collect())
     }
 
     /// The client a tool is for: the one named, or the only one there is.
+    /// Asked of the launcher every time: that only one is connected says
+    /// nothing, another may have started since.
     fn which(&mut self, arguments: &Node) -> Result<String, String> {
         if let Some(id) = text_of(member(arguments, "client")) {
             return Ok(id.to_owned());
-        }
-        let connected: Vec<&String> = self
-            .clients
-            .iter()
-            .filter(|(_, adapter)| is_connected(adapter))
-            .map(|(id, _)| id)
-            .collect();
-        if let [only] = connected.as_slice() {
-            return Ok((*only).clone());
         }
         match self.running()?.as_slice() {
             [only] => Ok(only.clone()),
@@ -453,10 +451,9 @@ impl Fleet {
     }
 
     /// A client's events, also those of one that has ended.
-    fn client_events(&mut self, arguments: &Node) -> Result<Node, String> {
-        let id = self.which(arguments)?;
-        let trouble = self.client(&id).err();
-        match self.clients.get(&id) {
+    fn client_events(&mut self, id: &str, arguments: &Node) -> Result<Node, String> {
+        let trouble = self.client(id).err();
+        match self.clients.get(id) {
             Some(adapter) => Ok(told(&adapter.kept, trouble.as_deref(), arguments)),
             None => Err(trouble.unwrap_or_default()),
         }
@@ -478,15 +475,22 @@ impl Fleet {
                 .ok_or_else(|| format!("the launcher has no tool {name}, or does not allow it"))?;
             return self.ask_launcher(&method, arguments);
         }
-        if name == "events" {
-            return self.client_events(arguments);
-        }
-        let Some(method) = method_of(name) else {
+        let method = method_of(name).filter(|_| name != "events");
+        if method.is_none() && name != "events" {
             return Err(format!("no tool {name}"));
-        };
+        }
         let id = self.which(arguments)?;
-        self.client(&id)?
-            .call(method.name, &without_client(arguments))
+        let answer = match method {
+            Some(method) => self
+                .client(&id)
+                .and_then(|client| client.call(method.name, &without_client(arguments))),
+            None => self.client_events(&id, arguments),
+        };
+        // Who it was, always: the caller may not have named it.
+        match answer {
+            Ok(result) => Ok(object([("client", text(&id)), ("result", result)])),
+            Err(why) => Err(format!("{id}: {why}")),
+        }
     }
 }
 

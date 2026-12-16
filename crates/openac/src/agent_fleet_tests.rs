@@ -241,9 +241,13 @@ fn a_game_tool_goes_to_its_client_and_finds_it_again_after_a_restart() {
         "both are told of: {which}"
     );
     let state = use_tool(&mut fleet, "state", r#"{"client":"World/alpha"}"#);
-    assert_eq!(state, r#"{"who":"first","asked":{}}"#);
-    // One is connected: it need not be named.
-    assert_eq!(use_tool(&mut fleet, "state", "{}"), state);
+    assert_eq!(
+        state,
+        r#"{"client":"World/alpha","result":{"who":"first","asked":{}}}"#
+    );
+    // One is connected, two run: still nobody guesses.
+    let which = use_tool(&mut fleet, "state", "{}");
+    assert!(which.starts_with("error: several"), "{which}");
     // It restarts: another address.
     *alpha.lock().unwrap() = Some(client("second"));
     let lost = use_tool(&mut fleet, "stop", r#"{"client":"World/alpha"}"#);
@@ -254,7 +258,7 @@ fn a_game_tool_goes_to_its_client_and_finds_it_again_after_a_restart() {
     let events = use_tool(&mut fleet, "events", r#"{"client":"World/alpha"}"#);
     assert!(events.contains("bridge.reconnected"), "{events}");
     let beta = use_tool(&mut fleet, "state", r#"{"client":"World/beta"}"#);
-    assert_eq!(beta, "error: the client is not running");
+    assert_eq!(beta, "error: World/beta: the client is not running");
     let _ = std::fs::remove_dir_all(folder);
 }
 
@@ -262,7 +266,10 @@ fn a_game_tool_goes_to_its_client_and_finds_it_again_after_a_restart() {
 fn the_only_running_client_need_not_be_named() {
     let alpha = Arc::new(Mutex::new(Some(client("only"))));
     let (mut fleet, folder) = fleet("only", launcher(alpha, &["World/alpha"]));
-    assert!(use_tool(&mut fleet, "state", "{}").contains("only"));
+    let said = use_tool(&mut fleet, "state", "{}");
+    assert!(said.contains(r#""client":"World/alpha""#) && said.contains("only"));
+    let said = use_tool(&mut fleet, "events", "{}");
+    assert!(said.contains(r#""client":"World/alpha""#), "{said}");
     let _ = std::fs::remove_dir_all(folder);
     let (mut none, folder) = self::fleet("none", launcher(Arc::default(), &[]));
     let said = use_tool(&mut none, "state", "{}");
@@ -322,4 +329,25 @@ fn the_launcher_and_the_client_mean_the_same_variables() {
             Some(access.name())
         );
     }
+}
+
+/// The row a restart has down is still a client someone may mean.
+#[test]
+fn a_client_that_is_restarting_is_not_forgotten() {
+    let alpha = Arc::new(Mutex::new(Some(client("other"))));
+    let inner = launcher(alpha, &["World/alpha"]);
+    let answers: Answers = Arc::new(move |method, params| {
+        if method == "clients" {
+            return Some(
+                r#"[{"id":"World/alpha","state":"running","underway":null},
+                    {"id":"World/beta","state":"stopped","underway":"restart"}]"#
+                    .replace('\n', " "),
+            );
+        }
+        inner(method, params)
+    });
+    let (mut fleet, folder) = fleet("restarting", answers);
+    let said = use_tool(&mut fleet, "state", "{}");
+    assert!(said.contains("World/alpha, World/beta"), "{said}");
+    let _ = std::fs::remove_dir_all(folder);
 }
