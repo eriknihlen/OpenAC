@@ -38,7 +38,7 @@ const DID_NOT_END: &str = "The client did not end; it is not started again.";
 
 /// How often a started client's status file is read while the restart waits
 /// for it to log in (a file tells nobody that it grew).
-const STATUS_POLL: Duration = Duration::from_millis(250);
+pub(super) const STATUS_POLL: Duration = Duration::from_millis(250);
 /// How long the process's end may take to be published once the stop
 /// returned: the watcher looks every few milliseconds.
 const END_PATIENCE: Duration = Duration::from_secs(30);
@@ -136,7 +136,7 @@ pub(super) fn restarting_capability(hold: &LauncherCapability) -> LauncherCapabi
 }
 
 /// What one look found.
-enum Look<T> {
+pub(super) enum Look<T> {
     Done(T),
     /// Look again at the next change, or after this long.
     Wait(Duration),
@@ -365,7 +365,7 @@ impl LauncherOrchestrator {
 
     /// Looks, and looks again at every state change, until `look` is done
     /// or the restart was cancelled.
-    fn follow<T>(
+    pub(super) fn follow<T>(
         &self,
         cancel: &CancelToken,
         mut look: impl FnMut() -> Result<Look<T>, OrchestratorError>,
@@ -430,7 +430,10 @@ impl LauncherOrchestrator {
     }
 
     /// The session as it is now; an error when it was cleared away.
-    fn session_now(&self, session_id: &str) -> Result<LauncherSessionSnapshot, OrchestratorError> {
+    pub(super) fn session_now(
+        &self,
+        session_id: &str,
+    ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
         self.snapshot()?
             .sessions
             .into_iter()

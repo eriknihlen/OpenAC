@@ -222,6 +222,16 @@ impl LauncherSessionSnapshot {
     pub fn is_process_or_start_active(&self) -> bool {
         self.startup_in_flight || self.has_live_process.unwrap_or_else(|| self.is_active())
     }
+
+    /// What a row says of its newest session, running or ended: why it
+    /// failed, when it did.
+    pub fn row_status(&self) -> &str {
+        if self.not_responding && self.is_process_or_start_active() {
+            // Before an older error.
+            return "Not responding";
+        }
+        self.error.as_deref().unwrap_or(&self.status)
+    }
 }
 
 /// Everything the window shows.

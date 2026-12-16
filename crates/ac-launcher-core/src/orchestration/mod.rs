@@ -8,6 +8,7 @@ mod ending;
 mod executables;
 mod exit_reason;
 mod orchestrator;
+mod refresh;
 mod relaunch;
 mod restart;
 mod snapshot;

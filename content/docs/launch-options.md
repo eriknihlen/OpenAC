@@ -514,7 +514,7 @@ session per account at a time); every request, row and event calls it
 | Access | Methods |
 |---|---|
 | `read` | `bridge.info`, `launcher.status`, `launcher.log`, `operations`, `events.subscribe`, `events.unsubscribe`, `clients`, `client.status`, `client.log`, `servers`, `servers.known`, `accounts`, `profiles`, `plugins`, `plugins.catalog`, `settings`, `updates` |
-| `act` | `client.start`, `client.stop`, `client.restart`, `client.window`, `client.connect`, `client.send`, `client.check`, `clients.play_checked`, `clients.stop_all`, `clients.cancel_starts`, `profile.select`, `servers.check`, `plugins.refresh`, `updates.check` |
+| `act` | `client.start`, `client.stop`, `client.restart`, `client.refresh_characters`, `client.window`, `client.connect`, `client.send`, `client.check`, `clients.play_checked`, `clients.stop_all`, `clients.cancel_starts`, `profile.select`, `servers.check`, `plugins.refresh`, `updates.check` |
 | `manage` | `server.add`, `server.edit`, `server.remove`, `account.add`, `account.edit`, `account.remove`, `account.plugins`, `account.select`, `character.options`, `character.remove`, `logon_commands`, `logon_commands.set`, `profile.create`, `profile.delete`, `plugin.install`, `plugin.update`, `plugin.remove`, `plugin.channel`, `settings.set`, `update.install`, `update.cancel`, `files.verify` |
 
 - Every action answers `{"ok", "status", "notice"}`. Long work (`started`,
@@ -524,9 +524,12 @@ session per account at a time); every request, row and event calls it
 - `events.subscribe` starts `event` notifications `{"seq", "t", "kind",
   "data"}`: `client.changed` (a row as `clients` lists it), `client.removed`
   and `operation.finished`.
-- A new account has no saved characters. `client.start` with `windowed: true`
-  and no `character` logs in to the character screen, which saves them;
-  `accounts` then lists them.
+- A row's `status` is the line the window shows: what the client is doing, or
+  why the newest one ended when it failed.
+- A new account has no saved characters. `client.refresh_characters` logs in
+  once, saves the characters the server lists and logs out; `accounts` then
+  lists them. `client.start` without a character opens the character screen,
+  which needs a window.
 - `client.restart` logs the client out, waits out the server's hold on the
   account (30 s after an end that was no clean logout), starts the same
   character with or without a window as it was, and tries again after the

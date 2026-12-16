@@ -580,10 +580,18 @@ fn a_client_that_cannot_be_played_yet_is_told_of_and_not_connected_to() {
             r#""state":"stopped","underway":null"#,
             "launcher_client_start",
         ),
+        (
+            r#""state":"stopped","underway":null,"status":"The account is in use.""#,
+            "(The account is in use.)",
+        ),
         (r#""state":"stopped","underway":"start""#, "is starting"),
         (r#""state":"starting","underway":null"#, "try again"),
         (r#""state":"stopping","underway":"stop""#, "logging out"),
         (r#""state":"stopped","underway":"restart""#, "restarting"),
+        (
+            r#""state":"stopped","underway":"refresh_characters""#,
+            "being read",
+        ),
     ] {
         *row.lock().unwrap() = doing.to_owned();
         for _ in 0..3 {

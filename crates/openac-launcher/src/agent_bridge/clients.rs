@@ -21,7 +21,7 @@ use ac_launcher_core::orchestration::{
     AgentConnection, LauncherAccountSnapshot, LauncherActivityKind, LauncherActivityState,
     LauncherSessionSnapshot, LauncherSessionStop, LauncherStateSnapshot, OrchestratorError,
 };
-use ac_launcher_core::profiles::{ClientAgentAccess, LaunchMode};
+use ac_launcher_core::profiles::{ClientAgentAccess, LaunchMode, same_account};
 use ac_launcher_core::window::console::SessionConsole;
 use ac_launcher_core::window::{GRACEFUL_STOP_TIMEOUT, LauncherWindow, Orchestration};
 
@@ -162,7 +162,17 @@ impl Row<'_> {
             ),
             (
                 "status",
-                text(session.map_or(self.account.activity_status.as_str(), |s| s.status.as_str())),
+                // As the window's row: also why the newest one ended. A
+                // character refresh is no session of the row's.
+                text(match self.session {
+                    Some(session)
+                        if session.is_process_or_start_active()
+                            || !self.account.has_running_activity =>
+                    {
+                        session.row_status()
+                    }
+                    _ => self.account.activity_status.as_str(),
+                }),
             ),
             (
                 "not_responding",
@@ -404,6 +414,7 @@ impl Hub {
             "client.start" => self.start(&row, args, connection),
             "client.stop" => Ok(self.stop(&row, connection)),
             "client.restart" => Ok(self.restart(&row, connection)),
+            "client.refresh_characters" => Ok(self.refresh_characters(&row, connection)),
             "client.window" => Ok(self.window_switch(&row, args.flag("open").unwrap_or(true))),
             "client.connect" => Ok(self.connect(&row)),
             "client.send" => self.send(&row, args.needed("line")),
@@ -489,6 +500,12 @@ impl Hub {
 
     fn stop(self: &Arc<Self>, row: &Row<'_>, connection: u64) -> Node {
         let orchestrator = Arc::clone(&self.launcher.orchestrator);
+        if let Some(("refresh_characters", session)) = self
+            .underway(&row.id)
+            .and_then(|(_, action)| Some((action, self.refreshing(row)?)))
+        {
+            return self.stop_session(&row.id, session, connection);
+        }
         if row.live_session().is_none() {
             let (server, account) = (row.server.to_owned(), row.account.account_name.clone());
             // Without the window its relaunches do not run either.
@@ -520,7 +537,6 @@ impl Hub {
     }
 
     fn stop_running(self: &Arc<Self>, row: &Row<'_>, connection: u64) -> Node {
-        let orchestrator = Arc::clone(&self.launcher.orchestrator);
         let Some(session) = row.live_session() else {
             return verdict(true, "stopped", "the client is not running");
         };
@@ -530,10 +546,14 @@ impl Hub {
                 [("operation", integer(id))],
             );
         }
-        let session_id = session.session_id.clone();
+        self.stop_session(&row.id, session.session_id.clone(), connection)
+    }
+
+    fn stop_session(self: &Arc<Self>, client: &str, session_id: String, connection: u64) -> Node {
+        let orchestrator = Arc::clone(&self.launcher.orchestrator);
         self.thread_operation(
             "stop",
-            Some(&row.id),
+            Some(client),
             connection,
             (
                 "stopping",
@@ -637,6 +657,53 @@ impl Hub {
                 Err(OrchestratorError::Cancelled) => {
                     Err("stopped meanwhile; the client stays down".into())
                 }
+                Err(error) => Err(error.to_string()),
+            },
+        )
+    }
+
+    /// The session that reads the account's characters now.
+    fn refreshing(&self, row: &Row<'_>) -> Option<String> {
+        let state = self.state().ok()?;
+        state
+            .sessions
+            .into_iter()
+            .find(|session| {
+                session.kind == LauncherActivityKind::Probe
+                    && session.is_process_or_start_active()
+                    && session.server_name == row.server
+                    && same_account(&session.account_name, &row.account.account_name)
+            })
+            .map(|session| session.session_id)
+    }
+
+    fn refresh_characters(self: &Arc<Self>, row: &Row<'_>, connection: u64) -> Node {
+        if let Some((_, action)) = self.underway(&row.id) {
+            return busy(action);
+        }
+        if row.account.has_running_activity || row.is_running() {
+            return verdict(
+                false,
+                "running",
+                "the client runs, which has saved the account's characters already",
+            );
+        }
+        let orchestrator = Arc::clone(&self.launcher.orchestrator);
+        let (server, account) = (row.server.to_owned(), row.account.account_name.clone());
+        self.thread_operation(
+            "refresh_characters",
+            Some(&row.id),
+            connection,
+            (
+                "started",
+                "logging in to read the characters; operation.finished reports the end, then \
+                 accounts lists them",
+            ),
+            move || match orchestrator.refresh_characters(&server, &account, GRACEFUL_STOP_TIMEOUT)
+            {
+                Ok(0) => Ok("the account has no characters on this server yet".into()),
+                Ok(count) => Ok(format!("{count} saved; accounts lists them")),
+                Err(OrchestratorError::Cancelled) => Err("stopped meanwhile".into()),
                 Err(error) => Err(error.to_string()),
             },
         )

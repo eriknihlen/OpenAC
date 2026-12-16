@@ -57,6 +57,10 @@ const NOT_OFFERED: &[&str] = &[
     "client.connect",
 ];
 
+/// What is under way on a client that only logs in to list its characters:
+/// nothing can be played in it.
+const REFRESHING: &str = "refresh_characters";
+
 /// Before [`INSTRUCTIONS`], for the launcher and all its clients.
 const FLEET_INSTRUCTIONS: &str = "Runs the OpenAC launcher (Asheron's Call) and plays in the \
     clients it starts. First `launcher_clients`: each saved account is a client \
@@ -332,7 +336,7 @@ impl Fleet {
             .iter()
             .filter(|row| {
                 text_of(member(row, "state")) != Some("stopped")
-                    || text_of(member(row, "underway")).is_some()
+                    || text_of(member(row, "underway")).is_some_and(|action| action != REFRESHING)
             })
             .filter_map(|row| text_of(member(row, "client")).map(str::to_owned))
             .collect())
@@ -370,12 +374,22 @@ impl Fleet {
             return Err("no such client: launcher_clients lists them".into());
         };
         let state = text_of(member(row, "state")).unwrap_or_default();
+        let status = text_of(member(row, "status")).unwrap_or_default();
         Err(match (state, text_of(member(row, "underway"))) {
             ("stopped" | "stopping", Some("restart")) => {
                 "it is restarting, which can take a minute: try again in a moment"
             }
             ("starting", _) | ("stopped", Some("start")) => "it is starting: try again in a moment",
+            (_, Some(REFRESHING)) => {
+                "its characters are being read: launcher_client_start starts it after that"
+            }
             ("stopping", _) => "it is logging out: launcher_client_start starts it again",
+            // With why, when it ended by itself.
+            ("stopped", _) if !matches!(status, "" | "Idle") => {
+                return Err(format!(
+                    "it is not running ({status}): launcher_client_start starts it"
+                ));
+            }
             ("stopped", _) => "it is not running: launcher_client_start starts it",
             _ => return Ok(()),
         }

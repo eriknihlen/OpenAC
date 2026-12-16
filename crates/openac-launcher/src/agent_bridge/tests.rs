@@ -175,6 +175,12 @@ impl Clients {
         lock(&lock(&self.processes)[n - 1].lines).clone()
     }
 
+    /// Client `n` logs out by itself.
+    fn log_out(&self, n: usize) {
+        let process = Arc::clone(&lock(&self.processes)[n - 1]);
+        process.stop(Duration::ZERO).unwrap();
+    }
+
     /// Client `n` ends because the server says its account is in use.
     fn refuse(&self, n: usize) {
         self.tell(
@@ -1092,6 +1098,28 @@ fn a_client_is_started_watched_and_stopped() {
 }
 
 #[test]
+fn a_row_says_why_its_client_ended() {
+    let rig = Rig::new();
+    let running = rig.bridge(ACT, 30);
+    let mut connection = running.signed_in();
+    let alpha = r#"{"client":"World/alpha"}"#;
+    let status = |connection: &mut Connection| {
+        let rows = connection.call("clients", "{}");
+        let row = named(at(&rows, &["result"]).unwrap(), "client", "World/alpha");
+        assert_eq!(text_at(row, &["state"]), Some("stopped"));
+        text_at(row, &["status"]).unwrap().to_owned()
+    };
+    assert_eq!(status(&mut connection), "Idle");
+    connection.done("client.start", alpha, "started");
+    rig.clients.refuse(1);
+    let why = status(&mut connection);
+    assert!(why.contains("in use"), "{why}");
+    eventually(|| {
+        rig.on_window(|window| window.row("alpha", "World").unwrap().status.clone()) == why
+    });
+}
+
+#[test]
 fn a_start_takes_only_the_accounts_own_characters() {
     let rig = Rig::new();
     let running = rig.bridge(ACT, 30);
@@ -1130,10 +1158,7 @@ fn a_new_accounts_characters_are_had_by_doing_as_told() {
     connection.call("events.subscribe", "{}");
     let says = |answer: &Node| {
         let notice = text_at(answer, &["result", "notice"]).unwrap().to_owned();
-        assert!(
-            notice.contains("client.start with windowed true and no character"),
-            "{notice}"
-        );
+        assert!(notice.contains("client.refresh_characters"), "{notice}");
     };
     let added = format!(r#"{{"server":"World","account":"gamma","password":"{PASSWORD}"}}"#);
     says(&connection.done("account.add", &added, "done"));
@@ -1147,11 +1172,10 @@ fn a_new_accounts_characters_are_had_by_doing_as_told() {
     }
     assert_eq!(rig.clients.started(), 0);
 
-    connection.done(
-        "client.start",
-        r#"{"client":"World/gamma","windowed":true}"#,
-        "started",
-    );
+    let gamma = r#"{"client":"World/gamma"}"#;
+    let reading = connection.done("client.refresh_characters", gamma, "started");
+    eventually(|| rig.clients.started() == 1);
+    connection.done("client.start", gamma, "busy");
     rig.clients.tell(
         1,
         StatusEventKind::CharacterList {
@@ -1164,17 +1188,54 @@ fn a_new_accounts_characters_are_had_by_doing_as_told() {
             }],
         },
     );
+    rig.clients.log_out(1);
+    let end = connection.end_of(&reading);
+    assert_eq!(bool_at(&end, &["params", "data", "ok"]), Some(true));
     let accounts = connection.call("accounts", "{}");
     let gamma = named(at(&accounts, &["result"]).unwrap(), "client", "World/gamma");
     assert!(to_line(gamma).contains(r#""name":"Dia""#), "{gamma:?}");
-    let stopping = connection.done("client.stop", r#"{"client":"World/gamma"}"#, "stopping");
-    connection.end_of(&stopping);
-    eventually(|| !rig.on_window(|window| window.row("gamma", "World").unwrap().is_active()));
+    eventually(|| {
+        rig.on_window(|window| {
+            let row = window.row("gamma", "World").unwrap();
+            row.character_choices.iter().any(|name| name == "Dia")
+        })
+    });
     connection.done(
         "client.start",
         r#"{"client":"World/gamma","character":"Dia","windowed":false}"#,
         "started",
     );
+}
+
+#[test]
+fn reading_characters_says_why_it_failed_and_gives_way_to_a_stop() {
+    let rig = Rig::new();
+    let running = rig.bridge(ACT, 30);
+    let mut connection = running.signed_in();
+    connection.call("events.subscribe", "{}");
+    let alpha = r#"{"client":"World/alpha"}"#;
+    let reading = connection.done("client.refresh_characters", alpha, "started");
+    eventually(|| rig.clients.started() == 1);
+    rig.clients.refuse(1);
+    let end = connection.end_of(&reading);
+    assert_eq!(bool_at(&end, &["params", "data", "ok"]), Some(false));
+    assert!(to_line(&end).contains("in use"), "{end:?}");
+
+    for (stop, params) in [("client.stop", alpha), ("clients.stop_all", "{}")] {
+        let before = rig.clients.started();
+        let reading = connection.done("client.refresh_characters", alpha, "started");
+        eventually(|| rig.clients.started() == before + 1);
+        let stopping = connection.done(stop, params, "stopping");
+        let end = connection.end_of(&reading);
+        assert_eq!(bool_at(&end, &["params", "data", "ok"]), Some(false));
+        assert!(to_line(&end).contains("stopped meanwhile"), "{end:?}");
+        // The stop is work of its own, over a moment before or after.
+        connection.end_of(&stopping);
+    }
+    // One that plays has saved them already.
+    let beta = r#"{"client":"World/beta"}"#;
+    connection.done("client.start", beta, "started");
+    connection.done("client.refresh_characters", beta, "running");
 }
 
 #[test]
