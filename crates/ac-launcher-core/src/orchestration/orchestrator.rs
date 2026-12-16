@@ -20,6 +20,7 @@ use super::capabilities::{LauncherCapability, LauncherPlatformCapabilities};
 use super::ending::{self, LauncherSessionEnding, exit_code_text};
 use super::executables::LauncherExecutableSet;
 use super::exit_reason::{ClientExit, describe_client_exit};
+use super::restart::{Changes, RESTARTING, Restart, restarting_capability};
 use super::snapshot::{
     LauncherAccountSnapshot, LauncherActivityKind, LauncherActivityState,
     LauncherCharacterSnapshot, LauncherServerSnapshot, LauncherSessionSnapshot,
@@ -150,7 +151,7 @@ impl std::fmt::Debug for OrchestratorParts {
 /// `launch`, `probe` and `stop_session` block until their process work is
 /// done, so a window calls them from a worker.
 pub struct LauncherOrchestrator {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
 }
 
 impl std::fmt::Debug for LauncherOrchestrator {
@@ -162,7 +163,7 @@ impl std::fmt::Debug for LauncherOrchestrator {
     }
 }
 
-struct Inner {
+pub(super) struct Inner {
     gate: Mutex<State>,
     paths: PathSet,
     executables: LauncherExecutableSet,
@@ -174,12 +175,13 @@ struct Inner {
     barrier: UpdateSessionBarrier,
     clock: Clock,
     listeners: Mutex<Vec<StateChangedListener>>,
+    pub(super) changes: Changes,
     next_serial: AtomicU64,
 }
 
-struct State {
+pub(super) struct State {
     store: LauncherProfileStore,
-    activities: Vec<Activity>,
+    pub(super) activities: Vec<Activity>,
     install_record: Option<LauncherInstallRecord>,
     installation_status: String,
     plugin_catalog: Option<Arc<PluginCatalog>>,
@@ -188,7 +190,9 @@ struct State {
     /// When sessions cleared from the list ended uncleanly, by server and
     /// account: the server may hold the account whether or not the session
     /// is still listed.
-    cleared_holds: Vec<(String, String, SystemTime)>,
+    pub(super) cleared_holds: Vec<(String, String, SystemTime)>,
+    /// The accounts being restarted: each is its restart's until that ends.
+    pub(super) restarts: Vec<Restart>,
     disposed: bool,
 }
 
@@ -222,13 +226,13 @@ impl Completion {
 /// One session or refresh. Identified internally by a serial number, so a
 /// late callback for a removed activity never reaches a newer one that
 /// reuses its session id.
-struct Activity {
+pub(super) struct Activity {
     serial: u64,
-    session_id: String,
-    kind: LauncherActivityKind,
-    server_name: String,
-    account_name: String,
-    character_name: Option<String>,
+    pub(super) session_id: String,
+    pub(super) kind: LauncherActivityKind,
+    pub(super) server_name: String,
+    pub(super) account_name: String,
+    pub(super) character_name: Option<String>,
     launch_mode: Option<LaunchMode>,
     created_at: SystemTime,
     state: LauncherActivityState,
@@ -278,7 +282,7 @@ struct Activity {
     /// The start (configuration, process creation) still runs.
     startup_in_flight: bool,
     /// The game window as the client reports it, and a pending switch.
-    window: LauncherSessionWindow,
+    pub(super) window: LauncherSessionWindow,
     /// When the pending switch was sent.
     window_switch_sent_at: Option<SystemTime>,
 }
@@ -286,8 +290,17 @@ struct Activity {
 impl Activity {
     /// Owns the account: not ended, or its start still runs, or its process
     /// still lives (an early exit report does not free the account).
-    fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         !self.is_terminal() || self.startup_in_flight || self.has_live_process()
+    }
+
+    /// Over, and how is known as far as the launcher sees it: a process that
+    /// ran was seen to end, not only found gone.
+    pub(super) fn is_end_known(&self) -> bool {
+        !self.is_active()
+            && (self.state != LauncherActivityState::Exited
+                || self.process_exited
+                || self.host_reported_exit)
     }
 
     /// Ended, failed or cancelled.
@@ -596,7 +609,7 @@ fn find_character<'a>(
         })
 }
 
-fn find_active<'a>(
+pub(super) fn find_active<'a>(
     activities: &'a [Activity],
     server_name: &str,
     account_name: &str,
@@ -716,6 +729,7 @@ impl LauncherOrchestrator {
                 plugin_catalog: None,
                 closing: false,
                 cleared_holds: Vec::new(),
+                restarts: Vec::new(),
                 disposed: false,
             }),
             paths,
@@ -738,6 +752,7 @@ impl LauncherOrchestrator {
             barrier,
             clock: parts.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
             listeners: Mutex::new(Vec::new()),
+            changes: Changes::default(),
             next_serial: AtomicU64::new(1),
         };
         Self {
@@ -830,12 +845,7 @@ impl LauncherOrchestrator {
                 active.kind.lower_name()
             )));
         }
-        Ok(self.inner.reconnect_hold(
-            &state.activities,
-            &state.cleared_holds,
-            server_name,
-            account_name,
-        ))
+        Ok(self.inner.start_hold(&state, server_name, account_name))
     }
 
     /// [`account_launch_capability`](Self::account_launch_capability) for
@@ -861,12 +871,8 @@ impl LauncherOrchestrator {
                         active.kind.lower_name()
                     ))
                 } else {
-                    self.inner.reconnect_hold(
-                        &state.activities,
-                        &state.cleared_holds,
-                        &server.name,
-                        &account.account,
-                    )
+                    self.inner
+                        .start_hold(&state, &server.name, &account.account)
                 };
                 result.insert((server.name.clone(), account.account.clone()), capability);
             }
@@ -897,6 +903,9 @@ impl LauncherOrchestrator {
         }
         if state.closing {
             return Ok(LauncherCapability::unavailable(LAUNCHER_CLOSING));
+        }
+        if state.restart_of(server_name, account_name).is_some() {
+            return Ok(LauncherCapability::unavailable(RESTARTING));
         }
         Ok(
             match find_active(&state.activities, server_name, account_name) {
@@ -1294,6 +1303,27 @@ impl LauncherOrchestrator {
         mode: LaunchMode,
         cancel: &CancelToken,
     ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
+        self.launch_for(
+            server_name,
+            account_name,
+            character_name,
+            mode,
+            cancel,
+            None,
+        )
+    }
+
+    /// [`launch`](Self::launch), for the restart `restart` when it has the
+    /// account: nobody else starts on it then.
+    pub(super) fn launch_for(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        character_name: Option<&str>,
+        mode: LaunchMode,
+        cancel: &CancelToken,
+        restart: Option<u64>,
+    ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
         let capability = self.launch_capability(mode)?;
         if !capability.is_available {
             return Err(OrchestratorError::Operation(
@@ -1311,6 +1341,12 @@ impl LauncherOrchestrator {
             }
             if find_active(&state.activities, server_name, account_name).is_some() {
                 return Err(OrchestratorError::Operation(ALREADY_RUNNING.into()));
+            }
+            if state
+                .restart_of(server_name, account_name)
+                .is_some_and(|running| Some(running.id()) != restart)
+            {
+                return Err(OrchestratorError::Operation(RESTARTING.into()));
             }
             // Every start obeys the hold: the window's, automatic relaunch's
             // and the control endpoint's.
@@ -1551,7 +1587,8 @@ impl LauncherOrchestrator {
 
     /// Stops a session: cancels a start still running and stops the
     /// process, waiting up to `timeout` before killing it. Blocks until the
-    /// supervisor is done.
+    /// supervisor is done. A restart under way on its account ends too: what
+    /// was stopped stays down.
     pub fn stop_session(
         &self,
         session_id: &str,
@@ -1559,6 +1596,26 @@ impl LauncherOrchestrator {
         cancel: &CancelToken,
     ) -> Result<(), OrchestratorError> {
         require_text(session_id, "sessionId")?;
+        let account = self
+            .inner
+            .state()?
+            .activities
+            .iter()
+            .find(|activity| activity.session_id == session_id)
+            .map(|activity| (activity.server_name.clone(), activity.account_name.clone()));
+        if let Some((server, account)) = account {
+            self.cancel_restart(&server, &account);
+        }
+        self.stop_process_of(session_id, timeout, cancel)
+    }
+
+    /// The stop itself, the player's or a restart's.
+    pub(super) fn stop_process_of(
+        &self,
+        session_id: &str,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<(), OrchestratorError> {
         let (supervisor, start_cancellation) = {
             let mut state = self.inner.state()?;
             let now = (self.inner.clock)();
@@ -1702,9 +1759,14 @@ impl LauncherOrchestrator {
 
     /// Refuses every new session or refresh from now on (the launcher is
     /// closing): the window's, automatic relaunch's and the control
-    /// endpoint's. Running sessions are left to their stops.
+    /// endpoint's; restarts under way end. Running sessions are left to
+    /// their stops.
     pub fn close_to_new_sessions(&self) -> Result<(), OrchestratorError> {
-        self.inner.state()?.closing = true;
+        {
+            let mut state = self.inner.state()?;
+            state.closing = true;
+            state.cancel_restarts();
+        }
         self.inner.raise_state_changed();
         Ok(())
     }
@@ -1720,8 +1782,10 @@ impl LauncherOrchestrator {
                 return;
             }
             state.disposed = true;
+            state.cancel_restarts();
             std::mem::take(&mut state.activities)
         };
+        self.inner.changes.raise();
         std::thread::scope(|scope| {
             for activity in activities {
                 // One thread per session, so they stop at once; when no
@@ -1830,7 +1894,16 @@ fn account_snapshot(
 }
 
 impl Inner {
-    fn state(&self) -> Result<MutexGuard<'_, State>, OrchestratorError> {
+    /// The state, disposed or not.
+    pub(super) fn locked_state(&self) -> MutexGuard<'_, State> {
+        lock(&self.gate)
+    }
+
+    pub(super) fn next_serial(&self) -> u64 {
+        self.next_serial.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn state(&self) -> Result<MutexGuard<'_, State>, OrchestratorError> {
         let state = lock(&self.gate);
         if state.disposed {
             return Err(OrchestratorError::Disposed);
@@ -1838,7 +1911,8 @@ impl Inner {
         Ok(state)
     }
 
-    fn raise_state_changed(&self) {
+    pub(super) fn raise_state_changed(&self) {
+        self.changes.raise();
         let listeners = lock(&self.listeners).clone();
         for listener in listeners {
             listener();
@@ -1857,7 +1931,7 @@ impl Inner {
         status: &str,
     ) -> Activity {
         Activity {
-            serial: self.next_serial.fetch_add(1, Ordering::Relaxed),
+            serial: self.next_serial(),
             session_id,
             kind,
             server_name,
@@ -1915,9 +1989,29 @@ impl Inner {
         Ok(session_id)
     }
 
+    /// Whether an idle account may start now, for anyone but the restart
+    /// that has it.
+    fn start_hold(
+        &self,
+        state: &State,
+        server_name: &str,
+        account_name: &str,
+    ) -> LauncherCapability {
+        let hold = self.reconnect_hold(
+            &state.activities,
+            &state.cleared_holds,
+            server_name,
+            account_name,
+        );
+        match state.restart_of(server_name, account_name) {
+            Some(_) => restarting_capability(&hold),
+            None => hold,
+        }
+    }
+
     /// Unavailable while the last session for the account ended without a
     /// clean logout less than [`SERVER_SESSION_HOLD`] ago.
-    fn reconnect_hold(
+    pub(super) fn reconnect_hold(
         &self,
         activities: &[Activity],
         cleared: &[(String, String, SystemTime)],

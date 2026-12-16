@@ -8,6 +8,7 @@ mod executables;
 mod exit_reason;
 mod orchestrator;
 mod relaunch;
+mod restart;
 mod snapshot;
 mod stop_gate;
 
@@ -30,6 +31,7 @@ pub use relaunch::{
     MAXIMUM_RELAUNCH_DELAY_SECONDS, MINIMUM_RELAUNCH_DELAY_SECONDS, MonotonicClock,
     RelaunchAttempt, RelaunchDelayOutOfRange,
 };
+pub use restart::RESTARTING;
 pub use snapshot::{
     LauncherAccountSnapshot, LauncherActivityKind, LauncherActivityState,
     LauncherCharacterSnapshot, LauncherServerSnapshot, LauncherSessionSnapshot,
