@@ -1478,9 +1478,13 @@ impl WalkController {
     }
 
     /// Ends the request under way, stopping the moves its walk began, on
-    /// the next tick.
+    /// the next tick. One no tick has taken up yet is over now: nothing
+    /// else would say so, and its report would stay at planning.
     pub fn stop(&mut self) {
-        self.incoming = None;
+        if self.incoming.take().is_some() {
+            self.report.state = WalkState::Stopped;
+            self.report.reason = "stopped".to_owned();
+        }
         self.stop_incoming = true;
     }
 

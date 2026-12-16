@@ -1170,6 +1170,20 @@ fn stopping_a_walk_ends_it_and_stops_its_moves() {
     assert!(!h.walk.is_busy());
 }
 
+/// Asked for and stopped before the next tick, a walk never begins; it must
+/// not read as planning for ever.
+#[test]
+fn a_walk_stopped_before_it_was_taken_up_reads_stopped() {
+    let mut h = harness(&[(TARGET, v(40.0, 150.0, 0.0))]);
+    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+    h.walk.stop();
+    assert!(!h.walk.is_busy());
+    assert_eq!(h.report().state, WalkState::Stopped);
+    h.run(1.0);
+    assert_eq!(h.report().state, WalkState::Stopped);
+    assert!(!h.body.borrow().travelling());
+}
+
 #[test]
 fn what_is_left_is_measured_to_where_the_object_stands_when_the_walk_ends() {
     let mut h = harness(&[(TARGET, v(40.0, 150.0, 0.0))]);
