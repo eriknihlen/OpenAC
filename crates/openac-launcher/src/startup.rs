@@ -464,6 +464,7 @@ impl Prepared {
             classic_migration: Some(ClassicMigrationDialog::new(
                 paths.vtank_profiles_directory(),
             )),
+            agent_access: None,
         });
         window.initialize();
         window.self_update_notice = self.self_update_notice;

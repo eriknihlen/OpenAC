@@ -14,18 +14,22 @@ use super::accounts::{
     AccountGroup, AccountServerRow, CHARACTER_SELECT, ProfileFilterChip, RowLaunchMode,
 };
 use super::add_server::AddServerDialog;
+use super::agent::{AgentWaits, WindowCall, WindowCaller, tell_all};
+use super::agent_access::{AgentAccessPanel, AgentAccessParts};
 use super::classic_migration::ClassicMigrationDialog;
 use super::closing::LauncherClosing;
 use super::console::SessionConsole;
 use super::first_run::FirstRunSetup;
 use super::icon::{PluginIcon, decode_icon};
-use super::install_dialog::{InstallDialogRequest, PluginCharacterOption};
+use super::install_dialog::{InstallDialogRequest, PluginCharacterOption, PluginInstallDialog};
+use super::plugin_requests::{
+    self, FoundManifest, ManifestFetch, RepositoryPlugins, fetch_plugin_manifest, is_listed,
+    read_manifest,
+};
 use super::plugins::{
     PluginCheckOutcome, PluginComposition, PluginFeedState, PluginSingleCheckResult,
 };
-use super::plugins_panel::{
-    AddFromUrlChoice, DiscoverChannelOption, DiscoverDetails, PluginsPanel,
-};
+use super::plugins_panel::{DiscoverChannelOption, DiscoverDetails, PluginsPanel};
 use super::profile_editor::ProfileTextEditor;
 use super::profiles_dialog::{ProfileListEntry, ProfilesDialog, describe_members};
 use super::sessions::SessionRow;
@@ -45,8 +49,8 @@ use crate::plugins::{
     CLIENT_NEEDED_REFUSAL, ICON_FILE_NAME, ICON_MAXIMUM_BYTES, InstallRules, InstalledPluginInfo,
     InstalledPluginSource, PermissionDeclaration, PluginInstallResult, PluginManifest,
     PluginReleaseCandidates, PluginReleaseChannel, PluginReleaseFetchResult,
-    PluginReleaseResolution, PluginReleaseResolveResult, PluginReleaseResolver,
-    PluginRepositoryResolution, describe, github, is_built_for_csharp, is_well_formed_id,
+    PluginReleaseResolution, PluginReleaseResolveResult, PluginRepositoryResolution, describe,
+    github, is_well_formed_id,
 };
 use crate::profiles::{
     LaunchMode, LauncherCheckedAccount, LauncherCheckedAccountStore, LauncherConsoleSettings,
@@ -172,6 +176,8 @@ pub struct LauncherWindowParts {
     pub known_servers: Option<Arc<KnownServerCatalog>>,
     /// The VirindiTank and UtilityBelt import; `None` hides it.
     pub classic_migration: Option<ClassicMigrationDialog>,
+    /// The settings' Allow AI agent section; `None` hides it.
+    pub agent_access: Option<AgentAccessParts>,
 }
 
 /// Starts the staged launcher update now; true when the launcher should
@@ -188,6 +194,8 @@ impl std::fmt::Debug for LauncherWindowParts {
 
 enum Message {
     StateChanged,
+    /// Work another thread asked for (see [`WindowCaller`]).
+    Call(WindowCall),
     OperationStatus(String),
     LaunchFinished {
         launch: u64,
@@ -252,6 +260,8 @@ enum Message {
         result: Result<Vec<PermissionDeclaration>, String>,
     },
     InstallFinished(Result<PluginInstallResult, String>),
+    /// An install asked for through the API ended.
+    ReviewedInstallFinished(Result<PluginInstallResult, String>),
     AddFromUrlResolved(Result<PluginRepositoryResolution, String>),
     BetaToggled {
         id: String,
@@ -283,7 +293,7 @@ pub struct LauncherWindow {
     plugin_backend: Option<Arc<PluginComposition>>,
     server_health: Option<Arc<dyn ServerHealth>>,
     launcher_version: Option<String>,
-    client_version: Arc<dyn Fn() -> Option<ClientVersionResolution> + Send + Sync>,
+    pub(super) client_version: Arc<dyn Fn() -> Option<ClientVersionResolution> + Send + Sync>,
     apply_launcher_update: Option<ApplyLauncherUpdate>,
     shutdown_requested: bool,
 
@@ -400,7 +410,11 @@ pub struct LauncherWindow {
     /// The VirindiTank and UtilityBelt import dialog; `None` when the
     /// launcher was built without it.
     pub classic_migration: Option<ClassicMigrationDialog>,
-    known_servers: Option<Arc<KnownServerCatalog>>,
+    pub(super) known_servers: Option<Arc<KnownServerCatalog>>,
+    /// The settings' Allow AI agent section.
+    pub agent_access: Option<AgentAccessPanel>,
+    /// Who waits for the window's long work.
+    pub(super) agent_waits: AgentWaits,
     /// The import from the Thwarg launcher.
     pub thwarg_import: ThwargImportDialog,
     time_zone: LocalZone,
@@ -438,23 +452,6 @@ fn error_text(error: &OrchestratorError) -> String {
     safe_display_error(&error.to_string(), None)
 }
 
-/// Reads a plugin's `plugin.json` from its folder.
-fn read_manifest(directory: &Path) -> Option<PluginManifest> {
-    std::fs::read_to_string(directory.join("plugin.json"))
-        .ok()
-        .and_then(|text| PluginManifest::parse(&text).ok())
-}
-
-/// Why the list in effect blocks this release, if it does.
-fn block_reason(backend: &PluginComposition, manifest: &PluginManifest) -> Option<String> {
-    let version = LauncherVersion::try_parse(&manifest.version);
-    backend.current_catalog().and_then(|catalog| {
-        catalog
-            .block_reason(&manifest.id, version.as_ref())
-            .map(str::to_owned)
-    })
-}
-
 /// `0.1.0` from `0.1.0+abc`.
 fn short_version(version: &str) -> String {
     version.split('+').next().unwrap_or(version).to_owned()
@@ -469,6 +466,19 @@ pub const PLUGIN_RELEASE_WATCH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long the release watch waits after GitHub asks to slow down.
 pub const PLUGIN_RELEASE_WATCH_BACKOFF: Duration = Duration::from_secs(10 * 60);
+
+/// One row to start: account, server, character, mode.
+pub(super) type RowStart = (String, String, Option<String>, LaunchMode);
+
+/// What a row starts as it is set now.
+fn row_start(row: &AccountServerRow) -> RowStart {
+    (
+        row.account_name.clone(),
+        row.server_name.clone(),
+        row.character_name().map(str::to_owned),
+        row.mode(),
+    )
+}
 
 /// Whether `rows` (server, account pairs) hold `account` on `server`: the
 /// server exactly, the account in any case.
@@ -590,7 +600,7 @@ fn fresh_row_launch_block(
 }
 
 /// A whole number of seconds from 5 to 3600.
-fn parse_relaunch_delay(text: &str) -> Option<u32> {
+pub(super) fn parse_relaunch_delay(text: &str) -> Option<u32> {
     text.parse::<u32>().ok().filter(|seconds| {
         (MINIMUM_RELAUNCH_DELAY_SECONDS..=MAXIMUM_RELAUNCH_DELAY_SECONDS).contains(seconds)
     })
@@ -698,6 +708,8 @@ impl LauncherWindow {
             classic_migration: parts.classic_migration,
             thwarg_import: ThwargImportDialog::default(),
             known_servers: parts.known_servers,
+            agent_access: parts.agent_access.map(AgentAccessPanel::new),
+            agent_waits: AgentWaits::default(),
             time_zone: LocalZone::system(),
             client_verified: false,
             startup_initialization_complete: false,
@@ -709,6 +721,21 @@ impl LauncherWindow {
             plugin_feeds_pending: None,
             plugin_check_after_client_change: false,
         }
+    }
+
+    /// Hands work to this window from other threads.
+    pub fn caller(&self) -> WindowCaller {
+        let sender = Mutex::new(self.sender.clone());
+        let wake = Arc::clone(&self.wake);
+        WindowCaller::new(Arc::new(move |call| {
+            let sent = sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send(Message::Call(call))
+                .is_ok();
+            wake();
+            sent
+        }))
     }
 
     fn run(&self, job: impl FnOnce(Sender<Message>, Wake) + Send + 'static) {
@@ -870,6 +897,7 @@ impl LauncherWindow {
     fn apply(&mut self, message: Message) {
         match message {
             Message::StateChanged => self.refresh_from_core(),
+            Message::Call(call) => call(self),
             Message::OperationStatus(status) => self.operation_status = status,
             Message::LaunchFinished {
                 launch,
@@ -886,6 +914,17 @@ impl LauncherWindow {
                 };
                 self.last_error = (!errors.is_empty()).then(|| errors.join("\n"));
                 self.row_launches.retain(|(id, _)| *id != launch);
+                let waits = &mut self.agent_waits.launches;
+                if let Some(index) = waits.iter().position(|(id, _)| *id == launch) {
+                    let status = self.operation_status.clone();
+                    let (_, done) = waits.remove(index);
+                    done(match (started, &self.last_error) {
+                        (0, Some(error)) => Err(error.clone()),
+                        (_, Some(error)) => Ok(format!("{status} {error}")),
+                        (_, None) if cancelled => Err(status),
+                        (_, None) => Ok(status),
+                    });
+                }
                 for (server, account) in rows {
                     self.starting_rows.remove(&(server, account));
                 }
@@ -970,9 +1009,17 @@ impl LauncherWindow {
                 } else if open_prompt && self.show_update_banner() {
                     self.update_prompt.open_available_update();
                 }
+                let status = self.update_prompt.status.clone();
+                let found = if self.update_prompt.startup_check_succeeded {
+                    Ok(status)
+                } else {
+                    Err(status)
+                };
+                tell_all(&mut self.agent_waits.update_check, &found);
             }
             Message::UpdateProgress(progress) => self.update_prompt.apply_progress(&progress),
             Message::UpdateInstalled(result) => {
+                let installed = result.is_ok();
                 self.update_cancellation = None;
                 self.update_prompt.is_busy = false;
                 self.update_prompt.is_progress_indeterminate = false;
@@ -994,13 +1041,19 @@ impl LauncherWindow {
                         self.update_prompt.status = "The update could not be installed.".into();
                     }
                 }
+                self.tell_update_install(installed);
             }
             Message::LauncherUpdateStaged(result) => {
                 self.update_cancellation = None;
                 self.update_prompt.is_busy = false;
                 self.update_prompt.is_progress_indeterminate = false;
+                let restarts = result == Ok(true);
                 match result {
-                    Ok(true) => self.shutdown_requested = true,
+                    Ok(true) => {
+                        self.update_prompt.status =
+                            "The launcher restarts itself with its update.".into();
+                        self.shutdown_requested = true;
+                    }
                     // Staging took the install, but something took it again
                     // before the helper could (staging itself refuses while
                     // the install is in use); Update hands the staged
@@ -1020,6 +1073,7 @@ impl LauncherWindow {
                         self.update_prompt.status = "The update could not be installed.".into();
                     }
                 }
+                self.tell_update_install(restarts);
             }
             Message::HealthResult {
                 server_name,
@@ -1054,6 +1108,12 @@ impl LauncherWindow {
                     self.operation_status =
                         "Server status could not be checked. You can still launch.".into();
                 }
+                let checked = if failed {
+                    Err("Some servers could not be checked.".into())
+                } else {
+                    Ok("The servers were checked.".into())
+                };
+                tell_all(&mut self.agent_waits.servers, &checked);
             }
             Message::PluginCheckFinished(outcome) => self.apply_plugin_outcome(*outcome),
             Message::DiscoverResolved { id, details } => self.apply_discover_details(&id, details),
@@ -1088,6 +1148,21 @@ impl LauncherWindow {
                     .permissions_loaded(generation, result);
             }
             Message::InstallFinished(result) => self.apply_install_result(result),
+            Message::ReviewedInstallFinished(result) => {
+                self.install_cancellation = None;
+                self.plugins.is_busy = false;
+                if let Some((reviewed, done)) = self.agent_waits.plugin_install.take() {
+                    let told = match &result {
+                        Ok(installed) => Ok(format!("{} {}", installed.id, installed.version)),
+                        Err(error) => Err(error.clone()),
+                    };
+                    match result {
+                        Ok(installed) => self.finish_install(&installed, &reviewed),
+                        Err(error) => self.plugins.error = Some(error),
+                    }
+                    done(told);
+                }
+            }
             Message::AddFromUrlResolved(result) => self.apply_add_from_url(result),
             Message::BetaToggled {
                 id,
@@ -1095,6 +1170,9 @@ impl LauncherWindow {
                 result,
             } => {
                 self.plugins.is_busy = false;
+                if let Some(done) = self.agent_waits.plugin_channel.take() {
+                    done(result.as_ref().map(|_| String::new()).map_err(Clone::clone));
+                }
                 match result {
                     Ok(check) => self.replace_installed_row(&id, check),
                     Err(error) => {
@@ -1222,6 +1300,22 @@ impl LauncherWindow {
             && !self.stop_gate.is_pending()
             && !self.automatic_relaunch.is_launching()
             && !self.has_active_sessions()
+            && !self.orchestrator.is_restarting()
+    }
+
+    /// Whoever asked for the update through the API hears how it went.
+    fn tell_update_install(&mut self, done_so: bool) {
+        if let Some(done) = self.agent_waits.update_install.take() {
+            let status = self.update_prompt.status.clone();
+            done(if done_so {
+                Ok(status)
+            } else {
+                Err(match &self.update_prompt.error {
+                    Some(error) => format!("{status} {error}"),
+                    None => status,
+                })
+            });
+        }
     }
 
     /// Moves the install to the folder typed in the settings, off the
@@ -1275,6 +1369,14 @@ impl LauncherWindow {
             self.operation_status = "Checking for game updates…".into();
             self.start_update_check(true, false);
         } else {
+            if let Some(done) = self.agent_waits.verify.take() {
+                let status = verification.status.clone();
+                done(if verification.is_verified() {
+                    Ok(status)
+                } else {
+                    Err(status)
+                });
+            }
             if !verification.is_verified() {
                 self.last_error = Some(verification.status);
             }
@@ -1887,7 +1989,12 @@ impl LauncherWindow {
 
     /// The plugin commands may run: not while rows start.
     fn can_interact_with_plugins(&self) -> bool {
-        self.can_interact() && self.row_launches.is_empty()
+        self.can_interact() && self.can_change_plugins()
+    }
+
+    /// No row starts, whose session reads the plugins being changed.
+    pub(super) fn can_change_plugins(&self) -> bool {
+        self.row_launches.is_empty()
     }
 
     /// Whether there is any account group.
@@ -2096,7 +2203,7 @@ impl LauncherWindow {
     /// The client and launcher from the release feed, and the installed
     /// plugins. A background check only raises the banner; the button also
     /// opens what it found.
-    fn check_for_updates_at(&mut self, open_prompt: bool, now: Instant) {
+    pub(super) fn check_for_updates_at(&mut self, open_prompt: bool, now: Instant) {
         self.next_update_check = Some(now + UPDATE_CHECK_INTERVAL);
         self.check_installed_plugin_updates();
         if !self.update_prompt.is_busy {
@@ -2478,7 +2585,7 @@ impl LauncherWindow {
         // One start per account: two rows of one account in different case
         // start once.
         let mut seen: Vec<(String, String)> = Vec::new();
-        let pending: Vec<(String, String, Option<String>, LaunchMode)> = rows
+        let pending: Vec<RowStart> = rows
             .iter()
             .filter(|(account, server)| {
                 if self.is_row_starting(account, server) || is_account_in(&seen, server, account) {
@@ -2488,18 +2595,25 @@ impl LauncherWindow {
                 true
             })
             .filter_map(|(account, server)| self.row(account, server))
-            .map(|row| {
-                (
-                    row.account_name.clone(),
-                    row.server_name.clone(),
-                    row.character_name().map(str::to_owned),
-                    row.mode(),
-                )
-            })
+            .map(row_start)
             .collect();
-        if pending.is_empty() {
-            return;
+        if !pending.is_empty() {
+            self.start_rows(pending);
         }
+    }
+
+    /// The checked rows the profile filter shows that have no client yet.
+    pub(super) fn startable_checked_rows(&self) -> Vec<RowStart> {
+        self.checked_rows()
+            .filter(|row| {
+                !row.is_active() && !self.is_row_starting(&row.account_name, &row.server_name)
+            })
+            .map(row_start)
+            .collect()
+    }
+
+    /// Starts `pending` on a worker and answers the launch's number.
+    pub(super) fn start_rows(&mut self, pending: Vec<RowStart>) -> u64 {
         let cancel = CancelToken::new();
         let launch = self.next_row_launch;
         self.next_row_launch += 1;
@@ -2574,6 +2688,7 @@ impl LauncherWindow {
             });
             wake();
         });
+        launch
     }
 
     /// A row's Stop: a graceful logout, then a kill after 30 s.
@@ -2638,6 +2753,17 @@ impl LauncherWindow {
         !self.stoppable_sessions().is_empty()
             || !self.row_launches.is_empty()
             || self.automatic_relaunch.is_launching()
+            || self.orchestrator.is_restarting()
+    }
+
+    /// Cancels the starts still on their way and drops pending relaunches
+    /// and restarts.
+    pub(super) fn drop_pending_starts(&mut self) {
+        for (_, cancel) in &self.row_launches {
+            cancel.cancel();
+        }
+        self.automatic_relaunch.stop_all();
+        self.orchestrator.cancel_restarts();
     }
 
     /// Stops every running client at once, each as its row's Stop does: a
@@ -2645,10 +2771,7 @@ impl LauncherWindow {
     /// are cancelled and pending relaunches dropped, so everything stays
     /// down until it is launched again.
     pub fn stop_all(&mut self) {
-        for (_, cancel) in &self.row_launches {
-            cancel.cancel();
-        }
-        self.automatic_relaunch.stop_all();
+        self.drop_pending_starts();
         let sessions = self.stoppable_sessions();
         for id in &sessions {
             self.stop_session(id);
@@ -2852,7 +2975,7 @@ impl LauncherWindow {
 
     /// A new server shows at once, with every account, not only the
     /// checked ones.
-    fn on_server_added(&mut self) {
+    pub(super) fn on_server_added(&mut self) {
         self.set_show_only_checked_accounts(false);
         self.refresh_from_core();
     }
@@ -3118,7 +3241,12 @@ impl LauncherWindow {
     /// blocked) stay as checked "missing" rows so a save never drops them
     /// silently.
     fn load_plugin_choices(&mut self, configured_ids: &[String]) {
-        self.row_options_choices.clear();
+        self.row_options_choices = self.plugin_choices(configured_ids);
+    }
+
+    /// The choices [`Self::load_plugin_choices`] shows.
+    pub(super) fn plugin_choices(&self, configured_ids: &[String]) -> Vec<RowOptionsChoice> {
+        let mut choices = Vec::new();
         let configured: HashSet<String> =
             configured_ids.iter().map(|id| id.to_lowercase()).collect();
         let mut placed: HashSet<String> = HashSet::new();
@@ -3138,7 +3266,7 @@ impl LauncherWindow {
             if !placed.insert(key.clone()) {
                 continue;
             }
-            self.row_options_choices.push(RowOptionsChoice {
+            choices.push(RowOptionsChoice {
                 id: info.id.clone(),
                 display_name: info.display_name,
                 is_checked: configured.contains(&key),
@@ -3162,13 +3290,14 @@ impl LauncherWindow {
             } else {
                 format!("{id} (missing)")
             };
-            self.row_options_choices.push(RowOptionsChoice {
+            choices.push(RowOptionsChoice {
                 id: id.clone(),
                 display_name,
                 is_checked: true,
                 is_missing: true,
             });
         }
+        choices
     }
 
     /// Blank means none: unchecking every plugin saves an empty list.
@@ -3248,18 +3377,7 @@ impl LauncherWindow {
             self.last_error = Some("That account no longer exists.".into());
             return;
         };
-        let chosen = self.checked_plugin_ids();
-        let mut plugins: Vec<String> = snapshot
-            .plugins
-            .iter()
-            .filter(|id| chosen.iter().any(|chosen| chosen.eq_ignore_ascii_case(id)))
-            .cloned()
-            .collect();
-        for id in chosen {
-            if !plugins.iter().any(|kept| kept.eq_ignore_ascii_case(&id)) {
-                plugins.push(id);
-            }
-        }
+        let plugins = merged_plugins(&snapshot.plugins, self.checked_plugin_ids());
         match self
             .orchestrator
             .update_account_plugins(server, account, &plugins)
@@ -3448,11 +3566,16 @@ impl LauncherWindow {
 
     /// Verify files: checks the DAT directory again.
     pub fn verify_content(&mut self) {
-        if !self.can_interact() || self.has_active_sessions() {
-            return;
+        if self.can_interact() && !self.has_active_sessions() {
+            self.start_verify();
         }
+    }
+
+    /// Checks the DAT directory on a worker; false when there is nothing to
+    /// check it with.
+    pub(super) fn start_verify(&mut self) -> bool {
         let Some(store) = self.content.clone() else {
-            return;
+            return false;
         };
         let cancel = CancelToken::new();
         self.operation = Some(cancel);
@@ -3467,6 +3590,7 @@ impl LauncherWindow {
             });
             wake();
         });
+        true
     }
 
     /// Check for updates: the client, the launcher and the installed
@@ -3498,9 +3622,15 @@ impl LauncherWindow {
         if !self.update_prompt.is_open || self.update_prompt.is_busy || !self.is_lifecycle_idle() {
             return;
         }
+        self.start_update_install();
+    }
+
+    /// Installs what the last check found, on a worker; false when there is
+    /// no updater or no check.
+    pub(super) fn start_update_install(&mut self) -> bool {
         let (Some(updater), Some(check)) = (self.updater.clone(), self.update_prompt.check.clone())
         else {
-            return;
+            return false;
         };
         let cancel = CancelToken::new();
         self.update_cancellation = Some(cancel.clone());
@@ -3533,7 +3663,7 @@ impl LauncherWindow {
                 let _ = sender.send(Message::LauncherUpdateStaged(result));
                 wake();
             });
-            return;
+            return true;
         }
         self.update_prompt.status = "Downloading the game update…".into();
         self.run(move |sender, wake| {
@@ -3550,6 +3680,7 @@ impl LauncherWindow {
             let _ = sender.send(Message::UpdateInstalled(result));
             wake();
         });
+        true
     }
 
     /// The prompt's Cancel.
@@ -3668,6 +3799,11 @@ impl LauncherWindow {
         if self.plugins.discover_details_requested {
             self.refresh_discover_details();
         }
+        let checked = match &self.plugins.error {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.plugins_update_text()),
+        };
+        tell_all(&mut self.agent_waits.plugin_check, &checked);
     }
 
     fn build_installed_row(
@@ -3805,35 +3941,6 @@ impl LauncherWindow {
         self.plugins.update_discover_checking_state();
     }
 
-    /// The install dialog's enable choices: one per account, named
-    /// "account (server)".
-    fn character_options(&self) -> Vec<PluginCharacterOption> {
-        self.snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.servers.iter())
-            .flat_map(|server| server.accounts.iter())
-            .map(|account| PluginCharacterOption {
-                server_name: account.server_name.clone(),
-                account_name: account.account_name.clone(),
-                character_name: String::new(),
-                display_name: format!("{} ({})", account.account_name, account.server_name),
-            })
-            .collect()
-    }
-
-    /// Whether plugin `id` of `repo` is on the list: the list names plugins,
-    /// and a repository can publish several, listed or not.
-    fn is_listed(&self, repo: &str, id: &str) -> bool {
-        self.plugin_backend
-            .as_ref()
-            .and_then(|backend| backend.current_catalog())
-            .is_some_and(|catalog| {
-                catalog.entries_for_this_client().any(|entry| {
-                    entry.repo.eq_ignore_ascii_case(repo) && entry.id.eq_ignore_ascii_case(id)
-                })
-            })
-    }
-
     /// Discover's Install: pins to the row's picked channel.
     pub fn open_discover_install(&mut self, plugin_id: &str) {
         if !self.can_interact_with_plugins() || self.plugins.is_busy {
@@ -3863,12 +3970,16 @@ impl LauncherWindow {
             repo: row.entry.repo.clone(),
             plugin_id: row.entry.id.clone(),
             display_name: row.entry.name.clone(),
-            is_listed: self.is_listed(&row.entry.repo, &row.entry.id),
+            is_listed: is_listed(
+                self.plugin_backend.as_deref(),
+                &row.entry.repo,
+                &row.entry.id,
+            ),
             is_update: false,
             offered_version: Some(option.version.clone()),
             pinned_tag: Some(option.tag.clone()),
             channel: Some(row.selected_channel),
-            characters: self.character_options(),
+            characters: plugin_requests::character_options(self.snapshot.as_ref()),
             permissions: Some(option.permissions.clone()),
             installed_permissions: None,
             affected_characters: Vec::new(),
@@ -3890,26 +4001,14 @@ impl LauncherWindow {
         else {
             return;
         };
-        let (Some(update), Some(repo)) = (row.update.clone(), row.info.repo.clone()) else {
-            return;
-        };
-        let affected = self.characters_with_plugin_enabled(&row.info.id);
-        let request = InstallDialogRequest {
-            is_listed: self.is_listed(&repo, &row.info.id),
-            repo,
-            plugin_id: row.info.id.clone(),
-            display_name: row.info.display_name.clone(),
-            is_update: true,
-            offered_version: Some(update.version.clone()),
-            pinned_tag: Some(update.tag.clone()),
-            channel: None,
-            characters: self.character_options(),
-            permissions: Some(update.permissions.clone()),
-            installed_permissions: Some(row.permissions.clone()),
-            affected_characters: affected,
-            local_zip: None,
-        };
-        self.open_install_dialog(request);
+        let request = plugin_requests::update_request(
+            self.plugin_backend.as_deref(),
+            self.snapshot.as_ref(),
+            row,
+        );
+        if let Some(request) = request {
+            self.open_install_dialog(request);
+        }
     }
 
     /// Install from ZIP may run.
@@ -3958,98 +4057,17 @@ impl LauncherWindow {
                 return;
             }
         };
-        let manifest = &preview.manifest;
-        let installed = self.plugin_backend.as_ref().and_then(|backend| {
-            let catalog = backend.current_catalog();
-            let client = (self.client_version)();
-            backend.find_installed(&manifest.id, client.as_ref(), catalog.as_ref())
-        });
-        if let Some(installed) = &installed {
-            if installed.source != crate::plugins::InstalledPluginSource::Direct
-                || installed.refusal.is_some()
-                || installed.has_duplicate
-            {
-                self.plugins.error = Some(format!(
-                    "'{}' already has a conflicting installation.",
-                    manifest.id
-                ));
-                return;
-            }
-            if let (Some(current), Some(offered)) = (
-                LauncherVersion::try_parse(&installed.version),
-                LauncherVersion::try_parse(&manifest.version),
-            ) && offered <= current
-            {
-                self.plugins.error = Some(format!(
-                    "'{}' {} is not newer than the installed {}.",
-                    manifest.id, manifest.version, installed.version
-                ));
-                return;
-            }
+        let client = (self.client_version)();
+        match plugin_requests::local_zip_request(
+            self.plugin_backend.as_deref(),
+            client.as_ref(),
+            self.snapshot.as_ref(),
+            path,
+            preview,
+        ) {
+            Ok(request) => self.open_install_dialog(request),
+            Err(error) => self.plugins.error = Some(error),
         }
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let installed_permissions = installed.as_ref().map(|info| {
-            read_manifest(&info.directory).map_or_else(Vec::new, |found| found.permissions)
-        });
-        let request = InstallDialogRequest {
-            repo: format!("Local ZIP: {file_name}"),
-            plugin_id: manifest.id.clone(),
-            display_name: manifest.display_name.clone(),
-            is_listed: false,
-            is_update: installed.is_some(),
-            offered_version: Some(manifest.version.clone()),
-            pinned_tag: None,
-            channel: None,
-            characters: self.character_options(),
-            permissions: Some(manifest.permissions.clone()),
-            installed_permissions,
-            affected_characters: if installed.is_some() {
-                self.characters_with_plugin_enabled(&manifest.id)
-            } else {
-                Vec::new()
-            },
-            local_zip: Some(super::install_dialog::LocalZipSource {
-                path: path.to_path_buf(),
-                sha256: preview.sha256.clone(),
-            }),
-        };
-        self.open_install_dialog(request);
-    }
-
-    /// Who to name in the update dialog's keep-enabled choice: every account
-    /// whose list has this id, and every character whose own list has it.
-    fn characters_with_plugin_enabled(&self, plugin_id: &str) -> Vec<String> {
-        let has = |plugins: &[String]| plugins.iter().any(|id| id.eq_ignore_ascii_case(plugin_id));
-        let mut names = Vec::new();
-        for account in self
-            .snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.servers.iter())
-            .flat_map(|server| server.accounts.iter())
-        {
-            if has(&account.plugins) {
-                names.push(format!(
-                    "{} ({})",
-                    account.account_name, account.server_name
-                ));
-            }
-            names.extend(
-                account
-                    .characters
-                    .iter()
-                    .filter(|character| character.has_own_plugins && has(&character.plugins))
-                    .map(|character| {
-                        format!(
-                            "{} ({}@{})",
-                            character.name, account.account_name, account.server_name
-                        )
-                    }),
-            );
-        }
-        names
     }
 
     fn open_install_dialog(&mut self, request: InstallDialogRequest) {
@@ -4089,6 +4107,31 @@ impl LauncherWindow {
         self.ask_again_for_add_from_url();
     }
 
+    /// Installs what `reviewed` shows, for the API: the same job as the
+    /// dialog's, without the dialog.
+    pub(super) fn start_plugin_install(&mut self, reviewed: &PluginInstallDialog) {
+        let (Some(backend), Some(request)) =
+            (self.plugin_backend.clone(), reviewed.request.clone())
+        else {
+            return;
+        };
+        let displayed = reviewed.displayed_permissions.clone();
+        let cancel = CancelToken::new();
+        self.install_cancellation = Some(cancel.clone());
+        let client = (self.client_version)();
+        self.run(move |sender, wake| {
+            let result = plugin_requests::run_install(
+                &backend,
+                &request,
+                &displayed,
+                client.as_ref(),
+                &cancel,
+            );
+            let _ = sender.send(Message::ReviewedInstallFinished(result));
+            wake();
+        });
+    }
+
     /// The install dialog's Install / Update.
     pub fn confirm_install(&mut self) {
         let dialog = &self.plugins.install_dialog;
@@ -4106,67 +4149,13 @@ impl LauncherWindow {
         self.plugins.install_dialog.error = None;
         let client = (self.client_version)();
         self.run(move |sender, wake| {
-            let result = (|| {
-                if let Some(local) = &request.local_zip {
-                    let catalog = backend.current_catalog();
-                    return backend
-                        .installer
-                        .install_local_zip(
-                            &local.path,
-                            &local.sha256,
-                            catalog.as_ref(),
-                            client.as_ref(),
-                            &displayed,
-                            &cancel,
-                        )
-                        .map_err(|error| {
-                            if error.is_cancelled() {
-                                "Install cancelled.".to_owned()
-                            } else {
-                                let text = error.to_string();
-                                if text.trim().is_empty() {
-                                    "The install failed.".to_owned()
-                                } else {
-                                    text
-                                }
-                            }
-                        });
-                }
-                let tag = match request.pinned_tag.clone() {
-                    Some(tag) => tag,
-                    None => resolve_latest_tag(
-                        &backend,
-                        &request.repo,
-                        &request.plugin_id,
-                        request.channel.unwrap_or(PluginReleaseChannel::Stable),
-                        &cancel,
-                    )?,
-                };
-                let catalog = backend.current_catalog();
-                backend
-                    .installer
-                    .install_or_update(
-                        &request.repo,
-                        &tag,
-                        catalog.as_ref(),
-                        client.as_ref(),
-                        Some(&displayed),
-                        request.channel,
-                        &cancel,
-                    )
-                    .map_err(|error| {
-                        if error.is_cancelled() {
-                            "Install cancelled.".to_owned()
-                        } else {
-                            let text = error.to_string();
-                            if text.trim().is_empty() {
-                                "The install failed.".to_owned()
-                            } else {
-                                text
-                            }
-                        }
-                    })
-            })();
+            let result = plugin_requests::run_install(
+                &backend,
+                &request,
+                &displayed,
+                client.as_ref(),
+                &cancel,
+            );
             let _ = sender.send(Message::InstallFinished(result));
             wake();
         });
@@ -4179,20 +4168,26 @@ impl LauncherWindow {
             Ok(installed) => {
                 // Closed before touching profiles, so a failing enable can never leave Confirm
                 // there to run the install twice.
-                let chosen = self.plugins.install_dialog.chosen_characters();
-                let disable = self.plugins.install_dialog.disables_after_update();
+                let reviewed = self.plugins.install_dialog.clone();
                 self.plugins.install_dialog.is_open = false;
-                if !chosen.is_empty() {
-                    self.enable_for_characters(&installed.id, &chosen);
-                }
-                if disable {
-                    self.strip_from_every_character(&installed.id);
-                }
-                self.plugins_check_now();
+                self.finish_install(&installed, &reviewed);
                 self.ask_again_for_add_from_url();
             }
             Err(error) => self.plugins.install_dialog.error = Some(error),
         }
+    }
+
+    /// What follows an install: the plugin is turned on, or off, where
+    /// `reviewed` says, and the list is read again.
+    fn finish_install(&mut self, installed: &PluginInstallResult, reviewed: &PluginInstallDialog) {
+        let chosen = reviewed.chosen_characters();
+        if !chosen.is_empty() {
+            self.enable_for_characters(&installed.id, &chosen);
+        }
+        if reviewed.disables_after_update() {
+            self.strip_from_every_character(&installed.id);
+        }
+        self.plugins_check_now();
     }
 
     /// The install dialog's only profile write: the plugin joins the plugin
@@ -4356,33 +4351,44 @@ impl LauncherWindow {
         if !self.plugins.is_remove_dialog_open || self.plugins.is_busy {
             return;
         }
-        let (Some(backend), Some(target)) = (
-            self.plugin_backend.clone(),
-            self.plugins.remove_target.clone(),
-        ) else {
+        let Some(target) = self.plugins.remove_target.clone() else {
             return;
         };
+        match self.remove_plugin(&target, self.plugins.remove_delete_storage) {
+            Ok(()) => self.plugins.is_remove_dialog_open = false,
+            Err(error) => self.plugins.error = Some(error),
+        }
+    }
+
+    /// Removes an installed plugin, reads the list again and takes the
+    /// plugin off every account and character.
+    pub(super) fn remove_plugin(
+        &mut self,
+        target: &InstalledPluginInfo,
+        delete_files: bool,
+    ) -> Result<(), String> {
+        let backend = self
+            .plugin_backend
+            .clone()
+            .ok_or("The plugin could not be removed.")?;
         let result = if target.source == InstalledPluginSource::Direct {
             backend
                 .installer
-                .remove_direct(&target.directory, self.plugins.remove_delete_storage)
+                .remove_direct(&target.directory, delete_files)
         } else {
-            backend
-                .installer
-                .remove(&target.id, self.plugins.remove_delete_storage)
+            backend.installer.remove(&target.id, delete_files)
         };
-        if let Err(error) = result {
+        result.map_err(|error| {
             let text = error.to_string();
-            self.plugins.error = Some(if text.trim().is_empty() {
+            if text.trim().is_empty() {
                 "The plugin could not be removed.".into()
             } else {
                 text
-            });
-            return;
-        }
-        self.plugins.is_remove_dialog_open = false;
+            }
+        })?;
         self.plugins_check_now();
         self.strip_from_every_character(&target.id);
+        Ok(())
     }
 
     /// Whether Add from URL may run.
@@ -4442,58 +4448,18 @@ impl LauncherWindow {
                 return;
             }
         };
-        backend.log_index_warning_text(&repo, found.index_warning.as_deref());
-        backend.log_plugins_not_searched(&repo, found.not_searched);
-        if found.plugins.is_empty() {
-            self.report_add_from_url_failure(found.failure);
-            return;
+        let published = !found.plugins.is_empty();
+        let sorted = plugin_requests::sort_repository(&backend, &repo, found);
+        if published {
+            self.plugins.add_from_url_text.clear();
         }
-        self.plugins.add_from_url_text.clear();
-        let (installed, fresh): (Vec<_>, Vec<_>) = found
-            .plugins
-            .into_iter()
-            .partition(|plugin| backend.find_record(&plugin.manifest.id).is_some());
-        // A blocked plugin is never one of the choices; it is said only when
-        // nothing else could be added.
-        let (mut blocked, mut fresh): (Vec<_>, Vec<_>) = fresh
-            .into_iter()
-            .partition(|plugin| block_reason(&backend, &plugin.manifest).is_some());
-        match fresh.len() {
-            0 if !blocked.is_empty() => self.offer_add_from_url(repo, blocked.remove(0)),
-            0 => {
-                let [only] = installed.as_slice() else {
-                    self.plugins.status_text =
-                        Some("Every plugin of that repository is already installed.".into());
-                    return;
-                };
-                let manifest = &only.manifest;
-                match backend.find_record(&manifest.id) {
-                    Some(record) if !record.repo.eq_ignore_ascii_case(&repo) => {
-                        self.plugins.error = Some(format!(
-                            "'{}' is already installed from '{}'.",
-                            manifest.id, record.repo
-                        ));
-                    }
-                    _ => {
-                        self.plugins.status_text =
-                            Some(format!("{} is already installed.", manifest.display_name));
-                    }
-                }
+        match sorted {
+            RepositoryPlugins::Nothing(why) | RepositoryPlugins::InstalledElsewhere(why) => {
+                self.plugins.error = Some(why);
             }
-            1 => self.offer_add_from_url(repo, fresh.remove(0)),
-            _ => {
-                let mut choices: Vec<AddFromUrlChoice> = fresh
-                    .into_iter()
-                    .map(|resolution| AddFromUrlChoice {
-                        repo: repo.clone(),
-                        display_name: resolution.manifest.display_name.clone(),
-                        version: resolution.manifest.version.clone(),
-                        resolution: Box::new(resolution),
-                    })
-                    .collect();
-                choices.sort_by_key(|choice| choice.display_name.to_lowercase());
-                self.plugins.add_from_url_choices = choices;
-            }
+            RepositoryPlugins::AllInstalled(told) => self.plugins.status_text = Some(told),
+            RepositoryPlugins::One(resolution) => self.offer_add_from_url(repo, *resolution),
+            RepositoryPlugins::Several(choices) => self.plugins.add_from_url_choices = choices,
         }
     }
 
@@ -4528,7 +4494,7 @@ impl LauncherWindow {
             .filter(|choice| {
                 let manifest = &choice.resolution.manifest;
                 backend.find_record(&manifest.id).is_none()
-                    && block_reason(&backend, manifest).is_none()
+                    && plugin_requests::block_reason(&backend, manifest).is_none()
             })
             .collect();
     }
@@ -4539,57 +4505,38 @@ impl LauncherWindow {
         let Some(backend) = self.plugin_backend.clone() else {
             return;
         };
-        let manifest = resolution.manifest;
-        if let Some(reason) = block_reason(&backend, &manifest) {
-            self.plugins.error = Some(format!("'{}' is blocked: {reason}", manifest.id));
-            return;
-        }
-        let request = InstallDialogRequest {
-            is_listed: self.is_listed(&repo, &manifest.id),
+        match plugin_requests::repository_request(
+            &backend,
+            self.snapshot.as_ref(),
             repo,
-            plugin_id: manifest.id.clone(),
-            display_name: manifest.display_name.clone(),
-            is_update: false,
-            offered_version: Some(manifest.version.clone()),
-            pinned_tag: Some(resolution.tag),
-            channel: None,
-            characters: self.character_options(),
-            permissions: Some(manifest.permissions.clone()),
-            installed_permissions: None,
-            affected_characters: Vec::new(),
-            local_zip: None,
-        };
-        self.open_install_dialog(request);
-    }
-
-    fn report_add_from_url_failure(&mut self, failure: PluginReleaseResolveResult) {
-        self.plugins.error = Some(match failure {
-            PluginReleaseResolveResult::RateLimited => "GitHub is rate limiting; try later.".into(),
-            PluginReleaseResolveResult::Invalid(reason) => {
-                if is_built_for_csharp(&crate::plugins::ManifestError(reason)) {
-                    "That repository's release is built for OpenAC (C#), not this client.".into()
-                } else {
-                    "That repository's plugin.json could not be read.".into()
-                }
-            }
-            PluginReleaseResolveResult::Prerelease(message) => message,
-            PluginReleaseResolveResult::Success(_) | PluginReleaseResolveResult::Unavailable => {
-                "No release for this client was found for that repository (its releases must \
-                 be tagged wasm-v<version>, or wasm-<plugin id>-v<version>)."
-                    .into()
-            }
-        });
+            resolution,
+        ) {
+            Ok(request) => self.open_install_dialog(request),
+            Err(error) => self.plugins.error = Some(error),
+        }
     }
 
     /// A managed plugin's Beta updates toggle: sets the channel, then
     /// checks that one plugin again.
     pub fn toggle_plugin_beta(&mut self, plugin_id: &str, is_beta: bool) {
-        let Some(backend) = self.plugin_backend.clone() else {
-            return;
-        };
         if self.plugins.is_busy || !self.can_interact_with_plugins() {
             return;
         }
+        if let Err(error) = self.start_plugin_channel(plugin_id, is_beta) {
+            self.plugins.error = Some(error);
+        }
+    }
+
+    /// Sets a managed plugin's channel and checks it again on a worker.
+    pub(super) fn start_plugin_channel(
+        &mut self,
+        plugin_id: &str,
+        is_beta: bool,
+    ) -> Result<(), String> {
+        let backend = self
+            .plugin_backend
+            .clone()
+            .ok_or("The plugin's channel could not be changed.")?;
         let channel = if is_beta {
             PluginReleaseChannel::Beta
         } else {
@@ -4597,12 +4544,11 @@ impl LauncherWindow {
         };
         if let Err(error) = backend.installer.set_channel(plugin_id, channel) {
             let text = error.to_string();
-            self.plugins.error = Some(if text.trim().is_empty() {
+            return Err(if text.trim().is_empty() {
                 "The plugin's channel could not be changed.".into()
             } else {
                 text
             });
-            return;
         }
         if let Some(row) = self
             .plugins
@@ -4625,6 +4571,7 @@ impl LauncherWindow {
             });
             wake();
         });
+        Ok(())
     }
 
     fn replace_installed_row(&mut self, id: &str, check: PluginSingleCheckResult) {
@@ -4678,6 +4625,22 @@ impl LauncherWindow {
     }
 }
 
+/// `saved` without what is no longer chosen, in its order, then what is
+/// newly chosen.
+pub(super) fn merged_plugins(saved: &[String], chosen: Vec<String>) -> Vec<String> {
+    let mut plugins: Vec<String> = saved
+        .iter()
+        .filter(|id| chosen.iter().any(|chosen| chosen.eq_ignore_ascii_case(id)))
+        .cloned()
+        .collect();
+    for id in chosen {
+        if !plugins.iter().any(|kept| kept.eq_ignore_ascii_case(&id)) {
+            plugins.push(id);
+        }
+    }
+    plugins
+}
+
 /// `1,234` (the player count, as OpenAC's `N0` writes it).
 fn group_thousands(value: i32) -> String {
     let digits = value.unsigned_abs().to_string();
@@ -4689,49 +4652,6 @@ fn group_thousands(value: i32) -> String {
         out.push(digit);
     }
     if value < 0 { format!("-{out}") } else { out }
-}
-
-struct FoundManifest {
-    manifest: PluginManifest,
-    tag: String,
-    candidates: PluginReleaseCandidates,
-}
-
-enum ManifestFetch {
-    Found(Box<FoundManifest>),
-    RateLimited,
-    Message(String),
-    Failed,
-}
-
-/// Resolves plugin `id` of `repo` on `channel`, as the update check and
-/// Discover do.
-fn fetch_plugin_manifest(
-    backend: &PluginComposition,
-    resolver: &PluginReleaseResolver,
-    repo: &str,
-    id: &str,
-    channel: PluginReleaseChannel,
-) -> ManifestFetch {
-    let Ok(candidates) = resolver.resolve_plugin_candidates(repo, id, channel, &CancelToken::new())
-    else {
-        return ManifestFetch::Failed;
-    };
-    backend.log_index_warning(repo, &candidates);
-    match candidates.for_channel(channel).clone() {
-        PluginReleaseResolveResult::Success(resolution) => {
-            ManifestFetch::Found(Box::new(FoundManifest {
-                manifest: resolution.manifest,
-                tag: resolution.tag,
-                candidates,
-            }))
-        }
-        PluginReleaseResolveResult::RateLimited => ManifestFetch::RateLimited,
-        PluginReleaseResolveResult::Prerelease(message) => ManifestFetch::Message(message),
-        PluginReleaseResolveResult::Invalid(_) | PluginReleaseResolveResult::Unavailable => {
-            ManifestFetch::Message("This plugin's details could not be checked.".into())
-        }
-    }
 }
 
 fn channel_option(
@@ -4817,29 +4737,4 @@ fn discover_icon(
         let _ = crate::fsutil::write_via_tmp(&path, &document.content, false);
     }
     Some(icon)
-}
-
-/// Resolves the latest tag right before an install that had none pinned.
-fn resolve_latest_tag(
-    backend: &PluginComposition,
-    repo: &str,
-    id: &str,
-    channel: PluginReleaseChannel,
-    cancel: &CancelToken,
-) -> Result<String, String> {
-    match backend
-        .release_resolver
-        .resolve_plugin(repo, id, channel, cancel)
-        .map_err(|error| error.to_string())?
-    {
-        PluginReleaseResolveResult::Success(resolution) => Ok(resolution.tag),
-        PluginReleaseResolveResult::RateLimited => {
-            Err("GitHub is rate limiting; try later.".into())
-        }
-        PluginReleaseResolveResult::Prerelease(message) => Err(message),
-        PluginReleaseResolveResult::Invalid(_) => {
-            Err("That repository's plugin.json could not be read.".into())
-        }
-        PluginReleaseResolveResult::Unavailable => Err("The plugin release is unavailable.".into()),
-    }
 }
