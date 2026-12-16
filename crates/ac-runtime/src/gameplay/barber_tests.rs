@@ -334,7 +334,8 @@ fn accepting_an_undead_stops_its_particles_and_plays_the_new_bodys_flames() {
 #[ignore = "needs the retail dat files"]
 fn every_heritage_and_gender_accepts_its_own_look_unchanged() {
     use ac_core::chargen::barber::{finish, toggle_starts_on};
-    let tables = crate::gameplay::GameTables::open(None).expect("the retail dats");
+    let dir = std::env::var_os("OPENAC_DAT_DIR").map(std::path::PathBuf::from);
+    let tables = crate::gameplay::GameTables::open(dir.as_deref()).expect("the retail dats");
     let options = Arc::clone(tables.chargen());
     let sets = tables.chargen_pal_sets();
     let mut checked = 0;
