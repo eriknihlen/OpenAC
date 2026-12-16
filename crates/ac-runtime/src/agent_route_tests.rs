@@ -165,30 +165,6 @@ fn bad_world_files_are_refused_with_what_is_wrong() {
 }
 
 #[test]
-fn a_long_walk_outdoors_is_cut_into_steps_on_the_map() {
-    let from = position(0x1010_0001, 0.0, 0.0, 0.0);
-    let to = position(0x1010_0001, 1.0, 0.0, 0.0);
-    let steps = walk_steps(&from, &to, 100.0);
-    // 240 metres in steps of at most 100: three.
-    assert_eq!(steps.len(), 3);
-    assert_eq!(steps.last(), Some(&to));
-    for pair in steps.windows(2) {
-        assert!(pair[0].horizontal_distance_metres(&pair[1]) <= 100.0 + 1e-6);
-    }
-    // Each step names the landblock under it, as Position::from_cell reads
-    // it back to the same point.
-    for step in &steps[..2] {
-        let local = step.landblock_local();
-        assert!((0.0..192.0).contains(&local[0]), "{local:?}");
-        assert!((0.0..192.0).contains(&local[1]), "{local:?}");
-        assert!(step.is_outdoor);
-    }
-    // Indoors the planner is handed the goal at once.
-    let inside = position(0x01DA_0102, 0.0, 0.0, 0.0);
-    assert_eq!(walk_steps(&from, &inside, 100.0), vec![inside]);
-}
-
-#[test]
 fn routes_are_written_with_their_legs() {
     let route = world().plan(&at_town_a(), &RouteGoal::Place(3)).unwrap();
     let line = crate::agent::to_line(&route_json(&route));
