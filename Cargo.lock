@@ -4061,8 +4061,6 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-fiber"
 version = "48.0.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4b74a1f1a89f159db012ba8453e0b542444bd49b7c2d9a419fd2d6c552d0fce"
 dependencies = [
  "cc",
  "libc",
@@ -4889,7 +4887,3 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
-
-[[patch.unused]]
-name = "wasmtime-internal-fiber"
-version = "48.0.10"
