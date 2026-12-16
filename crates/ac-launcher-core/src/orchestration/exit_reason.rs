@@ -5,11 +5,15 @@
 
 use ac_host_core::ExitCode;
 
+use super::ending::{exit_code_text, signal_text};
+
 /// What the launcher knows about how a client ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientExit<'a> {
     /// The process's exit code, once known.
     pub code: Option<i32>,
+    /// The signal that killed the process, when one did.
+    pub signal: Option<i32>,
     /// The reason the client reported with its own exit; `None` when it
     /// ended without reporting one (a crash, a kill).
     pub reported_reason: Option<&'a str>,
@@ -25,14 +29,23 @@ const CONNECTION_LOST: &str = "the connection to the server was lost";
 const NO_CHARACTER: &str = "no available character";
 
 /// The sentence a failed client exit shows, with ` (exit code N)` when the
-/// code is known. A graceful exit (code 0) has no failure to show and
-/// gets the plain end text.
+/// code is known, or naming the signal that killed the process. A graceful
+/// exit (code 0) has no failure to show and gets the plain end text.
 pub fn describe_client_exit(exit: ClientExit<'_>) -> String {
-    let text = exit_sentence(exit);
-    match exit.code {
-        Some(code) => format!("{text} (exit code {code})"),
-        None => text,
+    let killed = exit.signal.map(signal_text);
+    let says_why =
+        exit.reported_reason.is_some() || exit.server_message.is_some_and(|m| !m.trim().is_empty());
+    if let Some(signal) = killed.as_deref().filter(|_| !says_why) {
+        return format!("The client was killed by {signal}.");
     }
+    let mut text = exit_sentence(exit);
+    if let Some(code) = exit.code {
+        text.push_str(&format!(" (exit code {})", exit_code_text(code)));
+    }
+    if let Some(signal) = killed {
+        text.push_str(&format!(" It was then killed by {signal}."));
+    }
+    text
 }
 
 fn exit_sentence(exit: ClientExit<'_>) -> String {
@@ -85,16 +98,44 @@ mod tests {
     ) -> String {
         describe_client_exit(ClientExit {
             code,
+            signal: None,
             reported_reason,
             server_message,
         })
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_is_named_after_any_reason_the_client_gave() {
+        let killed = ClientExit {
+            signal: Some(9),
+            ..ClientExit::default()
+        };
+        assert_eq!(
+            describe_client_exit(killed),
+            "The client was killed by SIGKILL (9)."
+        );
+        assert_eq!(
+            describe_client_exit(ClientExit {
+                code: Some(6),
+                signal: Some(11),
+                reported_reason: Some("the connection to the server was lost"),
+                server_message: None,
+            }),
+            "The connection to the server was lost. (exit code 6) It was then killed by \
+             SIGSEGV (11)."
+        );
+    }
+
     #[test]
     fn a_crash_and_a_kill_read_as_an_unexpected_close() {
         assert_eq!(
-            exit(Some(-1), None, None),
-            "The client closed unexpectedly. (exit code -1)"
+            exit(Some(101), None, None),
+            "The client closed unexpectedly. (exit code 101)"
+        );
+        assert_eq!(
+            exit(Some(-1_073_741_819), None, None),
+            "The client closed unexpectedly. (exit code 0xC0000005, access violation)"
         );
         assert_eq!(exit(None, None, None), "The client closed unexpectedly.");
     }

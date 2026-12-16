@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use ac_host_core::PathSet;
 use ac_launcher_core::cancel::CancelToken;
 use ac_launcher_core::installation::LauncherInstallRecord;
+use ac_launcher_core::launcher_log::SessionChanges;
 use ac_launcher_core::launching::{
     ComposeError, ComposedSessionConfig, LauncherProcessSpec, LauncherSessionState,
     ProcessSupervisor, ProcessSupervisorFactory, SessionConfigService, StateListener, StopOutcome,
@@ -38,6 +39,11 @@ use ac_launcher_core::status::{
 };
 use ac_launcher_core::updates::UpdateSessionBarrier;
 use common::TempDir;
+
+/// The exit code of a client that crashed with an access violation.
+const ACCESS_VIOLATION: i32 = 0xC000_0005_u32.cast_signed();
+const LOG_STOPS: &str = "The client log stops without a clean shutdown.";
+const LAUNCHER_STOPPED_IT: &str = "The launcher was stopping the client.";
 
 const PASSWORD: &str = "launcher-only-secret";
 
@@ -187,9 +193,13 @@ impl SessionConfigService for RecordingConfigService {
 
 type StartError = Arc<dyn Fn(Option<&str>) -> std::io::Error + Send + Sync>;
 
+/// What happens to the child while its start still runs.
+type DuringStart = Arc<dyn Fn(&FakeSupervisor) + Send + Sync>;
+
 struct FakeSupervisorState {
     state: LauncherSessionState,
     exit_code: Option<i32>,
+    exit_signal: Option<i32>,
     spec: Option<LauncherProcessSpec>,
     password: Option<String>,
     stop_calls: usize,
@@ -208,14 +218,20 @@ struct FakeSupervisor {
     listeners: Mutex<Vec<StateListener>>,
     start_error: Option<StartError>,
     fail_after_started: bool,
+    during_start: Option<DuringStart>,
 }
 
 impl FakeSupervisor {
-    fn new(start_error: Option<StartError>, fail_after_started: bool) -> Self {
+    fn new(
+        start_error: Option<StartError>,
+        fail_after_started: bool,
+        during_start: Option<DuringStart>,
+    ) -> Self {
         Self {
             state: Mutex::new(FakeSupervisorState {
                 state: LauncherSessionState::Starting,
                 exit_code: None,
+                exit_signal: None,
                 spec: None,
                 password: None,
                 stop_calls: 0,
@@ -226,6 +242,7 @@ impl FakeSupervisor {
             listeners: Mutex::new(Vec::new()),
             start_error,
             fail_after_started,
+            during_start,
         }
     }
 
@@ -241,6 +258,16 @@ impl FakeSupervisor {
             let mut state = lock(&self.state);
             state.state = LauncherSessionState::Exited;
             state.exit_code = Some(code);
+        }
+        self.publish(LauncherSessionState::Exited);
+    }
+
+    #[cfg(unix)]
+    fn kill_by_signal(&self, signal: i32) {
+        {
+            let mut state = lock(&self.state);
+            state.state = LauncherSessionState::Exited;
+            state.exit_signal = Some(signal);
         }
         self.publish(LauncherSessionState::Exited);
     }
@@ -279,6 +306,10 @@ impl ProcessSupervisor for FakeSupervisor {
         lock(&self.state).exit_code
     }
 
+    fn exit_signal(&self) -> Option<i32> {
+        lock(&self.state).exit_signal
+    }
+
     fn subscribe(&self, listener: StateListener) {
         lock(&self.listeners).push(listener);
     }
@@ -298,6 +329,9 @@ impl ProcessSupervisor for FakeSupervisor {
         }
         lock(&self.state).state = LauncherSessionState::Running;
         self.publish(LauncherSessionState::Running);
+        if let Some(during_start) = &self.during_start {
+            during_start(self);
+        }
         if self.fail_after_started {
             return Err(SupervisorError::Io(std::io::Error::other(
                 "Fixture startup failed after creating child.",
@@ -340,6 +374,7 @@ struct FakeSupervisorFactory {
     created: Mutex<Vec<Arc<FakeSupervisor>>>,
     start_error: Option<StartError>,
     fail_after_started: bool,
+    during_start: Option<DuringStart>,
 }
 
 impl FakeSupervisorFactory {
@@ -348,6 +383,14 @@ impl FakeSupervisorFactory {
             created: Mutex::new(Vec::new()),
             start_error: Some(start_error),
             fail_after_started: false,
+            during_start: None,
+        }
+    }
+
+    fn during_start(action: impl Fn(&FakeSupervisor) + Send + Sync + 'static) -> Self {
+        Self {
+            during_start: Some(Arc::new(action)),
+            ..Self::default()
         }
     }
 
@@ -367,6 +410,7 @@ impl ProcessSupervisorFactory for FakeSupervisorFactory {
         let supervisor = Arc::new(FakeSupervisor::new(
             self.start_error.clone(),
             self.fail_after_started,
+            self.during_start.clone(),
         ));
         lock(&self.created).push(Arc::clone(&supervisor));
         supervisor
@@ -1621,6 +1665,280 @@ fn host_exit_reason_survives_the_later_process_exit_callback() {
     );
 }
 
+// A client killed by a signal has no exit code: the session, its folder and
+// the launcher's log say which signal it was, and that the client log stops.
+#[cfg(unix)]
+#[test]
+fn a_client_killed_by_a_signal_names_the_signal() {
+    use ac_launcher_core::window::sessions::describe_status;
+    let root = TempDir::new("orchestrator");
+    let supervisors = Arc::new(FakeSupervisorFactory::default());
+    let orchestrator = create_orchestrator(
+        &root,
+        Setup {
+            supervisors: supervisors.clone(),
+            ..Setup::default()
+        },
+    );
+    launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
+    let log = supervisors.single().spec().output_log_path.unwrap();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "[s1] entered the world\n[s1] cut of").unwrap();
+    supervisors.single().kill_by_signal(9);
+
+    let session = single_session(&orchestrator);
+    assert_eq!(session.state, LauncherActivityState::Exited);
+    assert_eq!(session.exit_code, None);
+    assert_eq!(session.status, "Host process was killed by SIGKILL (9).");
+    assert_eq!(
+        describe_status(&session),
+        "The client was killed by SIGKILL (9) — the server may hold this account for a short \
+         while."
+    );
+    assert!(
+        session
+            .error
+            .unwrap()
+            .starts_with("The client was killed by SIGKILL (9).")
+    );
+
+    let session = session_with_hint(&orchestrator);
+    let hint = LOG_STOPS;
+    assert!(session.error.unwrap().contains(hint));
+    let note = std::fs::read_to_string(log.with_file_name("client-exit.txt")).unwrap();
+    assert!(note.contains("killed by SIGKILL (9)"), "{note}");
+    assert!(note.contains(hint), "{note}");
+    let lines = SessionChanges::default().lines(&orchestrator.snapshot().unwrap());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.ends_with("the client's process ended: killed by SIGKILL (9)")),
+        "{lines:?}"
+    );
+}
+
+/// The client log of a started client, holding `text`.
+fn write_client_log(supervisor: &FakeSupervisor, text: &str) -> PathBuf {
+    let log = supervisor.spec().output_log_path.unwrap();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, text).unwrap();
+    log
+}
+
+/// The single session once its cause, looked for on another thread, is told.
+fn session_with_hint(
+    orchestrator: &LauncherOrchestrator,
+) -> ac_launcher_core::orchestration::LauncherSessionSnapshot {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let session = single_session(orchestrator);
+        if !session.ending.as_ref().unwrap().hints.is_empty() {
+            return session;
+        }
+        assert!(std::time::Instant::now() < deadline, "no hint came");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn exit_note(log: &Path) -> String {
+    std::fs::read_to_string(log.with_file_name("client-exit.txt")).unwrap()
+}
+
+// A crash is named in the session and in its folder. The launcher's log tells
+// the ending once, and the cause, found later on another thread, once.
+#[test]
+fn a_crash_is_named_and_logged_once_with_its_cause() {
+    let root = TempDir::new("orchestrator");
+    let supervisors = Arc::new(FakeSupervisorFactory::default());
+    let orchestrator = create_orchestrator(
+        &root,
+        Setup {
+            supervisors: supervisors.clone(),
+            ..Setup::default()
+        },
+    );
+    launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
+    let mut changes = SessionChanges::default();
+    let mut lines = changes.lines(&orchestrator.snapshot().unwrap());
+    let supervisor = supervisors.single();
+    let log = write_client_log(&supervisor, "[s1] entered the world\n[s1] cut of");
+
+    supervisor.exit(ACCESS_VIOLATION);
+    let before_hint = orchestrator.snapshot().unwrap();
+    assert_eq!(before_hint.sessions[0].exit_code, Some(ACCESS_VIOLATION));
+    assert_eq!(
+        before_hint.sessions[0].status,
+        "Host process exited with code 0xC0000005, access violation."
+    );
+    lines.extend(changes.lines(&before_hint));
+    let session = session_with_hint(&orchestrator);
+    assert_eq!(
+        session.error.unwrap(),
+        format!(
+            "The client closed unexpectedly. (exit code 0xC0000005, access violation) {LOG_STOPS}"
+        )
+    );
+    lines.extend(changes.lines(&orchestrator.snapshot().unwrap()));
+
+    let name = "session Local ACE / testaccount / +Acdream (s1)";
+    assert_eq!(
+        lines,
+        [
+            format!("{name}: Running"),
+            format!("{name}: Exited"),
+            format!("{name}: the client's process ended: exit code 0xC0000005, access violation"),
+            format!("{name}: {LOG_STOPS}"),
+        ]
+    );
+    let note = exit_note(&log);
+    assert!(
+        note.contains("The client's process ended: exit code 0xC0000005, access violation.\n"),
+        "{note}"
+    );
+    assert!(note.contains(LOG_STOPS), "{note}");
+}
+
+// The reason a client gave is not in its process's ending, so the log tells
+// both; the code of a client's own exit stays a plain number.
+#[test]
+fn an_ordinary_exit_code_is_noted_and_its_reason_logged() {
+    let root = TempDir::new("orchestrator");
+    let supervisors = Arc::new(FakeSupervisorFactory::default());
+    let statuses = Arc::new(QueueStatusSourceFactory::default());
+    let orchestrator = create_orchestrator(
+        &root,
+        Setup {
+            supervisors: supervisors.clone(),
+            statuses: statuses.clone(),
+            ..Setup::default()
+        },
+    );
+    launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
+    let log = write_client_log(&supervisors.single(), "");
+    supervisors.single().exit(6);
+    enqueue(&statuses.single(), exited("s1", 6, "enter world timed out"));
+    orchestrator.poll_status().unwrap();
+
+    let note = exit_note(&log);
+    assert!(
+        note.ends_with(" The client's process ended: exit code 6.\n"),
+        "{note}"
+    );
+    let lines = SessionChanges::default().lines(&orchestrator.snapshot().unwrap());
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[1].ends_with("the client's process ended: exit code 6"));
+    assert!(
+        lines[2].ends_with("The session ended with an error: enter world timed out. (exit code 6)")
+    );
+}
+
+// A client that logged out cleanly did so whatever ended its process
+// afterwards, and whichever of the two the launcher sees first; the folder
+// still tells how the process ended.
+#[test]
+fn a_crash_after_a_clean_logout_stays_a_clean_logout_in_either_order() {
+    for process_first in [false, true] {
+        let root = TempDir::new("orchestrator");
+        let supervisors = Arc::new(FakeSupervisorFactory::default());
+        let statuses = Arc::new(QueueStatusSourceFactory::default());
+        let orchestrator = create_orchestrator(
+            &root,
+            Setup {
+                supervisors: supervisors.clone(),
+                statuses: statuses.clone(),
+                ..Setup::default()
+            },
+        );
+        launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
+        let supervisor = supervisors.single();
+        let log = write_client_log(&supervisor, "[s1] ended: logged out (3 objects)\n");
+        if process_first {
+            supervisor.exit(ACCESS_VIOLATION);
+        }
+        enqueue(&statuses.single(), exited("s1", 0, "logged out"));
+        orchestrator.poll_status().unwrap();
+        if !process_first {
+            supervisor.exit(ACCESS_VIOLATION);
+        }
+
+        let session = single_session(&orchestrator);
+        assert!(session.exited_gracefully, "process first: {process_first}");
+        assert_eq!(session.exit_code, Some(0));
+        assert_eq!(session.error, None);
+        assert_eq!(session.status, "Exited: logged out (code 0).");
+        assert_eq!(session.ending.unwrap().code, Some(ACCESS_VIOLATION));
+        assert!(
+            orchestrator
+                .account_launch_capability("Local ACE", "testaccount", LaunchMode::Headless)
+                .unwrap()
+                .is_available,
+            "no hold after a clean logout"
+        );
+        let note = exit_note(&log);
+        assert!(note.contains("exit code 0xC0000005"), "{note}");
+    }
+}
+
+#[test]
+fn a_client_that_dies_at_once_is_a_failed_launch() {
+    let root = TempDir::new("orchestrator");
+    let supervisors = Arc::new(FakeSupervisorFactory::during_start(|supervisor| {
+        supervisor.exit(ACCESS_VIOLATION);
+    }));
+    let orchestrator = create_orchestrator(
+        &root,
+        Setup {
+            supervisors,
+            ..Setup::default()
+        },
+    );
+    let launched = launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
+    assert_eq!(launched.state, LauncherActivityState::Exited);
+    assert_eq!(launched.exit_code, Some(ACCESS_VIOLATION));
+    assert_eq!(
+        launched.error.as_deref(),
+        Some("The client closed unexpectedly. (exit code 0xC0000005, access violation)")
+    );
+}
+
+// A launch cancelled just after its process started: the launcher ends the
+// process itself, which is no failure, however the process then ends.
+#[test]
+fn a_launch_cancelled_after_its_process_started_shows_no_failure() {
+    let root = TempDir::new("orchestrator");
+    let cancellation = CancelToken::new();
+    let cancel = cancellation.clone();
+    let supervisors = Arc::new(FakeSupervisorFactory::during_start(move |supervisor| {
+        supervisor.ignore_stop();
+        cancel.cancel();
+    }));
+    let orchestrator = create_orchestrator(
+        &root,
+        Setup {
+            supervisors: supervisors.clone(),
+            ..Setup::default()
+        },
+    );
+    let launched = orchestrator.launch(
+        "Local ACE",
+        "testaccount",
+        Some("+Acdream"),
+        LaunchMode::Headless,
+        &cancellation,
+    );
+    assert!(matches!(launched, Err(OrchestratorError::Cancelled)));
+    assert_eq!(supervisors.single().stop_calls(), 1);
+
+    let session = single_session(&orchestrator);
+    assert_eq!(session.state, LauncherActivityState::Cancelled);
+    assert_eq!(session.error, None);
+    assert_eq!(session.status, "Operation cancelled.");
+    assert_eq!(session.stop, None, "the player did not press Stop");
+    let ending = session.ending.unwrap();
+    assert_eq!(ending.code, Some(1));
+    assert_eq!(ending.hints, [LAUNCHER_STOPPED_IT]);
+}
+
 // Not an OpenAC test: a failed client says why in plain words, not just its
 // exit code; the server's refusal is shown in the server's own words, even
 // when the process is seen to end before the client's report is read.
@@ -1642,10 +1960,10 @@ fn a_failed_client_says_why_in_plain_words() {
         },
     );
     launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
-    supervisors.single().exit(-1);
+    supervisors.single().exit(101);
     assert_eq!(
         single_session(&orchestrator).error.as_deref(),
-        Some("The client closed unexpectedly. (exit code -1)")
+        Some("The client closed unexpectedly. (exit code 101)")
     );
     orchestrator.clear_finished_sessions().unwrap();
     // Clearing the list does not lift the server's hold.
@@ -1764,11 +2082,16 @@ fn stop_runs_through_the_supervisor_and_makes_the_account_probeable_again() {
         },
     );
     let launched = launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
+    let log = write_client_log(&supervisors.single(), "");
 
     orchestrator
         .stop_session(&launched.session_id, Duration::from_millis(10), &none())
         .unwrap();
 
+    // It logged out by itself: nothing about the Stop to explain.
+    let note = exit_note(&log);
+    assert!(note.contains("exit code 0."), "{note}");
+    assert!(!note.contains(LAUNCHER_STOPPED_IT), "{note}");
     assert_eq!(supervisors.single().stop_calls(), 1);
     assert_eq!(
         single_session(&orchestrator).state,
@@ -1854,10 +2177,14 @@ fn a_stop_that_has_to_kill_is_a_stop_not_a_crash() {
     );
     let launched = launch(&orchestrator, Some("+Acdream"), LaunchMode::Headless).unwrap();
     supervisors.single().ignore_stop();
+    let log = write_client_log(&supervisors.single(), "");
     orchestrator
         .stop_session(&launched.session_id, Duration::from_millis(10), &none())
         .unwrap();
 
+    let note = exit_note(&log);
+    assert!(note.contains("exit code 1."), "{note}");
+    assert!(note.contains(LAUNCHER_STOPPED_IT), "{note}");
     let session = single_session(&orchestrator);
     assert_eq!(session.state, LauncherActivityState::Exited);
     assert_eq!(session.stop, Some(LauncherSessionStop::Forced));
@@ -2469,6 +2796,7 @@ mod relaunch {
             exit_code: (!live).then_some(0),
             error: None,
             created_at: SystemTime::UNIX_EPOCH + Duration::from_secs(id),
+            ending: None,
             exit_reason: None,
             exited_gracefully: false,
             server_message: None,

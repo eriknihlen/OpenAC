@@ -16,6 +16,7 @@ use std::time::Duration;
 use ac_core::chat::LogTextType;
 use ac_nav::motor::{MoveDirection, MovePace, MoveRequest, MoveUnit};
 use ac_runtime::character::CharacterCommand;
+use ac_runtime::character::advancement::AdvanceCommand;
 use ac_runtime::communication::{ChatEntryCommand, JournalCommand};
 use ac_runtime::gameplay::selection_cycle::{SelectionCycleDirection, SelectionCycleKind};
 use ac_runtime::gameplay::{
@@ -417,6 +418,12 @@ union! {
         2 => RaiseSkill { skill: u32, xp: u64 },
         3 => TrainSkill { skill: u32, credits: u32 },
     }
+    AdvanceCommand: "advance command" {
+        0 => Train { skill: String },
+        1 => RaiseAttribute { name: String, ranks: u32 },
+        2 => RaiseVital { name: String, ranks: u32 },
+        3 => RaiseSkill { name: String, ranks: u32 },
+    }
     LogTextType: "log text type" {
         0x00 => Default,
         0x01 => All,
@@ -611,4 +618,5 @@ session_command! {
     40 => LoginShown(readiness: DestinationReadiness),
     41 => PresentsWorld(presents: bool),
     42 => RevealWaited { generation: u64, waited: Duration },
+    43 => Advance(command: AdvanceCommand),
 }

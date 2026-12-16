@@ -1151,6 +1151,7 @@ pub(crate) fn spawn_console(
                         let (to_window, from_session) = mpsc::channel();
                         let spec = prefs.window_spec();
                         tracker.attaching(&id);
+                        crate::graphics::register_desktop_entry();
                         if host
                             .attach_to_session(spec, from_session, s.clone())
                             .is_err()

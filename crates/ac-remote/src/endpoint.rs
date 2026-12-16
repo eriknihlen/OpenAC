@@ -477,6 +477,7 @@ fn allowed(command: &SessionCommand, permissions: &Permissions) -> bool {
         | SessionCommand::ListCorpses(_)
         | SessionCommand::GameTime
         | SessionCommand::Character(_)
+        | SessionCommand::Advance(_)
         | SessionCommand::Ping
         | SessionCommand::ShowLinkStatus
         | SessionCommand::DismissGhost(_)

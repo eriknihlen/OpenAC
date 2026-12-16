@@ -93,6 +93,8 @@ character_vitals -
 character_enchantments -
 character_all_enchantments -
 character_advance -
+character_advance_price -
+character_advance_ranks -
 character_options -
 character_set_option -
 world_objects -

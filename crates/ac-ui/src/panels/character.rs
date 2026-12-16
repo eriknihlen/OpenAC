@@ -322,20 +322,9 @@ impl From<&ac_dat::objects::ExperienceTable> for ExperienceCurves {
 }
 
 /// Experience to raise `amount` ranks from `ranks` with `spent` already
-/// spent: the curve at the target rank (at most the last) less what was
-/// spent; 0 at the top or past the curve.
-#[must_use]
-pub fn raise_cost_from_curve(curve: &[u32], ranks: u32, spent: u32, amount: u32) -> u64 {
-    if curve.is_empty() || amount == 0 {
-        return 0;
-    }
-    let max_index = curve.len() as u64 - 1;
-    if max_index <= u64::from(ranks) {
-        return 0;
-    }
-    let target = (u64::from(ranks) + u64::from(amount)).min(max_index);
-    u64::from(curve[target as usize]).saturating_sub(u64::from(spent))
-}
+/// spent (the runtime prices the console's and the plugins' raises the
+/// same way).
+pub use ac_runtime::character::advancement::raise_cost_from_curve;
 
 /// Experience to the next level, the meter's fill, and whether there is no
 /// next level (the top of the table, or nothing left to earn).

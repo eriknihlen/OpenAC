@@ -10,6 +10,7 @@ mod multi;
 mod options;
 mod plugins;
 mod portal_failure;
+mod realtime;
 mod remote;
 mod remote_settings;
 mod session_config;
@@ -43,6 +44,8 @@ fn plugin_api_file_text() -> String {
 }
 
 fn main() -> ExitCode {
+    // First: it must come before any thread.
+    realtime::refuse_realtime_audio();
     // A panic on any thread leaves a local crash report in the crash folder
     // under the logs, with what the open window (if any) knew.
     let facts = ac_render::facts::SharedFacts::default();
@@ -547,6 +550,7 @@ fn spawn_console(
                     (ConsoleInput::Window { .. }, Some(host)) => {
                         let (to_window, from_session) = std::sync::mpsc::channel();
                         let spec = prefs.window_spec();
+                        graphics::register_desktop_entry();
                         if host
                             .attach_to_session(spec, from_session, commands.clone())
                             .is_err()
