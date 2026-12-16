@@ -6,6 +6,10 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::Receiver;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ac_agent_wire::AUTH_PATIENCE;
+use ac_host::json_line::to_line;
 
 const TOKEN: &str = "a-test-token-long-enough-1234";
 
@@ -995,5 +999,31 @@ fn moves_nobody_asked_for_are_missed_by_who_comes_back_for_them() {
     let mut other = authenticated(bridge.address);
     assert!(!subscribe(&mut other, Some(newest), &moves).1);
     assert!(subscribe(&mut other, Some(last), &moves).1);
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn a_port_the_system_chose_is_told_in_the_status_file_without_the_token() {
+    let audit = audit_path("address");
+    let status = audit_path("address-status");
+    let (bridge, _listener) = bridge(Access::Read, 10, &audit);
+    bridge.report_address([("alpha", Some(status.as_path())), ("beta", None)]);
+    let told = std::fs::read_to_string(&status).unwrap();
+    let line = ac_host::json::parse(told.trim().as_bytes()).unwrap();
+    assert_eq!(text_member(Some(&line), "e"), Some("agentBridge"));
+    assert_eq!(text_member(Some(&line), "sessionId"), Some("alpha"));
+    assert_eq!(
+        text_member(Some(&line), "address"),
+        Some(bridge.address.to_string().as_str())
+    );
+    assert!(!told.contains(TOKEN));
+    // Whoever named the port knows it: nothing is written.
+    std::fs::remove_file(&status).unwrap();
+    let named = Bridge {
+        address: bridge.address,
+        chosen: false,
+    };
+    named.report_address([("alpha", Some(status.as_path()))]);
+    assert!(!status.exists());
     let _ = std::fs::remove_file(&audit);
 }

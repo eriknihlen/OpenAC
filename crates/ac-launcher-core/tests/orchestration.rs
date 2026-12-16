@@ -3568,3 +3568,726 @@ fn only_a_running_play_session_switches() {
     assert!(orchestrator.set_session_window("s1", true).is_err());
     assert!(supervisors.single().lines().is_empty());
 }
+
+// ---- restarting a client -----------------------------------------------------
+
+/// A clock the test moves.
+#[derive(Clone)]
+struct HandClock(Arc<Mutex<SystemTime>>);
+
+impl HandClock {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(SystemTime::now())))
+    }
+
+    fn clock(&self) -> Clock {
+        let time = Arc::clone(&self.0);
+        Arc::new(move || *lock(&time))
+    }
+
+    fn advance(&self, by: Duration) {
+        let mut time = lock(&self.0);
+        *time += by;
+    }
+}
+
+/// Waits for `what` to come true; a restart runs on threads of its own.
+fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !holds() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A supervisor as the real one is at its end: the stop returns, and the
+/// process counts as gone, before the exit is published.
+#[derive(Default)]
+struct LateSupervisor {
+    me: Mutex<std::sync::Weak<LateSupervisor>>,
+    /// It does not log out: the stop kills it.
+    killed: bool,
+    gone: std::sync::atomic::AtomicBool,
+    listeners: Mutex<Vec<StateListener>>,
+}
+
+impl LateSupervisor {
+    fn publish(&self, state: LauncherSessionState) {
+        let listeners = lock(&self.listeners).clone();
+        for listener in listeners {
+            listener(state);
+        }
+    }
+}
+
+impl ProcessSupervisor for LateSupervisor {
+    fn state(&self) -> LauncherSessionState {
+        if self.gone.load(Ordering::SeqCst) {
+            LauncherSessionState::Exited
+        } else {
+            LauncherSessionState::Running
+        }
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        self.gone.load(Ordering::SeqCst).then_some(0)
+    }
+
+    fn subscribe(&self, listener: StateListener) {
+        lock(&self.listeners).push(listener);
+    }
+
+    fn start(&self, _: &LauncherProcessSpec, _: Option<&str>) -> Result<(), SupervisorError> {
+        self.publish(LauncherSessionState::Running);
+        Ok(())
+    }
+
+    fn stop(&self, _timeout: Duration) -> Result<StopOutcome, SupervisorError> {
+        self.gone.store(true, Ordering::SeqCst);
+        let me = lock(&self.me).upgrade().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            me.publish(LauncherSessionState::Exited);
+        });
+        Ok(if self.killed {
+            StopOutcome::Killed
+        } else {
+            StopOutcome::Exited
+        })
+    }
+
+    fn try_send_line(&self, _line: &str) -> bool {
+        false
+    }
+
+    fn dispose(&self) {}
+}
+
+#[derive(Default)]
+struct LateSupervisorFactory {
+    created: AtomicUsize,
+    killed: bool,
+}
+
+impl ProcessSupervisorFactory for LateSupervisorFactory {
+    fn create(&self) -> Arc<dyn ProcessSupervisor> {
+        self.created.fetch_add(1, Ordering::SeqCst);
+        let supervisor = Arc::new(LateSupervisor {
+            killed: self.killed,
+            ..LateSupervisor::default()
+        });
+        *lock(&supervisor.me) = Arc::downgrade(&supervisor);
+        supervisor
+    }
+}
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+type Restarted =
+    Result<ac_launcher_core::orchestration::LauncherSessionSnapshot, OrchestratorError>;
+
+/// Runs the restart of `s1` on a thread of its own while `meanwhile` acts
+/// (it can ask whether the restart has ended). A test that fails there ends
+/// the restart too, instead of waiting for it.
+fn while_restarting(
+    launcher: &LauncherOrchestrator,
+    meanwhile: impl FnOnce(&dyn Fn() -> bool),
+) -> Restarted {
+    std::thread::scope(|scope| {
+        let restart = scope.spawn(|| launcher.restart_session("s1", STOP_TIMEOUT));
+        let acted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            meanwhile(&|| restart.is_finished());
+            until("the restart's end", || restart.is_finished());
+        }));
+        if let Err(failed) = acted {
+            let was_over = restart.is_finished();
+            launcher.cancel_restarts();
+            eprintln!("the restart (over: {was_over}): {:?}", restart.join());
+            std::panic::resume_unwind(failed);
+        }
+        restart.join().unwrap()
+    })
+}
+
+/// A character in the world, ready to be restarted.
+struct RestartRig {
+    _root: TempDir,
+    clock: HandClock,
+    supervisors: Arc<FakeSupervisorFactory>,
+    statuses: Arc<QueueStatusSourceFactory>,
+    launcher: LauncherOrchestrator,
+}
+
+impl RestartRig {
+    fn new() -> Self {
+        let root = TempDir::new("restart");
+        let clock = HandClock::new();
+        let supervisors = Arc::new(FakeSupervisorFactory::default());
+        let statuses = Arc::new(QueueStatusSourceFactory::default());
+        let launcher = create_orchestrator(
+            &root,
+            Setup {
+                supervisors: Arc::clone(&supervisors) as Arc<dyn ProcessSupervisorFactory>,
+                statuses: Arc::clone(&statuses) as Arc<dyn StatusEventSourceFactory>,
+                clock: Some(clock.clock()),
+                ..Setup::default()
+            },
+        );
+        launch(&launcher, Some("+Acdream"), LaunchMode::Headless).unwrap();
+        let rig = Self {
+            _root: root,
+            clock,
+            supervisors,
+            statuses,
+            launcher,
+        };
+        rig.tell(0, entered_world("s1", "+Acdream"));
+        rig.launcher.poll_status().unwrap();
+        rig
+    }
+
+    /// Client `index` (from 0) writes `event` to its status file; nobody
+    /// has read it yet.
+    fn tell(&self, index: usize, event: StatusEvent) {
+        enqueue(&lock(&self.statuses.created)[index].0, event);
+    }
+
+    /// The clients whose process runs or ran. One that is only being set
+    /// up has no status file yet, and its end would be overwritten.
+    fn started(&self) -> usize {
+        let created = self.supervisors.created();
+        created
+            .iter()
+            .filter(|client| lock(&client.state).state != LauncherSessionState::Starting)
+            .count()
+    }
+
+    /// How `session` was stopped. By id: while the clock stands still no
+    /// session is newer than another.
+    fn stop_of(&self, session: &str) -> Option<LauncherSessionStop> {
+        let state = self.launcher.snapshot().unwrap();
+        let found = state.sessions.iter().find(|s| s.session_id == session);
+        found.unwrap().stop
+    }
+
+    /// Time passes, and something happens that makes everyone look.
+    fn pass(&self, by: Duration) {
+        self.clock.advance(by);
+        self.launcher.set_show_beta_plugins(true).unwrap();
+    }
+
+    /// Runs the restart of `s1` while `meanwhile` acts.
+    fn restart(
+        &self,
+        meanwhile: impl FnOnce(&Self),
+    ) -> Result<ac_launcher_core::orchestration::LauncherSessionSnapshot, OrchestratorError> {
+        while_restarting(&self.launcher, |_| meanwhile(self))
+    }
+
+    fn capability(&self) -> ac_launcher_core::orchestration::LauncherCapability {
+        self.launcher
+            .account_launch_capability("Local ACE", "testaccount", LaunchMode::Headless)
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_client_that_logged_out_cleanly_starts_again_at_once() {
+    let rig = RestartRig::new();
+    // Written as it ends; nobody polls the file before the restart does.
+    rig.tell(0, exited("s1", 0, "quit"));
+    let session = rig
+        .restart(|rig| {
+            // The clock stands still: a hold misjudged would never end.
+            until("the second start", || rig.started() == 2);
+            rig.tell(1, entered_world("s2", "+Acdream"));
+        })
+        .unwrap();
+    assert_eq!(session.session_id, "s2");
+    assert_eq!(session.launch_mode, Some(LaunchMode::Headless));
+    assert_eq!(session.character_name.as_deref(), Some("+Acdream"));
+    assert_eq!(rig.supervisors.created()[0].stop_calls(), 1);
+    assert!(!rig.launcher.is_restarting());
+}
+
+#[test]
+fn an_exit_published_after_the_stop_returned_is_waited_for() {
+    for killed in [false, true] {
+        let root = TempDir::new("restart-late");
+        let supervisors = Arc::new(LateSupervisorFactory {
+            killed,
+            ..LateSupervisorFactory::default()
+        });
+        let statuses = Arc::new(QueueStatusSourceFactory::default());
+        let clock = HandClock::new();
+        let launcher = create_orchestrator(
+            &root,
+            Setup {
+                supervisors: Arc::clone(&supervisors) as Arc<dyn ProcessSupervisorFactory>,
+                statuses: Arc::clone(&statuses) as Arc<dyn StatusEventSourceFactory>,
+                clock: Some(clock.clock()),
+                ..Setup::default()
+            },
+        );
+        launch(&launcher, Some("+Acdream"), LaunchMode::Headless).unwrap();
+        if !killed {
+            enqueue(&statuses.single(), exited("s1", 0, "quit"));
+        }
+        // Its status file comes right after its process object.
+        let started = || {
+            supervisors.created.load(Ordering::SeqCst) == 2 && lock(&statuses.created).len() == 2
+        };
+        let session = while_restarting(&launcher, |over| {
+            if killed {
+                until("the hold", || {
+                    assert!(!over(), "the restart gave up");
+                    launcher
+                        .account_launch_capability("Local ACE", "testaccount", LaunchMode::Headless)
+                        .unwrap()
+                        .held_for
+                        .is_some()
+                });
+                assert!(!started());
+                clock.advance(SERVER_SESSION_HOLD);
+                launcher.set_show_beta_plugins(true).unwrap();
+            }
+            until("the second start", || {
+                assert!(!over(), "the restart gave up");
+                started()
+            });
+            enqueue(
+                &lock(&statuses.created)[1].0,
+                entered_world("s2", "+Acdream"),
+            );
+        });
+        assert_eq!(session.unwrap().session_id, "s2");
+    }
+}
+
+#[test]
+fn a_killed_client_starts_again_once_the_server_lets_go() {
+    let rig = RestartRig::new();
+    rig.supervisors.single().ignore_stop();
+    let session = rig
+        .restart(|rig| {
+            until("the hold", || rig.capability().held_for.is_some());
+            let capability = rig.capability();
+            assert!(
+                capability.reason.as_deref().unwrap().contains("Restarting"),
+                "{capability:?}"
+            );
+            // Told by the stop as it returns, a moment after the exit.
+            until("the kill", || {
+                single_session(&rig.launcher).stop == Some(LauncherSessionStop::Forced)
+            });
+            rig.pass(SERVER_SESSION_HOLD - Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(rig.started(), 1, "the server may still hold it");
+            rig.pass(Duration::from_secs(1));
+            until("the second start", || rig.started() == 2);
+            rig.tell(1, entered_world("s2", "+Acdream"));
+        })
+        .unwrap();
+    assert_eq!(session.session_id, "s2");
+}
+
+#[test]
+fn a_refusal_because_the_account_is_in_use_is_tried_again_after_the_hold() {
+    let rig = RestartRig::new();
+    rig.tell(0, exited("s1", 0, "quit"));
+    let session = rig
+        .restart(|rig| {
+            for attempt in 2..=3 {
+                until("a start", || rig.started() == attempt);
+                rig.tell(
+                    attempt - 1,
+                    refused(
+                        &format!("s{attempt}"),
+                        29,
+                        "login refused",
+                        Some("Your account is in use."),
+                        true,
+                    ),
+                );
+                rig.supervisors.created()[attempt - 1].exit(29);
+                until("the hold", || rig.capability().held_for.is_some());
+                rig.pass(SERVER_SESSION_HOLD);
+            }
+            until("the last start", || rig.started() == 4);
+            rig.tell(3, entered_world("s4", "+Acdream"));
+        })
+        .unwrap();
+    assert_eq!(session.session_id, "s4");
+}
+
+#[test]
+fn a_client_that_fails_to_come_back_says_why() {
+    let rig = RestartRig::new();
+    rig.tell(0, exited("s1", 0, "quit"));
+    let error = rig
+        .restart(|rig| {
+            until("the second start", || rig.started() == 2);
+            rig.tell(1, exited("s2", 3, "the server did not answer"));
+            rig.supervisors.created()[1].exit(3);
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&error, OrchestratorError::Operation(why) if !why.trim().is_empty()),
+        "{error:?}"
+    );
+    assert_eq!(rig.started(), 2, "only a refused login is tried again");
+}
+
+#[test]
+fn any_stop_ends_a_restart_and_the_client_stays_down() {
+    // While the server's hold is waited out: nothing runs any more.
+    let rig = RestartRig::new();
+    rig.supervisors.single().ignore_stop();
+    let error = rig
+        .restart(|rig| {
+            until("the hold", || rig.capability().held_for.is_some());
+            rig.launcher
+                .stop_session("s1", STOP_TIMEOUT, &none())
+                .unwrap();
+        })
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::Cancelled), "{error:?}");
+    rig.pass(SERVER_SESSION_HOLD);
+    assert_eq!(rig.started(), 1);
+    assert!(rig.capability().is_available, "the account is free again");
+
+    // While the new client logs in.
+    let rig = RestartRig::new();
+    rig.tell(0, exited("s1", 0, "quit"));
+    let error = rig
+        .restart(|rig| {
+            until("the second session", || {
+                rig.launcher
+                    .snapshot()
+                    .unwrap()
+                    .sessions
+                    .iter()
+                    .any(|session| session.session_id == "s2" && !session.startup_in_flight)
+            });
+            rig.launcher
+                .stop_session("s2", STOP_TIMEOUT, &none())
+                .unwrap();
+        })
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::Cancelled), "{error:?}");
+    // By the Stop, by the restart that gives way to it, or by both.
+    assert!(rig.supervisors.created()[1].stop_calls() >= 1);
+
+    // The launcher closing is one too.
+    let rig = RestartRig::new();
+    rig.supervisors.single().ignore_stop();
+    let error = rig
+        .restart(|rig| {
+            until("the hold", || rig.capability().held_for.is_some());
+            rig.launcher.close_to_new_sessions().unwrap();
+        })
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::Cancelled), "{error:?}");
+}
+
+#[test]
+fn a_cancel_just_after_the_new_client_started_stops_that_client() {
+    let rig = RestartRig::new();
+    rig.tell(0, exited("s1", 0, "quit"));
+    let rig = Arc::new(rig);
+    let there = Arc::downgrade(&rig);
+    // Once: a cancel is a change itself.
+    let cancelled = AtomicUsize::new(0);
+    // Told on the restart's own thread once its launch is done, when no
+    // launch is left that the cancel could end.
+    rig.launcher.subscribe(Arc::new(move || {
+        let Some(rig) = there.upgrade() else { return };
+        let launched = rig.launcher.snapshot().is_ok_and(|state| {
+            state
+                .sessions
+                .iter()
+                .any(|session| session.session_id == "s2" && !session.startup_in_flight)
+        });
+        if launched && cancelled.fetch_add(1, Ordering::SeqCst) == 0 {
+            rig.launcher.cancel_restart("Local ACE", "testaccount");
+        }
+    }));
+    let error = rig.restart(|_| {}).unwrap_err();
+    assert!(matches!(error, OrchestratorError::Cancelled), "{error:?}");
+    let second = &rig.supervisors.created()[1];
+    assert_eq!(second.stop_calls(), 1, "nobody else stops it");
+    let state = rig.launcher.snapshot().unwrap();
+    assert!(
+        state
+            .sessions
+            .iter()
+            .all(|session| !session.is_process_or_start_active()),
+        "{state:?}"
+    );
+    // Automatic relaunch leaves it down too.
+    assert!(rig.stop_of("s2").is_some());
+}
+
+/// The refused client ended by itself, which automatic relaunch would
+/// answer with another start.
+#[test]
+fn a_cancelled_restart_leaves_its_refused_client_as_stopped() {
+    let rig = RestartRig::new();
+    rig.tell(0, exited("s1", 0, "quit"));
+    rig.restart(|rig| {
+        until("the second start", || rig.started() == 2);
+        rig.tell(1, refused("s2", 29, "login refused", Some("In use."), true));
+        rig.supervisors.created()[1].exit(29);
+        until("the hold", || rig.capability().held_for.is_some());
+        assert!(rig.launcher.cancel_restart("Local ACE", "testaccount"));
+    })
+    .unwrap_err();
+    assert_eq!(rig.stop_of("s2"), Some(LauncherSessionStop::Requested));
+}
+
+#[test]
+fn a_restart_gives_up_when_the_account_stays_in_use() {
+    let rig = RestartRig::new();
+    rig.tell(0, exited("s1", 0, "quit"));
+    let error = while_restarting(&rig.launcher, |over| {
+        for attempt in 2..60 {
+            until("a start or the end", || over() || rig.started() == attempt);
+            if over() {
+                break;
+            }
+            rig.tell(
+                attempt - 1,
+                refused(
+                    &format!("s{attempt}"),
+                    29,
+                    "login refused",
+                    Some("Your account is in use."),
+                    true,
+                ),
+            );
+            rig.supervisors.created()[attempt - 1].exit(29);
+            until("the hold or the end", || {
+                over() || rig.capability().held_for.is_some()
+            });
+            rig.pass(SERVER_SESSION_HOLD);
+        }
+    })
+    .unwrap_err();
+    let OrchestratorError::Operation(why) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        why.contains("10 minutes") && why.contains("in use"),
+        "{why}"
+    );
+    // The first client, then one every hold for ten minutes.
+    assert!((20..=24).contains(&rig.started()), "{}", rig.started());
+}
+
+#[test]
+fn an_exit_report_another_thread_is_just_applying_is_not_missed() {
+    // The clock is read between an event's reading and its applying: it
+    // holds the thread named here until it is let go.
+    let held = Arc::new(Mutex::new(None::<std::thread::ThreadId>));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let clock: Clock = {
+        let (held, inside) = (Arc::clone(&held), Arc::clone(&inside));
+        Arc::new(move || {
+            let me = Some(std::thread::current().id());
+            if *lock(&held) == me {
+                inside.store(1, Ordering::SeqCst);
+                while *lock(&held) == me {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            SystemTime::now()
+        })
+    };
+    let root = TempDir::new("restart-report");
+    let supervisors = Arc::new(FakeSupervisorFactory::default());
+    let statuses = Arc::new(QueueStatusSourceFactory::default());
+    let launcher = create_orchestrator(
+        &root,
+        Setup {
+            supervisors: Arc::clone(&supervisors) as Arc<dyn ProcessSupervisorFactory>,
+            statuses: Arc::clone(&statuses) as Arc<dyn StatusEventSourceFactory>,
+            clock: Some(clock),
+            ..Setup::default()
+        },
+    );
+    launch(&launcher, Some("+Acdream"), LaunchMode::Headless).unwrap();
+    enqueue(&statuses.single(), exited("s1", 0, "quit"));
+    let error = while_restarting(&launcher, |over| {
+        until("the second start", || {
+            supervisors
+                .created()
+                .get(1)
+                .is_some_and(|client| lock(&client.state).state == LauncherSessionState::Running)
+        });
+        std::thread::scope(|scope| {
+            // The window's poll reads the refusal and is held before it
+            // has applied it.
+            scope.spawn(|| {
+                *lock(&held) = Some(std::thread::current().id());
+                while inside.load(Ordering::SeqCst) == 0 {
+                    let queue = Arc::clone(&lock(&statuses.created)[1].0);
+                    enqueue(
+                        &queue,
+                        refused(
+                            "s2",
+                            29,
+                            "login refused",
+                            Some("Your account is in use."),
+                            true,
+                        ),
+                    );
+                    launcher.poll_status().unwrap();
+                }
+            });
+            until("the poll", || inside.load(Ordering::SeqCst) == 1);
+            lock(&statuses.created)[1].0.lock().unwrap().clear();
+            supervisors.created()[1].exit(29);
+            std::thread::sleep(Duration::from_millis(400));
+            let gave_up = over();
+            *lock(&held) = None;
+            assert!(!gave_up, "the restart judged the end without its report");
+        });
+        // The refusal counts: the next try waits for the hold.
+        until("the hold", || {
+            launcher
+                .account_launch_capability("Local ACE", "testaccount", LaunchMode::Headless)
+                .unwrap()
+                .held_for
+                .is_some()
+        });
+        assert!(!over());
+        launcher.cancel_restarts();
+    })
+    .unwrap_err();
+    assert!(matches!(error, OrchestratorError::Cancelled), "{error:?}");
+}
+
+#[test]
+fn nobody_else_starts_on_an_account_that_is_restarting() {
+    let rig = RestartRig::new();
+    rig.supervisors.single().ignore_stop();
+    rig.restart(|rig| {
+        until("the hold", || rig.capability().held_for.is_some());
+        assert!(rig.launcher.is_restarting());
+        let second = rig.launcher.restart_session("s1", STOP_TIMEOUT);
+        assert!(second.is_err());
+        let other = launch(&rig.launcher, Some("+Acdream"), LaunchMode::Headless).unwrap_err();
+        assert!(other.to_string().contains("restarting"), "{other}");
+        assert!(rig.launcher.cancel_restart("Local ACE", "TESTACCOUNT"));
+    })
+    .unwrap_err();
+    assert!(!rig.launcher.cancel_restart("Local ACE", "testaccount"));
+}
+
+// ---- the clients' agent bridges ------------------------------------------------
+
+#[test]
+fn a_client_gets_a_bridge_of_its_own_only_while_agents_are_allowed() {
+    use ac_launcher_core::orchestration::AgentConnection;
+    use ac_launcher_core::profiles::ClientAgentAccess;
+
+    let root = TempDir::new("client-agents");
+    let paths = root.path_set();
+    let mut store = LauncherProfileStore::new(profile_path(&paths), None).unwrap();
+    store.add_server("Local ACE", "127.0.0.1", 9000).unwrap();
+    for account in ["one", "two", "three"] {
+        store.add_account("Local ACE", account, PASSWORD).unwrap();
+    }
+    store.save().unwrap();
+    let supervisors = Arc::new(FakeSupervisorFactory::default());
+    let statuses = Arc::new(QueueStatusSourceFactory::default());
+    let made = Arc::new(AtomicUsize::new(0));
+    let sessions = Arc::new(AtomicUsize::new(0));
+    let launcher = LauncherOrchestrator::with_parts(
+        store,
+        paths,
+        test_executables(),
+        Some(install()),
+        OrchestratorParts {
+            platform: Some(windows_capabilities()),
+            supervisor_factory: Some(Arc::clone(&supervisors) as Arc<dyn ProcessSupervisorFactory>),
+            status_source_factory: Some(Arc::clone(&statuses) as Arc<dyn StatusEventSourceFactory>),
+            session_id_factory: Some(Arc::new(move || {
+                format!("s{}", sessions.fetch_add(1, Ordering::SeqCst) + 1)
+            })),
+            agent_token: Some(Arc::new(move || {
+                let n = made.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("made-token-number-{n:0>10}"))
+            })),
+            ..OrchestratorParts::default()
+        },
+    );
+    let start = |account: &str| {
+        launcher
+            .launch("Local ACE", account, None, LaunchMode::GuiSelect, &none())
+            .unwrap()
+    };
+    let variable = |index: usize, name: &str| {
+        supervisors.created()[index]
+            .spec()
+            .environment
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value.clone())
+    };
+
+    start("one");
+    assert_eq!(variable(0, "OPENAC_AGENT_BRIDGE"), None);
+    assert_eq!(
+        launcher.agent_connection("s1").unwrap(),
+        AgentConnection::NotOffered
+    );
+
+    launcher
+        .set_client_agents(Some(ClientAgentAccess::Act))
+        .unwrap();
+    start("two");
+    start("three");
+    for index in [1, 2] {
+        assert_eq!(
+            variable(index, "OPENAC_AGENT_BRIDGE").as_deref(),
+            Some("127.0.0.1:0")
+        );
+        assert_eq!(
+            variable(index, "OPENAC_AGENT_ACCESS").as_deref(),
+            Some("act")
+        );
+    }
+    let tokens = [1, 2].map(|index| variable(index, "OPENAC_AGENT_TOKEN").unwrap());
+    assert_ne!(tokens[0], tokens[1], "each client has its own");
+    // One already running is not reached: it has none.
+    assert_eq!(
+        launcher.agent_connection("s1").unwrap(),
+        AgentConnection::NotOffered
+    );
+    assert_eq!(
+        launcher.agent_connection("s3").unwrap(),
+        AgentConnection::Starting
+    );
+    enqueue(
+        &lock(&statuses.created)[2].0,
+        event(
+            "s3",
+            "agentBridge",
+            StatusEventKind::AgentBridge {
+                address: "127.0.0.1:50123".into(),
+            },
+        ),
+    );
+    launcher.poll_status().unwrap();
+    let connection = launcher.agent_connection("s3").unwrap();
+    let AgentConnection::Ready { address, token } = &connection else {
+        panic!("{connection:?}");
+    };
+    assert_eq!(address, "127.0.0.1:50123");
+    assert!(token.is(&tokens[1]));
+    // Nothing the launcher shows or logs holds a token.
+    let shown = format!("{connection:?} {:?}", launcher.snapshot().unwrap());
+    assert!(tokens.iter().all(|token| !shown.contains(token)), "{shown}");
+    assert!(!shown.contains("unknown host event"), "{shown}");
+}

@@ -45,3 +45,5 @@ pub mod time;
 pub mod updates;
 pub mod url;
 pub mod window;
+#[cfg(windows)]
+mod windows_user;

@@ -129,6 +129,12 @@ impl LauncherUi for LauncherApp {
         ctx.request_repaint_after(POLL_INTERVAL);
     }
 
+    fn woken(&mut self) {
+        if self.started {
+            self.window.poll();
+        }
+    }
+
     fn wants_screenshot(&mut self) -> bool {
         std::mem::take(&mut self.capture_next)
     }

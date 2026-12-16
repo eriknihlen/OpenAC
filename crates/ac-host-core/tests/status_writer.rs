@@ -471,6 +471,15 @@ fn window_lines_are_byte_exact() {
         line(ac_host_core::status::StatusEvent::WindowFailed { error: "no GPU" }),
         format!("{},\"error\":\"no GPU\"}}", envelope("windowFailed"))
     );
+    assert_eq!(
+        line(ac_host_core::status::StatusEvent::AgentBridge {
+            address: "127.0.0.1:50123"
+        }),
+        format!(
+            "{},\"address\":\"127.0.0.1:50123\"}}",
+            envelope("agentBridge")
+        )
+    );
 }
 
 #[test]

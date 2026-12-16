@@ -20,3 +20,15 @@ mod transport;
 
 pub use probe::UdpReachabilityProbe;
 pub use transport::OsHttpTransport;
+
+/// `length` letters and digits from the operating system's random source,
+/// for a token.
+///
+/// # Errors
+/// The system's source failed; its words say how.
+pub fn random_text(length: usize) -> Result<String, String> {
+    ac_proxy::random_string(
+        b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        length,
+    )
+}

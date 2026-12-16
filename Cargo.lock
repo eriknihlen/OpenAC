@@ -19,6 +19,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
+name = "ac-agent-wire"
+version = "0.2.25"
+dependencies = [
+ "ac-host-core",
+]
+
+[[package]]
 name = "ac-audio"
 version = "0.2.25"
 dependencies = [
@@ -82,6 +89,7 @@ dependencies = [
 name = "ac-launcher-core"
 version = "0.2.25"
 dependencies = [
+ "ac-agent-wire",
  "ac-host-core",
  "ac-plugin-icon",
  "ac-plugin-manifest",
@@ -2628,6 +2636,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "openac"
 version = "0.2.25"
 dependencies = [
+ "ac-agent-wire",
  "ac-bits",
  "ac-core",
  "ac-host",
@@ -2648,6 +2657,7 @@ dependencies = [
 name = "openac-launcher"
 version = "0.2.25"
 dependencies = [
+ "ac-agent-wire",
  "ac-host-core",
  "ac-launcher-core",
  "ac-launcher-net",

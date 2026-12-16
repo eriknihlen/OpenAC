@@ -31,6 +31,7 @@ mod tunnel;
 
 pub use auth::{ProxyAuth, Step, split_challenges};
 pub use base64::{decode as base64_decode, encode as base64_encode};
+pub use random::string as random_string;
 pub use resolve::{
     Credentials, EnvironmentProxy, Proxies, ProxyKind, ProxyServer, Route, SystemProxy, Target,
     parse_proxy,

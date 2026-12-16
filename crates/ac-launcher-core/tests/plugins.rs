@@ -4622,6 +4622,7 @@ fn launcher_core_depends_only_on_pure_rust_crates_it_names() {
     assert_eq!(
         dependencies,
         [
+            "ac-agent-wire",
             "ac-host-core",
             "ac-plugin-icon",
             "ac-plugin-manifest",

@@ -17,9 +17,11 @@ use ac_host_core::PathSet;
 use ac_host_core::local_time::LocalZone;
 
 use super::capabilities::{LauncherCapability, LauncherPlatformCapabilities};
+use super::client_agent::{GivenBridge, TokenFactory};
 use super::ending::{self, LauncherSessionEnding, exit_code_text};
 use super::executables::LauncherExecutableSet;
 use super::exit_reason::{ClientExit, describe_client_exit};
+use super::restart::{Changes, RESTARTING, Restart, restarting_capability};
 use super::snapshot::{
     LauncherAccountSnapshot, LauncherActivityKind, LauncherActivityState,
     LauncherCharacterSnapshot, LauncherServerSnapshot, LauncherSessionSnapshot,
@@ -33,9 +35,9 @@ use crate::launching::{
 };
 use crate::plugins::PluginCatalog;
 use crate::profiles::{
-    AccountProfile, CharacterProfile, CharacterRosterEntry, LaunchMode, LauncherProfileStore,
-    LauncherTextEditorKind, ProfileError, ServerProfile, apply_text, describe_account_removals,
-    read_text, same_account,
+    AccountProfile, CharacterProfile, CharacterRosterEntry, ClientAgentAccess, LaunchMode,
+    LauncherProfileStore, LauncherTextEditorKind, ProfileError, ServerProfile, apply_text,
+    describe_account_removals, read_text, same_account,
     thwarg::{self, ThwargFiles, ThwargImportReport},
 };
 use crate::status::{
@@ -59,6 +61,9 @@ const INSTALL_VERIFIED: &str = "Client content SHA-256, size, and bake-tool vers
 const INSTALL_CONFIGURED: &str = "Client content paths are configured.";
 /// Why nothing starts while the launcher closes.
 pub const LAUNCHER_CLOSING: &str = "The launcher is closing.";
+/// Why a program may not move a server that has accounts.
+const SERVER_STAYS: &str = "This server has saved accounts, whose passwords would go to the new \
+                            address: only the player changes it, in the launcher (Edit Servers).";
 const ALREADY_RUNNING: &str = "A session or character refresh is already running for this account.";
 /// How long a client in the world may go without reporting progress (it
 /// writes a heartbeat every 10 s) before it shows as not responding.
@@ -134,6 +139,9 @@ pub struct OrchestratorParts {
     pub update_session_barrier: Option<UpdateSessionBarrier>,
     /// The clock (default: the system clock).
     pub clock: Option<Clock>,
+    /// Makes the token of a client's agent bridge, from the system's random
+    /// source; without it no client gets one.
+    pub agent_token: Option<TokenFactory>,
 }
 
 impl std::fmt::Debug for OrchestratorParts {
@@ -150,7 +158,7 @@ impl std::fmt::Debug for OrchestratorParts {
 /// `launch`, `probe` and `stop_session` block until their process work is
 /// done, so a window calls them from a worker.
 pub struct LauncherOrchestrator {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
 }
 
 impl std::fmt::Debug for LauncherOrchestrator {
@@ -162,7 +170,7 @@ impl std::fmt::Debug for LauncherOrchestrator {
     }
 }
 
-struct Inner {
+pub(super) struct Inner {
     gate: Mutex<State>,
     paths: PathSet,
     executables: LauncherExecutableSet,
@@ -172,14 +180,16 @@ struct Inner {
     status_source_factory: Arc<dyn StatusEventSourceFactory>,
     session_id_factory: SessionIdFactory,
     barrier: UpdateSessionBarrier,
-    clock: Clock,
+    pub(super) clock: Clock,
     listeners: Mutex<Vec<StateChangedListener>>,
+    pub(super) changes: Changes,
     next_serial: AtomicU64,
+    agent_token: Option<TokenFactory>,
 }
 
-struct State {
+pub(super) struct State {
     store: LauncherProfileStore,
-    activities: Vec<Activity>,
+    pub(super) activities: Vec<Activity>,
     install_record: Option<LauncherInstallRecord>,
     installation_status: String,
     plugin_catalog: Option<Arc<PluginCatalog>>,
@@ -188,7 +198,11 @@ struct State {
     /// When sessions cleared from the list ended uncleanly, by server and
     /// account: the server may hold the account whether or not the session
     /// is still listed.
-    cleared_holds: Vec<(String, String, SystemTime)>,
+    pub(super) cleared_holds: Vec<(String, String, SystemTime)>,
+    /// The accounts being restarted: each is its restart's until that ends.
+    pub(super) restarts: Vec<Restart>,
+    /// The agent bridge the next started clients are given.
+    pub(super) client_agents: Option<ClientAgentAccess>,
     disposed: bool,
 }
 
@@ -222,13 +236,13 @@ impl Completion {
 /// One session or refresh. Identified internally by a serial number, so a
 /// late callback for a removed activity never reaches a newer one that
 /// reuses its session id.
-struct Activity {
+pub(super) struct Activity {
     serial: u64,
-    session_id: String,
-    kind: LauncherActivityKind,
-    server_name: String,
-    account_name: String,
-    character_name: Option<String>,
+    pub(super) session_id: String,
+    pub(super) kind: LauncherActivityKind,
+    pub(super) server_name: String,
+    pub(super) account_name: String,
+    pub(super) character_name: Option<String>,
     launch_mode: Option<LaunchMode>,
     created_at: SystemTime,
     state: LauncherActivityState,
@@ -249,7 +263,7 @@ struct Activity {
     /// That refusal only said the account was still logged on.
     account_in_use: bool,
     /// The player stopped it, and how that went.
-    stop: Option<LauncherSessionStop>,
+    pub(super) stop: Option<LauncherSessionStop>,
     /// The launch was cancelled (not by a Stop) after the process may have
     /// started, and the launcher ends it.
     start_cancelled: bool,
@@ -278,16 +292,27 @@ struct Activity {
     /// The start (configuration, process creation) still runs.
     startup_in_flight: bool,
     /// The game window as the client reports it, and a pending switch.
-    window: LauncherSessionWindow,
+    pub(super) window: LauncherSessionWindow,
     /// When the pending switch was sent.
     window_switch_sent_at: Option<SystemTime>,
+    /// The agent bridge its client was given.
+    pub(super) agent: Option<GivenBridge>,
 }
 
 impl Activity {
     /// Owns the account: not ended, or its start still runs, or its process
     /// still lives (an early exit report does not free the account).
-    fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         !self.is_terminal() || self.startup_in_flight || self.has_live_process()
+    }
+
+    /// Over, and how is known as far as the launcher sees it: a process that
+    /// ran was seen to end, not only found gone.
+    pub(super) fn is_end_known(&self) -> bool {
+        !self.is_active()
+            && (self.state != LauncherActivityState::Exited
+                || self.process_exited
+                || self.host_reported_exit)
     }
 
     /// Ended, failed or cancelled.
@@ -596,7 +621,7 @@ fn find_character<'a>(
         })
 }
 
-fn find_active<'a>(
+pub(super) fn find_active<'a>(
     activities: &'a [Activity],
     server_name: &str,
     account_name: &str,
@@ -716,6 +741,8 @@ impl LauncherOrchestrator {
                 plugin_catalog: None,
                 closing: false,
                 cleared_holds: Vec::new(),
+                restarts: Vec::new(),
+                client_agents: None,
                 disposed: false,
             }),
             paths,
@@ -738,7 +765,9 @@ impl LauncherOrchestrator {
             barrier,
             clock: parts.clock.unwrap_or_else(|| Arc::new(SystemTime::now)),
             listeners: Mutex::new(Vec::new()),
+            changes: Changes::default(),
             next_serial: AtomicU64::new(1),
+            agent_token: parts.agent_token,
         };
         Self {
             inner: Arc::new(inner),
@@ -830,12 +859,7 @@ impl LauncherOrchestrator {
                 active.kind.lower_name()
             )));
         }
-        Ok(self.inner.reconnect_hold(
-            &state.activities,
-            &state.cleared_holds,
-            server_name,
-            account_name,
-        ))
+        Ok(self.inner.start_hold(&state, server_name, account_name))
     }
 
     /// [`account_launch_capability`](Self::account_launch_capability) for
@@ -861,12 +885,8 @@ impl LauncherOrchestrator {
                         active.kind.lower_name()
                     ))
                 } else {
-                    self.inner.reconnect_hold(
-                        &state.activities,
-                        &state.cleared_holds,
-                        &server.name,
-                        &account.account,
-                    )
+                    self.inner
+                        .start_hold(&state, &server.name, &account.account)
                 };
                 result.insert((server.name.clone(), account.account.clone()), capability);
             }
@@ -897,6 +917,9 @@ impl LauncherOrchestrator {
         }
         if state.closing {
             return Ok(LauncherCapability::unavailable(LAUNCHER_CLOSING));
+        }
+        if state.restart_of(server_name, account_name).is_some() {
+            return Ok(LauncherCapability::unavailable(RESTARTING));
         }
         Ok(
             match find_active(&state.activities, server_name, account_name) {
@@ -1016,6 +1039,38 @@ impl LauncherOrchestrator {
         self.mutate_profiles(|store, _| Ok(store.add_server(name, host, port)?))
     }
 
+    /// Adds a server for a program. The window gives a new server every
+    /// saved account with its password, as the player chose where it is; a
+    /// program's server gets none, or whoever it belongs to would be sent
+    /// those passwords at the next login.
+    pub fn add_server_for_program(
+        &self,
+        name: &str,
+        host: &str,
+        port: i32,
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, _| Ok(store.add_server_without_accounts(name, host, port)?))
+    }
+
+    /// Edits an idle server for a program, which may not move a server that
+    /// has accounts: their passwords would go to the new address.
+    pub fn edit_server_for_program(
+        &self,
+        name: &str,
+        new_name: &str,
+        new_host: &str,
+        new_port: i32,
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, activities| {
+            ensure_server_idle(activities, name)?;
+            let server = find_server(store, name)?;
+            if !server.accounts.is_empty() && (server.host != new_host || server.port != new_port) {
+                return Err(OrchestratorError::Operation(SERVER_STAYS.into()));
+            }
+            Ok(store.edit_server(name, Some(new_name), Some(new_host), Some(new_port))?)
+        })
+    }
+
     /// Imports the Thwarg launcher's `files` into the profiles (`apply`),
     /// or only reports what that would do. The import only adds, so it may
     /// run while sessions do; it is saved as one transaction.
@@ -1089,6 +1144,47 @@ impl LauncherOrchestrator {
                 account_name,
                 Some(new_account_name),
                 new_password,
+            )?)
+        })
+    }
+
+    /// Changes what is given of an account, by the accounts text's rules: a
+    /// password or profile tags at any time (a running session keeps what it
+    /// logged in with), another name only while the account is idle.
+    pub fn change_account(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        new_account_name: Option<&str>,
+        new_password: Option<&str>,
+        profiles: Option<&[String]>,
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, activities| {
+            if let Some(profiles) = profiles {
+                store.set_account_profiles(server_name, account_name, profiles)?;
+            }
+            if new_account_name.is_some_and(|name| !same_account(name, account_name)) {
+                ensure_account_idle(activities, server_name, account_name)?;
+            }
+            Ok(store.edit_account(server_name, account_name, new_account_name, new_password)?)
+        })
+    }
+
+    /// The commands a character runs, in order, after it logs in; they take
+    /// effect at the next login.
+    pub fn update_login_commands(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        character_name: &str,
+        commands: &[String],
+    ) -> Result<(), OrchestratorError> {
+        self.mutate_profiles(|store, _| {
+            Ok(store.set_character_login_commands(
+                server_name,
+                account_name,
+                character_name,
+                commands,
             )?)
         })
     }
@@ -1294,6 +1390,27 @@ impl LauncherOrchestrator {
         mode: LaunchMode,
         cancel: &CancelToken,
     ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
+        self.launch_for(
+            server_name,
+            account_name,
+            character_name,
+            mode,
+            cancel,
+            None,
+        )
+    }
+
+    /// [`launch`](Self::launch), for the restart `restart` when it has the
+    /// account: nobody else starts on it then.
+    pub(super) fn launch_for(
+        &self,
+        server_name: &str,
+        account_name: &str,
+        character_name: Option<&str>,
+        mode: LaunchMode,
+        cancel: &CancelToken,
+        restart: Option<u64>,
+    ) -> Result<LauncherSessionSnapshot, OrchestratorError> {
         let capability = self.launch_capability(mode)?;
         if !capability.is_available {
             return Err(OrchestratorError::Operation(
@@ -1311,6 +1428,12 @@ impl LauncherOrchestrator {
             }
             if find_active(&state.activities, server_name, account_name).is_some() {
                 return Err(OrchestratorError::Operation(ALREADY_RUNNING.into()));
+            }
+            if state
+                .restart_of(server_name, account_name)
+                .is_some_and(|running| Some(running.id()) != restart)
+            {
+                return Err(OrchestratorError::Operation(RESTARTING.into()));
             }
             // Every start obeys the hold: the window's, automatic relaunch's
             // and the control endpoint's.
@@ -1551,7 +1674,8 @@ impl LauncherOrchestrator {
 
     /// Stops a session: cancels a start still running and stops the
     /// process, waiting up to `timeout` before killing it. Blocks until the
-    /// supervisor is done.
+    /// supervisor is done. A restart under way on its account ends too: what
+    /// was stopped stays down.
     pub fn stop_session(
         &self,
         session_id: &str,
@@ -1559,6 +1683,26 @@ impl LauncherOrchestrator {
         cancel: &CancelToken,
     ) -> Result<(), OrchestratorError> {
         require_text(session_id, "sessionId")?;
+        let account = self
+            .inner
+            .state()?
+            .activities
+            .iter()
+            .find(|activity| activity.session_id == session_id)
+            .map(|activity| (activity.server_name.clone(), activity.account_name.clone()));
+        if let Some((server, account)) = account {
+            self.cancel_restart(&server, &account);
+        }
+        self.stop_process_of(session_id, timeout, cancel)
+    }
+
+    /// The stop itself, the player's or a restart's.
+    pub(super) fn stop_process_of(
+        &self,
+        session_id: &str,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<(), OrchestratorError> {
         let (supervisor, start_cancellation) = {
             let mut state = self.inner.state()?;
             let now = (self.inner.clock)();
@@ -1647,8 +1791,10 @@ impl LauncherOrchestrator {
             .collect();
         let mut changed = false;
         for (serial, source) in sources {
-            let events = lock(&source).read_new_events();
-            for event in events {
+            // Held until what was read is applied: whoever polls next finds
+            // either the events or what they changed, never neither.
+            let mut source = lock(&source);
+            for event in source.read_new_events() {
                 self.inner.apply_status_event(serial, event);
                 changed = true;
             }
@@ -1702,9 +1848,14 @@ impl LauncherOrchestrator {
 
     /// Refuses every new session or refresh from now on (the launcher is
     /// closing): the window's, automatic relaunch's and the control
-    /// endpoint's. Running sessions are left to their stops.
+    /// endpoint's; restarts under way end. Running sessions are left to
+    /// their stops.
     pub fn close_to_new_sessions(&self) -> Result<(), OrchestratorError> {
-        self.inner.state()?.closing = true;
+        {
+            let mut state = self.inner.state()?;
+            state.closing = true;
+            state.cancel_restarts();
+        }
         self.inner.raise_state_changed();
         Ok(())
     }
@@ -1720,8 +1871,10 @@ impl LauncherOrchestrator {
                 return;
             }
             state.disposed = true;
+            state.cancel_restarts();
             std::mem::take(&mut state.activities)
         };
+        self.inner.changes.raise();
         std::thread::scope(|scope| {
             for activity in activities {
                 // One thread per session, so they stop at once; when no
@@ -1830,7 +1983,16 @@ fn account_snapshot(
 }
 
 impl Inner {
-    fn state(&self) -> Result<MutexGuard<'_, State>, OrchestratorError> {
+    /// The state, disposed or not.
+    pub(super) fn locked_state(&self) -> MutexGuard<'_, State> {
+        lock(&self.gate)
+    }
+
+    pub(super) fn next_serial(&self) -> u64 {
+        self.next_serial.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn state(&self) -> Result<MutexGuard<'_, State>, OrchestratorError> {
         let state = lock(&self.gate);
         if state.disposed {
             return Err(OrchestratorError::Disposed);
@@ -1838,7 +2000,8 @@ impl Inner {
         Ok(state)
     }
 
-    fn raise_state_changed(&self) {
+    pub(super) fn raise_state_changed(&self) {
+        self.changes.raise();
         let listeners = lock(&self.listeners).clone();
         for listener in listeners {
             listener();
@@ -1857,7 +2020,7 @@ impl Inner {
         status: &str,
     ) -> Activity {
         Activity {
-            serial: self.next_serial.fetch_add(1, Ordering::Relaxed),
+            serial: self.next_serial(),
             session_id,
             kind,
             server_name,
@@ -1898,6 +2061,7 @@ impl Inner {
                 ..LauncherSessionWindow::default()
             },
             window_switch_sent_at: None,
+            agent: None,
         }
     }
 
@@ -1915,9 +2079,29 @@ impl Inner {
         Ok(session_id)
     }
 
+    /// Whether an idle account may start now, for anyone but the restart
+    /// that has it.
+    fn start_hold(
+        &self,
+        state: &State,
+        server_name: &str,
+        account_name: &str,
+    ) -> LauncherCapability {
+        let hold = self.reconnect_hold(
+            &state.activities,
+            &state.cleared_holds,
+            server_name,
+            account_name,
+        );
+        match state.restart_of(server_name, account_name) {
+            Some(_) => restarting_capability(&hold),
+            None => hold,
+        }
+    }
+
     /// Unavailable while the last session for the account ended without a
     /// clean logout less than [`SERVER_SESSION_HOLD`] ago.
-    fn reconnect_hold(
+    pub(super) fn reconnect_hold(
         &self,
         activities: &[Activity],
         cleared: &[(String, String, SystemTime)],
@@ -2148,6 +2332,12 @@ impl Inner {
         // file or whatever the shell exported.
         spec.environment
             .extend(crate::launching::child_environment(&inner.paths));
+        let agents = inner.locked_state().client_agents;
+        if let Some(access) = agents.filter(|_| !request.is_probe()) {
+            let bridge = GivenBridge::new(inner.agent_token.as_ref());
+            spec.environment.extend(bridge.environment(access));
+            inner.with_activity(request.serial, |activity| activity.agent = Some(bridge));
+        }
         supervisor
             .start(&spec, password)
             .map_err(|error| StartFailure::Error(error.to_string()))?;
@@ -2341,6 +2531,12 @@ impl Inner {
             activity.error = Some("Ignored a status event for a different session id.".into());
             return;
         }
+        if let StatusEventKind::AgentBridge { address } = &event.kind {
+            if let Some(agent) = &mut activity.agent {
+                agent.address = Some(address.clone());
+            }
+            return;
+        }
         // Any line is progress; a heartbeat also says the client keeps them
         // coming while it is well.
         activity.last_progress_at = Some(now);
@@ -2465,6 +2661,8 @@ impl Inner {
             // Character creation is reported to the creation screen, not
             // to the session row.
             StatusEventKind::CharacterCreated { .. } | StatusEventKind::CreationFailed { .. } => {}
+            // Taken above: it says nothing about the session.
+            StatusEventKind::AgentBridge { .. } => {}
             StatusEventKind::WindowOpened => {
                 activity.window.is_open = true;
                 if activity.window.switching_to == Some(true) {

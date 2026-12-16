@@ -76,11 +76,12 @@ fn main() -> ExitCode {
         };
     }
     // The agent bridge as an MCP server on standard input and output, for
-    // an AI client to start: it talks to a running client's bridge.
-    if let [verb] = arguments.as_slice()
+    // an AI client to start: it talks to a running client's bridge, or to
+    // the launcher and through it to its clients.
+    if let [verb, rest @ ..] = arguments.as_slice()
         && verb == agent_mcp::VERB
     {
-        return agent_mcp::run();
+        return agent_mcp::run(rest);
     }
     // The plugin API versions this client loads, as the `plugin-api.json`
     // its release carries beside it (the launcher judges plugins by it).

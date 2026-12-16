@@ -1,0 +1,16 @@
+[package]
+name = "ac-agent-wire"
+description = "What the client's agent bridge and the launcher's share: a loopback address, the token, a connection's line reader and bounded writer, the action budget, the audit file and JSON-RPC framing. It knows nothing of the game or the launcher."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The JSON reader and the one-line writer.
+ac-host-core.workspace = true
+
+[lints]
+workspace = true

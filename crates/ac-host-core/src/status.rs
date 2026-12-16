@@ -133,6 +133,12 @@ pub enum StatusEvent<'a> {
     WindowFailed {
         error: &'a str,
     },
+    /// The client's agent bridge listens at `address`, on a port the system
+    /// chose (an addition: the launcher that asked for the bridge learns
+    /// here where it is; its token is never written).
+    AgentBridge {
+        address: &'a str,
+    },
 }
 
 impl StatusEvent<'_> {
@@ -154,6 +160,7 @@ impl StatusEvent<'_> {
             Self::WindowOpened => "windowOpened",
             Self::WindowClosed { .. } => "windowClosed",
             Self::WindowFailed { .. } => "windowFailed",
+            Self::AgentBridge { .. } => "agentBridge",
         }
     }
 }
@@ -242,6 +249,7 @@ pub fn format_status_line(session_id: &str, event: &StatusEvent<'_>, at: SystemT
         }
         StatusEvent::WindowClosed { reason } => text(&mut line, "reason", reason),
         StatusEvent::WindowFailed { error } => text(&mut line, "error", error),
+        StatusEvent::AgentBridge { address } => text(&mut line, "address", address),
     }
     line.push('}');
     line
@@ -569,6 +577,11 @@ impl<S: StatusSink> StatusWriter<S> {
     /// A game window could not be opened on the session.
     pub fn window_failed(&mut self, session_id: &str, error: &str) {
         self.write(session_id, &StatusEvent::WindowFailed { error });
+    }
+
+    /// The client's agent bridge listens at `address`.
+    pub fn agent_bridge(&mut self, session_id: &str, address: &str) {
+        self.write(session_id, &StatusEvent::AgentBridge { address });
     }
 
     /// The session is alive and making progress (see

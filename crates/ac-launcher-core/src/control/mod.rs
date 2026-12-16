@@ -348,6 +348,9 @@ impl LauncherControlHandler {
         let (Some(session), None) = (matching.next(), matching.next()) else {
             return ControlReply::refused("Session not found.");
         };
+        // A restart under way gives way to this stop like to any other.
+        self.launcher
+            .cancel_restart(&session.server_name, &session.account_name);
         if !session.is_active() {
             return ControlReply::done(project_session(session));
         }

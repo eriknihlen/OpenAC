@@ -210,6 +210,49 @@ pub fn write_via_tmp(path: &Path, bytes: &[u8], owner_only: bool) -> io::Result<
     result
 }
 
+/// Whether `path` is on a drive letter that stands for another computer's
+/// folder; answered without opening anything on it.
+pub fn is_on_network_drive(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        crate::windows_user::is_on_network_drive(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// [`write_via_tmp`] for a secret: only the user the launcher runs as opens
+/// the file (mode 0600 on Unix, an access list of its own on Windows). It is
+/// so before anything is written to it, and no other file is written when
+/// it cannot be made so.
+pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut temp = path.as_os_str().to_owned();
+        temp.push(".tmp");
+        let temp = PathBuf::from(temp);
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory)?;
+        }
+        try_delete_file(&temp);
+        let result = crate::windows_user::create_for_this_user(&temp).and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.flush()?;
+            drop(file);
+            fs::rename(&temp, path)
+        });
+        if result.is_err() {
+            try_delete_file(&temp);
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    write_via_tmp(path, bytes, true)
+}
+
 /// Writes `bytes` to `path` through a uniquely named hidden temp file beside
 /// it (`.<name>.<hex>.tmp`), flushed to disk before the rename (OpenAC's
 /// `AtomicJsonFile`).

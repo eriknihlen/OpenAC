@@ -194,6 +194,9 @@ pub struct AccountServerRow {
     /// unclean exit: the countdown the row shows in place of its status
     /// (refreshed by the window every frame).
     pub hold_text: Option<String>,
+    /// Its client restarts, and may be down meanwhile: Stop ends that
+    /// (refreshed by the window).
+    pub is_restarting: bool,
     /// False while the profile filter hides this row.
     pub is_visible: bool,
     /// False while the search hides this row.
@@ -227,6 +230,7 @@ impl AccountServerRow {
             latency_milliseconds: None,
             disabled_reason: String::new(),
             hold_text: None,
+            is_restarting: false,
             is_visible: true,
             matches_search: true,
             profiles: Vec::new(),

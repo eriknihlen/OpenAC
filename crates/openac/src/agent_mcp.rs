@@ -10,10 +10,18 @@
 //! connects when there is no connection, and says so when it cannot. It
 //! reads no game data and touches no folder of the client's.
 //!
-//! Calls are answered one at a time, in order. `wait_for_event` would hold
-//! up the rest for as long as it waits, so standard input is read all the
-//! while by a thread of its own: the next request ends the wait, and the AI
-//! client's word that it has given the wait up ends it without an answer.
+//! With neither variable set it works over the launcher instead and reaches
+//! every client the launcher runs: see the `fleet` module.
+//!
+//! Calls are answered one at a time, in order, save `wait_for_event`: it is
+//! answered when there is something to tell, and the calls that come
+//! meanwhile are answered first. Only the next call for the same client ends
+//! it early, as nobody may be waiting for it any more. Standard input is read
+//! by a thread of its own, so a call the AI client has given up is passed
+//! over, and a wait it has given up gets no answer.
+
+#[path = "agent_fleet.rs"]
+mod fleet;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -44,6 +52,8 @@ const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const KEPT_EVENTS: usize = 1000;
 /// The tool that waits for an event.
 const WAIT_TOOL: &str = "wait_for_event";
+/// The tool that lists events.
+const EVENTS_TOOL: &str = "events";
 /// The most events each list of a wait's answer holds.
 const TOLD_AT_ONCE: usize = 30;
 /// The kinds that end every wait: whatever an agent waits for, these change
@@ -477,56 +487,95 @@ impl Kept {
     }
 }
 
-/// What comes in from both sides: the bridge's events, and the AI client's
-/// lines not taken up yet.
+/// What the AI client says, read by a thread of its own, and the bell that
+/// rings whenever it or a bridge has something new.
 #[derive(Default)]
-struct Inbox {
-    kept: Kept,
-    lines: VecDeque<String>,
-    /// Standard input has ended.
-    ended: bool,
-}
-
-/// The [`Inbox`], which the two reading threads fill and a waiting call
-/// watches.
-#[derive(Default)]
-struct Shared {
-    inbox: Mutex<Inbox>,
+struct Input {
+    state: Mutex<InputState>,
     changed: Condvar,
 }
 
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Inbox> {
-        self.inbox.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+#[derive(Default)]
+struct InputState {
+    /// Its lines not taken up yet.
+    lines: VecDeque<String>,
+    /// Standard input has ended.
+    ended: bool,
+    /// A bridge told something, or went away, since this was last looked at.
+    stirred: bool,
+}
 
-    /// Changes the inbox and wakes whoever waits for something in it.
-    fn change(&self, change: impl FnOnce(&mut Inbox)) {
-        change(&mut self.lock());
+/// What there is to do next.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// A line of the AI client's.
+    Line(String),
+    /// A bridge has something new, or the time is up.
+    Look,
+    /// The AI client has gone.
+    End,
+}
+
+impl Input {
+    /// Changes the state and wakes whoever waits for that.
+    fn change(&self, change: impl FnOnce(&mut InputState)) {
+        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner));
         self.changed.notify_all();
     }
 
-    /// The next line of the AI client, waited for; none at the end. A
-    /// request it has given up in the meantime is passed over.
-    fn next_line(&self) -> Option<String> {
-        let mut inbox = self.lock();
+    /// Waits for something to do, until `due` at most. A request the AI
+    /// client has given up before it was taken up is passed over.
+    fn next(&self, due: Option<Instant>) -> Next {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            while let Some(line) = inbox.lines.pop_front() {
+            while let Some(line) = state.lines.pop_front() {
                 let given_up = request_id(&line)
-                    .and_then(|id| inbox.lines.iter().position(|later| cancels(later, &id)));
+                    .and_then(|id| state.lines.iter().position(|later| cancels(later, &id)));
                 let Some(at) = given_up else {
-                    return Some(line);
+                    return Next::Line(line);
                 };
-                inbox.lines.remove(at);
+                state.lines.remove(at);
             }
-            if inbox.ended {
-                return None;
+            if std::mem::take(&mut state.stirred) {
+                return Next::Look;
             }
-            inbox = self
-                .changed
-                .wait(inbox)
-                .unwrap_or_else(PoisonError::into_inner);
+            if state.ended {
+                return Next::End;
+            }
+            state = match due {
+                None => self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner),
+                Some(due) => {
+                    let left = due.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Next::Look;
+                    }
+                    self.changed
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
         }
+    }
+}
+
+/// Where what a bridge tells goes: its events, and the bell.
+#[derive(Clone, Default)]
+struct Ears {
+    kept: Arc<Mutex<Kept>>,
+    input: Arc<Input>,
+}
+
+impl Ears {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stir(&self) {
+        self.input.change(|state| state.stirred = true);
     }
 }
 
@@ -538,22 +587,16 @@ fn request_id(line: &str) -> Option<String> {
     member(&node, "id").map(to_line)
 }
 
-/// Whether `line` says that request `id` has been given up.
-fn cancels(line: &str, id: &str) -> bool {
-    let Ok(node) = ac_host::json::parse(line.as_bytes()) else {
-        return false;
-    };
-    text_of(member(&node, "method")) == Some("notifications/cancelled")
-        && member(&node, "params")
-            .and_then(|p| member(p, "requestId"))
-            .is_some_and(|given_up| to_line(given_up) == id)
+/// The id of the request a notification says has been given up, as JSON.
+fn given_up(node: &Node) -> Option<String> {
+    (text_of(member(node, "method")) == Some("notifications/cancelled"))
+        .then(|| member(member(node, "params")?, "requestId").map(to_line))
+        .flatten()
 }
 
-/// Whether `line` asks for nothing: a notification, or an empty line.
-fn asks_nothing(line: &str) -> bool {
-    line.trim().is_empty()
-        || ac_host::json::parse(line.as_bytes())
-            .is_ok_and(|node| member(&node, "method").is_some() && member(&node, "id").is_none())
+/// Whether `line` says that request `id` has been given up.
+fn cancels(line: &str, id: &str) -> bool {
+    ac_host::json::parse(line.as_bytes()).is_ok_and(|node| given_up(&node).as_deref() == Some(id))
 }
 
 impl Wanted {
@@ -627,21 +670,16 @@ impl Drop for Link {
 }
 
 impl Link {
-    fn connect(
-        address: &str,
-        token: &str,
-        shared: &Arc<Shared>,
-        object_updates: bool,
-    ) -> Result<(Self, Access, Vec<String>), String> {
+    /// Connects to a bridge, a client's or the launcher's, and presents the
+    /// token; with what it answered to that.
+    fn open(address: &str, token: &str, ears: &Ears) -> Result<(Self, Node), String> {
         let address = crate::agent_bridge::parse_address(address)?;
         let stream = TcpStream::connect(address)
             .map_err(|e| format!("cannot reach the agent bridge at {address}: {e}"))?;
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         let (answer_to, answers) = mpsc::channel();
         let gone = Arc::new(AtomicBool::new(false));
-        // How far each session was heard before this connection.
-        let heard = shared.lock().kept.heard.clone();
-        let (shared, ended) = (Arc::clone(shared), Arc::clone(&gone));
+        let (ears, ended) = (ears.clone(), Arc::clone(&gone));
         let reading = std::thread::Builder::new()
             .name("agent-mcp-bridge".into())
             .spawn(move || {
@@ -652,19 +690,21 @@ impl Link {
                     };
                     if text_of(member(&node, "method")) == Some("event") {
                         let event = member(&node, "params").cloned().unwrap_or_else(null);
-                        shared.change(|inbox| inbox.kept.push(event));
+                        ears.kept().push(event);
+                        ears.stir();
                         continue;
                     }
                     // Here, as the events that follow it are read next.
                     if let Some(result) = member(&node, "result") {
-                        shared.change(|inbox| inbox.kept.subscribed(result));
+                        ears.kept().subscribed(result);
+                        ears.stir();
                     }
                     if answer_to.send(node).is_err() {
                         break;
                     }
                 }
-                // Told under the lock, so a call about to wait sees it.
-                shared.change(|_| ended.store(true, Ordering::Release));
+                ended.store(true, Ordering::Release);
+                ears.stir();
             })
             .map_err(|e| e.to_string())?;
         let mut link = Self {
@@ -674,11 +714,26 @@ impl Link {
             next_id: 0,
             reading: Some(reading),
         };
+        let auth = link
+            .call("auth", object([("token", text(token))]))
+            .map_err(|(Failure::NotSent(why) | Failure::Said(why))| why)?;
+        Ok((link, auth))
+    }
+
+    /// Connects to a client's bridge and listens to its sessions.
+    fn connect(
+        address: &str,
+        token: &str,
+        ears: &Ears,
+        object_updates: bool,
+    ) -> Result<(Self, Access, Vec<String>), String> {
+        // How far each session was heard before this connection.
+        let heard = ears.kept().heard.clone();
+        let (mut link, auth) = Self::open(address, token, ears)?;
         let mut ask = |method: &str, params| {
             link.call(method, params)
                 .map_err(|(Failure::NotSent(why) | Failure::Said(why))| why)
         };
-        let auth = ask("auth", object([("token", text(token))]))?;
         let access = text_of(member(&auth, "access"))
             .and_then(Access::parse)
             .unwrap_or(Access::Read);
@@ -710,6 +765,16 @@ impl Link {
 
     /// One request to the bridge and its answer.
     fn call(&mut self, method: &str, params: Node) -> Result<Node, Failure> {
+        self.call_for(method, params, PATIENCE)
+    }
+
+    /// [`call`](Self::call), with another patience.
+    fn call_for(
+        &mut self,
+        method: &str,
+        params: Node,
+        patience: Duration,
+    ) -> Result<Node, Failure> {
         if self.gone.load(Ordering::Acquire) {
             return Err(Failure::NotSent("the agent bridge has gone".into()));
         }
@@ -727,7 +792,7 @@ impl Link {
             .write_all(line.as_bytes())
             .map_err(|e| Failure::NotSent(format!("the agent bridge has gone: {e}")))?;
         loop {
-            let answer = match self.answers.recv_timeout(PATIENCE) {
+            let answer = match self.answers.recv_timeout(patience) {
                 Ok(answer) => answer,
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(Failure::Said(
@@ -772,6 +837,15 @@ fn subscription(session: &str, object_updates: bool, after: Option<u64>) -> Node
     object(params)
 }
 
+/// A call that waits for an event.
+struct Waiting {
+    /// The call to answer.
+    id: Node,
+    wanted: Wanted,
+    /// It ends without one then.
+    due: Instant,
+}
+
 /// The adapter: the bridge it speaks to, connected or not, and the events
 /// heard so far.
 struct Adapter {
@@ -780,7 +854,9 @@ struct Adapter {
     link: Option<Link>,
     /// What the bridge allowed when last connected.
     access: Option<Access>,
-    shared: Arc<Shared>,
+    ears: Ears,
+    /// The call that waits for an event.
+    waiting: Option<Waiting>,
     /// The number of the newest event when the AI client last acted: one
     /// before it does not end a wait.
     acted: u64,
@@ -796,13 +872,17 @@ struct Adapter {
 }
 
 impl Adapter {
-    fn new(address: &str, token: &str) -> Self {
+    fn new(address: &str, token: &str, input: Arc<Input>) -> Self {
         Self {
             address: address.to_owned(),
             token: token.to_owned(),
             link: None,
             access: None,
-            shared: Arc::default(),
+            ears: Ears {
+                kept: Arc::default(),
+                input,
+            },
+            waiting: None,
             acted: 0,
             told: 0,
             sessions: Vec::new(),
@@ -823,7 +903,7 @@ impl Adapter {
             let (link, access, sessions) = Link::connect(
                 &self.address,
                 &self.token,
-                &self.shared,
+                &self.ears,
                 self.object_updates,
             )
             .map_err(|why| {
@@ -874,35 +954,20 @@ impl Adapter {
         if client_filter(&wanted.kinds)?.wants_object_updates() {
             trouble = trouble.or(self.hear_object_updates().err());
         }
-        let inbox = self.shared.lock();
-        let (picked, last, missed) = inbox.kept.pick(&wanted);
+        let kept = self.ears.kept();
+        let picked = kept.pick(&wanted);
         // It is told of the events from the first it did not know of on, as
         // far as the answer has them all.
-        let untold = inbox.kept.since(self.told);
+        let untold = kept.since(self.told);
         let gap = untold
             .iter()
-            .find(|(n, _)| picked.iter().all(|(listed, _)| listed != n));
-        self.told = gap.map_or(inbox.kept.last, |(n, _)| n - 1);
-        Ok(object([
-            ("connected", boolean(trouble.is_none())),
-            ("notice", trouble.as_deref().map_or_else(null, text)),
-            (
-                "events",
-                array(
-                    picked.iter().map(|(n, event)| {
-                        object([("n", integer(*n)), ("event", (*event).clone())])
-                    }),
-                ),
-            ),
-            ("last", integer(last)),
-            ("missed", boolean(missed)),
-        ]))
+            .find(|(n, _)| picked.0.iter().all(|(listed, _)| listed != n));
+        self.told = gap.map_or(kept.last, |(n, _)| n - 1);
+        Ok(listing(&picked, trouble.as_deref()))
     }
 
-    /// Waits for an event of the kinds asked for, for call `id`; none when
-    /// the AI client gave the call up, which then wants no answer. It ends
-    /// early, saying so, when another request waits to be answered.
-    fn wait(&mut self, id: &Node, arguments: &Node) -> Result<Option<Node>, String> {
+    /// Begins to wait for an event of the kinds asked for, for call `id`.
+    fn begin_wait(&mut self, id: &Node, arguments: &Node) -> Result<(), String> {
         let mut wanted = wanted(arguments)?;
         if wanted.kinds.is_empty() {
             return Err("name the kinds to wait for".into());
@@ -912,44 +977,34 @@ impl Adapter {
         if client_filter(&wanted.kinds)?.wants_object_updates() {
             self.hear_object_updates()?;
         }
-        let Some(link) = &self.link else {
-            return Err("the connection to the client was lost".into());
-        };
-        let deadline = Instant::now() + patience;
-        let id = to_line(id);
-        let shared = Arc::clone(&self.shared);
-        let mut inbox = shared.lock();
         wanted.max = usize::MAX;
         wanted.after = wanted.after.or(Some(self.acted.max(self.told)));
-        let mut looked_at = 0;
-        let (interrupted, trouble) = loop {
-            if !inbox.kept.ending(&wanted, self.told).is_empty() {
-                break (false, None);
-            }
-            if inbox.lines.iter().any(|line| cancels(line, &id)) {
-                inbox.lines.retain(|line| !cancels(line, &id));
-                return Ok(None);
-            }
-            let waiting = inbox.lines.iter().skip(looked_at);
-            if inbox.ended || waiting.into_iter().any(|line| !asks_nothing(line)) {
-                break (true, None);
-            }
-            looked_at = inbox.lines.len();
-            if link.gone.load(Ordering::Acquire) {
-                break (false, Some("the connection to the client was lost"));
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break (false, None);
-            }
-            inbox = shared
-                .changed
-                .wait_timeout(inbox, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        };
-        let kept = &inbox.kept;
-        let ending = kept.ending(&wanted, self.told);
+        self.waiting = Some(Waiting {
+            id: id.clone(),
+            wanted,
+            due: Instant::now() + patience,
+        });
+        Ok(())
+    }
+
+    /// The answer to the waiting call, with its id, once it ends: an event
+    /// came, the time is up, the connection was lost, or it is
+    /// `interrupted`.
+    fn end_wait(&mut self, interrupted: bool) -> Option<(Node, Node)> {
+        let waiting = self.waiting.as_ref()?;
+        let kept = self.ears.kept();
+        let ending = kept.ending(&waiting.wanted, self.told);
+        let lost = self
+            .link
+            .as_ref()
+            .is_none_or(|link| link.gone.load(Ordering::Acquire));
+        let over = waiting.due <= Instant::now();
+        let trouble =
+            (ending.is_empty() && lost).then_some("the connection to the client was lost");
+        if ending.is_empty() && !(interrupted || lost || over) {
+            return None;
+        }
+        let interrupted = interrupted && ending.is_empty();
         let others: Vec<(u64, &Node)> = kept
             .since(self.told)
             .into_iter()
@@ -958,7 +1013,7 @@ impl Adapter {
         let happened = ending.len() + others.len();
         let (ending, others) = (most_telling(ending), most_telling(others));
         let left_out = happened - ending.len() - others.len();
-        let missed = kept.pick(&wanted).2 || kept.pick(&Wanted::all(Some(self.told))).2;
+        let missed = kept.pick(&waiting.wanted).2 || kept.pick(&Wanted::all(Some(self.told))).2;
         let several = self.sessions.len() > 1;
         let answer = object([
             ("connected", boolean(trouble.is_none())),
@@ -975,7 +1030,137 @@ impl Adapter {
             ("interrupted", boolean(interrupted)),
         ]);
         self.told = kept.last;
-        Ok(Some(answer))
+        drop(kept);
+        let waiting = self.waiting.take()?;
+        Some((waiting.id, answer))
+    }
+
+    /// The waiting call was `id`, which the AI client has given up: it gets
+    /// no answer, and what it would have told is still to be told.
+    fn give_up(&mut self, id: &str) {
+        if self
+            .waiting
+            .as_ref()
+            .is_some_and(|waiting| to_line(&waiting.id) == id)
+        {
+            self.waiting = None;
+        }
+    }
+
+    /// What a tool of the game's answers now; none for a wait that has
+    /// begun.
+    fn used(&mut self, id: &Node, name: &str, arguments: &Node) -> Option<Result<Node, String>> {
+        if name == WAIT_TOOL {
+            return self.begin_wait(id, arguments).err().map(Err);
+        }
+        if name == EVENTS_TOOL {
+            return Some(self.events(arguments));
+        }
+        let Some(method) = method_of(name) else {
+            return Some(Err(format!("no tool {name}")));
+        };
+        if method.access > Access::Read {
+            // What happens from here on may be its doing.
+            self.acted = self.ears.kept().last;
+        }
+        Some(self.call(method.name, arguments))
+    }
+}
+
+/// Events as the `events` tools answer them, with the `trouble` with the
+/// connection.
+fn listing((picked, last, missed): &(Vec<(u64, &Node)>, u64, bool), trouble: Option<&str>) -> Node {
+    object([
+        ("connected", boolean(trouble.is_none())),
+        ("notice", trouble.map_or_else(null, text)),
+        (
+            "events",
+            array(
+                picked
+                    .iter()
+                    .map(|(n, event)| object([("n", integer(*n)), ("event", (*event).clone())])),
+            ),
+        ),
+        ("last", integer(*last)),
+        ("missed", boolean(*missed)),
+    ])
+}
+
+/// Answers to calls: each the call's id and its tool result.
+type Results = Vec<(Node, Node)>;
+
+/// What the MCP server serves: one client's bridge, or the launcher with
+/// every client's.
+trait Served {
+    /// What the AI client is told once, as it connects.
+    fn instructions(&self) -> String;
+    /// The tools there are now.
+    fn list(&mut self) -> Node;
+    /// Uses a tool for call `id`. What can be answered now goes to `out`:
+    /// the call's own answer, unless it waits, after that of a wait it ends.
+    fn use_tool(&mut self, id: &Node, name: &str, arguments: &Node, out: &mut Results);
+    /// Answers the waits that have ended; every one, when the AI client has
+    /// gone (`all`).
+    fn settle(&mut self, all: bool, out: &mut Results);
+    /// The AI client has given call `id` up.
+    fn give_up(&mut self, id: &str);
+    /// When the next wait's time is up.
+    fn due(&self) -> Option<Instant>;
+    /// Whether the tools are others than last listed; true once a change.
+    fn list_changed(&mut self) -> bool {
+        false
+    }
+    /// What the AI client says.
+    fn input(&self) -> Arc<Input>;
+}
+
+/// A tool's answer from its result.
+fn told(result: Result<Node, String>) -> Node {
+    match result {
+        Ok(result) => tool_result(&to_line(&result), false),
+        Err(why) => tool_result(&why, true),
+    }
+}
+
+impl Served for Adapter {
+    fn instructions(&self) -> String {
+        INSTRUCTIONS.to_owned()
+    }
+
+    fn list(&mut self) -> Node {
+        // With no client yet, all of them: the bridge refuses what it
+        // does not allow when it is there.
+        let _ = self.link();
+        tools(self.access.unwrap_or(Access::Command))
+    }
+
+    fn use_tool(&mut self, id: &Node, name: &str, arguments: &Node, out: &mut Results) {
+        out.extend(
+            self.end_wait(true)
+                .map(|(id, answer)| (id, told(Ok(answer)))),
+        );
+        if let Some(result) = self.used(id, name, arguments) {
+            out.push((id.clone(), told(result)));
+        }
+    }
+
+    fn settle(&mut self, all: bool, out: &mut Results) {
+        out.extend(
+            self.end_wait(all)
+                .map(|(id, answer)| (id, told(Ok(answer)))),
+        );
+    }
+
+    fn give_up(&mut self, id: &str) {
+        Self::give_up(self, id);
+    }
+
+    fn due(&self) -> Option<Instant> {
+        self.waiting.as_ref().map(|waiting| waiting.due)
+    }
+
+    fn input(&self) -> Arc<Input> {
+        Arc::clone(&self.ears.input)
     }
 }
 
@@ -1042,10 +1227,15 @@ fn tool_result(body: &str, is_error: bool) -> Node {
     ])
 }
 
-/// Answers one MCP request; none for a notification, or for a wait given
-/// up meanwhile.
-fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
-    let id = member(request, "id")?.clone();
+/// Answers one MCP request into `out`; a notification gets no answer, and a
+/// wait its own later.
+fn answer(served: &mut dyn Served, request: &Node, out: &mut Vec<Node>) {
+    if let Some(id) = given_up(request) {
+        served.give_up(&id);
+    }
+    let Some(id) = member(request, "id").cloned() else {
+        return;
+    };
     let method = text_of(member(request, "method")).unwrap_or_default();
     let params = member(request, "params");
     let result = match method {
@@ -1057,7 +1247,10 @@ fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
                 .unwrap_or(&PROTOCOLS[0]);
             Ok(object([
                 ("protocolVersion", text(spoken)),
-                ("capabilities", object([("tools", object([]))])),
+                (
+                    "capabilities",
+                    object([("tools", object([("listChanged", boolean(true))]))]),
+                ),
                 (
                     "serverInfo",
                     object([
@@ -1065,17 +1258,11 @@ fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
                         ("version", text(env!("CARGO_PKG_VERSION"))),
                     ]),
                 ),
-                ("instructions", text(INSTRUCTIONS)),
+                ("instructions", text(&served.instructions())),
             ]))
         }
         "ping" => Ok(object([])),
-        "tools/list" => {
-            // With no client yet, all of them: the bridge refuses what it
-            // does not allow when it is there.
-            let _ = adapter.link();
-            let access = adapter.access.unwrap_or(Access::Command);
-            Ok(object([("tools", tools(access))]))
-        }
+        "tools/list" => Ok(object([("tools", served.list())])),
         "tools/call" => {
             let name = params
                 .and_then(|p| text_of(member(p, "name")))
@@ -1084,36 +1271,21 @@ fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
                 .and_then(|p| member(p, "arguments"))
                 .cloned()
                 .unwrap_or_else(|| object([]));
-            let method = method_of(name);
-            if method.is_some_and(|m| m.access > Access::Read) {
-                // What happens from here on may be its doing.
-                adapter.acted = adapter.shared.lock().kept.last;
-            }
-            Ok(if name == WAIT_TOOL {
-                match adapter.wait(&id, &arguments) {
-                    Ok(told) => tool_result(&to_line(&told?), false),
-                    Err(error) => tool_result(&error, true),
-                }
-            } else if name == "events" {
-                match adapter.events(&arguments) {
-                    Ok(events) => tool_result(&to_line(&events), false),
-                    Err(error) => tool_result(&error, true),
-                }
-            } else if let Some(method) = method {
-                match adapter.call(method.name, &arguments) {
-                    Ok(result) => tool_result(&to_line(&result), false),
-                    Err(error) => tool_result(&error, true),
-                }
-            } else {
-                tool_result(&format!("no tool {name}"), true)
-            })
+            let mut results = Vec::new();
+            served.use_tool(&id, name, &arguments, &mut results);
+            out.extend(results.into_iter().map(|(id, result)| success(id, result)));
+            return;
         }
         _ => Err((-32601, format!("no method {method}"))),
     };
-    Some(match result {
-        Ok(result) => object([("jsonrpc", text("2.0")), ("id", id), ("result", result)]),
+    out.push(match result {
+        Ok(result) => success(id, result),
         Err((code, message)) => failure(id, code, &message),
-    })
+    });
+}
+
+fn success(id: Node, result: Node) -> Node {
+    object([("jsonrpc", text("2.0")), ("id", id), ("result", result)])
 }
 
 fn failure(id: Node, code: i32, message: &str) -> Node {
@@ -1128,25 +1300,46 @@ fn failure(id: Node, code: i32, message: &str) -> Node {
 }
 
 /// Answers one line: a request, or a list of them (which one of the
-/// protocol's revisions sends).
-fn answer_line(adapter: &mut Adapter, line: &str) -> Option<Node> {
+/// protocol's revisions sends). The answers to a list are a list; one that
+/// waits in it is answered by itself later.
+fn answer_line(served: &mut dyn Served, line: &str) -> Vec<Node> {
     let Ok(request) = ac_host::json::parse(line.as_bytes()) else {
-        return Some(failure(null(), -32700, "not JSON"));
+        return vec![failure(null(), -32700, "not JSON")];
     };
+    let mut out = Vec::new();
     match &request.value {
         Value::Array(requests) if !requests.is_empty() => {
-            let answers: Vec<Node> = requests.iter().filter_map(|r| answer(adapter, r)).collect();
-            (!answers.is_empty()).then(|| array(answers))
+            for request in requests {
+                answer(served, request, &mut out);
+            }
+            if !out.is_empty() {
+                out = vec![array(out)];
+            }
         }
-        Value::Object(_) => answer(adapter, &request),
-        _ => Some(failure(null(), -32600, "not a request")),
+        Value::Object(_) => answer(served, &request, &mut out),
+        _ => out.push(failure(null(), -32600, "not a request")),
     }
+    out
 }
 
-/// Runs the adapter until standard input ends.
-pub(crate) fn run() -> ExitCode {
+/// The answers to the waits that have ended; all of them at the `end`.
+fn settled(served: &mut dyn Served, end: bool) -> Vec<Node> {
+    let mut results = Vec::new();
+    served.settle(end, &mut results);
+    results
+        .into_iter()
+        .map(|(id, result)| success(id, result))
+        .collect()
+}
+
+/// Runs the adapter until standard input ends: over the client the
+/// environment names, or over the launcher when it names none.
+pub(crate) fn run(arguments: &[String]) -> ExitCode {
     let address = std::env::var(BRIDGE_VARIABLE).unwrap_or_default();
     let token = std::env::var(TOKEN_VARIABLE).unwrap_or_default();
+    if address.trim().is_empty() && token.trim().is_empty() {
+        return fleet::run(arguments);
+    }
     if address.trim().is_empty() || token.trim().is_empty() {
         errln!(
             "openac agent-mcp: set {BRIDGE_VARIABLE} and {TOKEN_VARIABLE} to the running client's bridge"
@@ -1157,43 +1350,64 @@ pub(crate) fn run() -> ExitCode {
         errln!("openac agent-mcp: {error}");
         return ExitCode::from(2);
     }
-    let mut adapter = Adapter::new(address.trim(), token.trim());
+    let mut adapter = Adapter::new(address.trim(), token.trim(), Arc::default());
     if let Err(why) = adapter.link() {
         // Not the end: the client may start later.
         errln!("openac agent-mcp: {why}");
     }
-    let shared = Arc::clone(&adapter.shared);
+    serve(&mut adapter)
+}
+
+/// Answers standard input's requests on standard output until it ends.
+fn serve(served: &mut dyn Served) -> ExitCode {
+    let input = served.input();
+    let heard = Arc::clone(&input);
     let reading = std::thread::Builder::new()
         .name("agent-mcp-input".into())
         .spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { break };
                 if !line.trim().is_empty() {
-                    shared.change(|inbox| inbox.lines.push_back(line));
+                    heard.change(|state| state.lines.push_back(line));
                 }
             }
-            shared.change(|inbox| inbox.ended = true);
+            heard.change(|state| state.ended = true);
         });
     if let Err(error) = reading {
         errln!("openac agent-mcp: standard input cannot be read: {error}");
         return ExitCode::FAILURE;
     }
-    let stdout = std::io::stdout();
-    while let Some(line) = adapter.shared.next_line() {
-        if let Some(reply) = answer_line(&mut adapter, &line) {
-            let mut out = to_line(&reply);
-            out.push('\n');
-            let mut stdout = stdout.lock();
-            if stdout
-                .write_all(out.as_bytes())
-                .and_then(|()| stdout.flush())
-                .is_err()
-            {
-                break;
-            }
+    loop {
+        let next = input.next(served.due());
+        let end = next == Next::End;
+        let mut messages = match next {
+            Next::Line(line) => answer_line(served, &line),
+            Next::Look | Next::End => Vec::new(),
+        };
+        messages.extend(settled(served, end));
+        if served.list_changed() {
+            messages.push(object([
+                ("jsonrpc", text("2.0")),
+                ("method", text("notifications/tools/list_changed")),
+            ]));
+        }
+        if !say(&messages) || end {
+            return ExitCode::SUCCESS;
         }
     }
-    ExitCode::SUCCESS
+}
+
+/// Writes `messages` to standard output; false when nobody reads it.
+fn say(messages: &[Node]) -> bool {
+    let mut stdout = std::io::stdout().lock();
+    messages.iter().all(|message| {
+        let mut line = to_line(message);
+        line.push('\n');
+        stdout
+            .write_all(line.as_bytes())
+            .and_then(|()| stdout.flush())
+            .is_ok()
+    })
 }
 
 #[cfg(test)]
@@ -1315,7 +1529,7 @@ mod tests {
     #[test]
     fn a_bridge_with_no_place_left_says_so() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut adapter = Adapter::new(&listener.local_addr().unwrap().to_string(), "t");
+        let mut adapter = adapter_to(&listener.local_addr().unwrap().to_string(), "t");
         let bridge = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             writeln!(
@@ -1331,8 +1545,34 @@ mod tests {
         bridge.join().unwrap();
     }
 
+    fn adapter_to(address: &str, token: &str) -> Adapter {
+        Adapter::new(address, token, Arc::default())
+    }
+
     fn ask(adapter: &mut Adapter, line: &str) -> String {
-        answer_line(adapter, line).map_or_else(String::new, |n| to_line(&n))
+        answer_line(adapter, line).iter().map(to_line).collect()
+    }
+
+    /// Everything `served` says to `line` and to what is heard after it,
+    /// until no call waits any more: what [`serve`] does, without standard
+    /// input and output.
+    pub(super) fn converse(served: &mut dyn Served, line: &str) -> Vec<Node> {
+        let input = served.input();
+        let mut said = answer_line(served, line);
+        loop {
+            said.extend(settled(served, false));
+            let Some(due) = served.due() else {
+                return said;
+            };
+            match input.next(Some(due)) {
+                Next::Line(line) => said.extend(answer_line(served, &line)),
+                Next::Look => {}
+                Next::End => {
+                    said.extend(settled(served, true));
+                    return said;
+                }
+            }
+        }
     }
 
     fn call(adapter: &mut Adapter, tool: &str) -> String {
@@ -1353,7 +1593,7 @@ mod tests {
         // last request of each with nothing but its end.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let mut adapter = Adapter::new(&address, TOKEN);
+        let mut adapter = adapter_to(&address, TOKEN);
         drop(listener);
         let early = call(&mut adapter, "state");
         assert!(
@@ -1400,7 +1640,7 @@ mod tests {
     #[test]
     fn the_events_tool_takes_the_bridges_kinds_and_asks_for_moves_once_named() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut adapter = Adapter::new(&listener.local_addr().unwrap().to_string(), "t");
+        let mut adapter = adapter_to(&listener.local_addr().unwrap().to_string(), "t");
         // A bridge that tells what it was asked to listen with.
         let bridge = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -1463,7 +1703,7 @@ mod tests {
     /// sends, as (kind, session) pairs; it ends with the sender.
     fn telling_bridge() -> (Adapter, mpsc::Sender<&'static str>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let adapter = Adapter::new(&listener.local_addr().unwrap().to_string(), "t");
+        let adapter = adapter_to(&listener.local_addr().unwrap().to_string(), "t");
         let (tell, events) = mpsc::channel::<&'static str>();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -1497,7 +1737,8 @@ mod tests {
         let line = format!(
             r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"wait_for_event","arguments":{arguments}}}}}"#
         );
-        answer_line(adapter, &line).map(|n| to_line(&n))
+        let said = converse(adapter, &line);
+        (!said.is_empty()).then(|| said.iter().map(to_line).collect())
     }
 
     /// Does `what` a moment after the test has begun to wait.
@@ -1570,7 +1811,7 @@ mod tests {
     /// Waits until the adapter has heard event `n`.
     fn heard(adapter: &Adapter, n: u64) {
         for _ in 0..500 {
-            if adapter.shared.lock().kept.last == n {
+            if adapter.ears.kept().last == n {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -1670,53 +1911,78 @@ mod tests {
         );
     }
 
-    #[test]
-    fn another_request_ends_a_wait_and_a_notification_does_not() {
-        let (mut adapter, _tell) = telling_bridge();
-        let shared = Arc::clone(&adapter.shared);
-        let begun = Instant::now();
+    /// Says `lines` a moment later, one after the other.
+    fn says(input: &Arc<Input>, lines: &'static [&'static str]) {
+        let input = Arc::clone(input);
         soon(move || {
-            let say = |line: &str| shared.change(|i| i.lines.push_back(line.to_owned()));
-            say(r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#);
-            std::thread::sleep(Duration::from_millis(150));
-            say(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"stop"}}"#);
+            for line in lines {
+                input.change(|state| state.lines.push_back((*line).to_owned()));
+                std::thread::sleep(Duration::from_millis(50));
+            }
         });
-        let ended = wait_for(&mut adapter, r#"{"kinds":["kill"],"timeout":60}"#).unwrap();
-        assert!(ended.contains(r#"\"interrupted\":true"#), "{ended}");
-        assert!(begun.elapsed() >= Duration::from_millis(250));
+    }
+
+    #[test]
+    fn the_next_call_ends_a_wait_and_what_is_no_call_does_not() {
+        let (mut adapter, _tell) = telling_bridge();
+        says(
+            &adapter.input(),
+            &[
+                r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#,
+                r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#,
+                r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"stop"}}"#,
+            ],
+        );
+        let begun = Instant::now();
+        let line = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait_for_event","arguments":{"kinds":["kill"],"timeout":60}}}"#;
+        let said: Vec<String> = converse(&mut adapter, line).iter().map(to_line).collect();
         assert!(begun.elapsed() < Duration::from_secs(30));
-        // Both are still there to be taken up.
-        let next = |adapter: &Adapter| adapter.shared.next_line().unwrap();
-        assert!(next(&adapter).contains("progress"));
-        assert!(next(&adapter).contains("stop"));
+        // The ping is answered while it waits; the wait before the stop.
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(said[0].contains(r#""id":8"#), "{said:?}");
+        assert!(
+            said[1].contains(r#""id":7"#) && said[1].contains(r#"\"interrupted\":true"#),
+            "{said:?}"
+        );
+        assert!(said[2].contains(r#""id":9"#), "{said:?}");
     }
 
     #[test]
     fn a_wait_given_up_is_not_answered_and_neither_is_a_call_not_begun() {
-        let (mut adapter, _tell) = telling_bridge();
-        let shared = Arc::clone(&adapter.shared);
-        soon(move || {
-            shared.change(|i| {
-                i.lines.push_back(
-                    r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#
-                        .into(),
-                );
-            });
-        });
+        let (mut adapter, tell) = telling_bridge();
+        let input = adapter.input();
+        says(
+            &input,
+            &[r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#],
+        );
         let begun = Instant::now();
         assert_eq!(wait_for(&mut adapter, r#"{"kinds":["kill"]}"#), None);
         assert!(begun.elapsed() < Duration::from_secs(20));
-        adapter.shared.change(|i| {
-            assert!(i.lines.is_empty());
-            i.lines.extend([
+        // Nobody read what it would have told: it is told by the next one.
+        tell.send("chat").unwrap();
+        heard(&adapter, 1);
+        wait_given_up(&mut adapter);
+        let next = wait_for(&mut adapter, r#"{"kinds":["kill"],"timeout":0}"#).unwrap();
+        assert!(next.contains("chat"), "{next}");
+        input.change(|state| {
+            state.lines.extend([
                 r#"{"id":"a","method":"tools/call"}"#.into(),
                 r#"{"id":"b","method":"ping"}"#.into(),
                 r#"{"method":"notifications/cancelled","params":{"requestId":"a"}}"#.into(),
             ]);
-            i.ended = true;
+            state.stirred = false;
+            state.ended = true;
         });
-        assert!(adapter.shared.next_line().unwrap().contains(r#""b""#));
-        assert_eq!(adapter.shared.next_line(), None);
+        assert!(matches!(input.next(None), Next::Line(line) if line.contains(r#""b""#)));
+        assert_eq!(input.next(None), Next::End);
+    }
+
+    /// Begins to wait and gives it up at once.
+    fn wait_given_up(adapter: &mut Adapter) {
+        let arguments = object([("kinds", array([text("kill")]))]);
+        adapter.begin_wait(&integer(7), &arguments).unwrap();
+        Served::give_up(adapter, "7");
+        assert!(Served::due(adapter).is_none());
     }
 
     /// A lost connection to a client that goes on running costs nothing
@@ -1724,7 +1990,7 @@ mod tests {
     #[test]
     fn a_connection_made_again_goes_on_where_the_last_one_ended() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut adapter = Adapter::new(&listener.local_addr().unwrap().to_string(), "t");
+        let mut adapter = adapter_to(&listener.local_addr().unwrap().to_string(), "t");
         // Each connection: the run of the client, whether something is gone,
         // the events the subscription lists and those told after it.
         let connections: [(u64, bool, &[u64], &[u64]); 4] = [
@@ -1782,8 +2048,8 @@ mod tests {
         // before its answer came ahead of.
         let mut heard = |after: u64| {
             assert!(!call(&mut adapter, "state").contains(r#""isError":true"#));
-            let inbox = adapter.shared.lock();
-            let (picked, last, missed) = inbox.kept.pick(&wanted(Some(after), 50, &[]));
+            let kept = adapter.ears.kept();
+            let (picked, last, missed) = kept.pick(&wanted(Some(after), 50, &[]));
             let told: Vec<String> = picked
                 .iter()
                 .map(|(_, event)| {
@@ -1793,7 +2059,7 @@ mod tests {
                     )
                 })
                 .collect();
-            drop(inbox);
+            drop(kept);
             let lost = call(&mut adapter, "stop");
             assert!(lost.contains("may have done it"), "{lost}");
             (told.join(" "), last, missed)
@@ -1811,7 +2077,7 @@ mod tests {
 
     #[test]
     fn the_protocol_is_negotiated_and_lists_are_answered() {
-        let mut adapter = Adapter::new("127.0.0.1:1", "t");
+        let mut adapter = adapter_to("127.0.0.1:1", "t");
         let begin = |adapter: &mut Adapter, version: &str| {
             ask(
                 adapter,

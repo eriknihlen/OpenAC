@@ -10,15 +10,7 @@ use std::io;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
-    WAIT_OBJECT_0,
-};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
@@ -29,33 +21,13 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
 };
+
+use crate::windows_user::{Owned, UserOnly, wide};
 
 /// The pipe's buffer sizes, in bytes.
 const BUFFER_BYTES: u32 = 64 * 1024;
-
-/// A kernel handle closed once, when dropped.
-struct Owned(HANDLE);
-
-// SAFETY: a kernel handle may be used and closed from any thread.
-unsafe impl Send for Owned {}
-// SAFETY: as above; the operations used on it are thread-safe.
-unsafe impl Sync for Owned {}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        // SAFETY: the handle was returned open by the system and is closed
-        // exactly once, here.
-        unsafe {
-            CloseHandle(self.0);
-        }
-    }
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
 
 /// A manual-reset event, not signalled.
 fn event() -> io::Result<Owned> {
@@ -69,83 +41,11 @@ fn event() -> io::Result<Owned> {
     }
 }
 
-/// The current user's SID as text (`S-1-5-...`).
-fn current_user_sid() -> io::Result<String> {
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: the process pseudo-handle needs no closing; `token` receives
-    // an open handle on success, owned below.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let token = Owned(token);
-    let mut needed = 0u32;
-    // SAFETY: a null buffer of length 0 asks for the size only.
-    unsafe {
-        GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &raw mut needed);
-    }
-    // The buffer is u64-aligned, as a TOKEN_USER (pointers) needs.
-    let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
-    let length = u32::try_from(buffer.len() * 8).unwrap_or(u32::MAX);
-    // SAFETY: `buffer` holds `length` writable bytes.
-    if unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            length,
-            &raw mut needed,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the call above filled the buffer with a TOKEN_USER whose SID
-    // points into the same buffer, which outlives its use here.
-    let user: TOKEN_USER = unsafe { std::ptr::read(buffer.as_ptr().cast()) };
-    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
-    // SAFETY: the SID is valid (above); `text` receives a LocalAlloc'd
-    // string on success, freed below.
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &raw mut text) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `text` is a NUL-terminated UTF-16 string from the system.
-    let sid = unsafe {
-        let mut length = 0;
-        while *text.add(length) != 0 {
-            length += 1;
-        }
-        String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
-    };
-    // SAFETY: allocated by ConvertSidToStringSidW with LocalAlloc.
-    unsafe {
-        LocalFree(text.cast());
-    }
-    Ok(sid)
-}
-
 /// Creates the pipe `name`, reserved for this process and open to the
 /// current user only.
 pub(super) fn bind(name: &str) -> io::Result<(Endpoint, Stopper)> {
-    let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: `sddl` is NUL-terminated; `descriptor` receives a LocalAlloc'd
-    // descriptor on success, freed after the pipe is created.
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &raw mut descriptor,
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
+    let only_me = UserOnly::new()?;
+    let attributes = only_me.attributes();
     let path = wide(&format!(r"\\.\pipe\{name}"));
     // SAFETY: `path` is NUL-terminated and `attributes` points at a valid
     // descriptor for the duration of the call.
@@ -162,10 +62,6 @@ pub(super) fn bind(name: &str) -> io::Result<(Endpoint, Stopper)> {
         )
     };
     let created = io::Error::last_os_error();
-    // SAFETY: allocated by the conversion above; the pipe keeps its own copy.
-    unsafe {
-        LocalFree(descriptor.cast());
-    }
     if pipe == INVALID_HANDLE_VALUE {
         return Err(created);
     }
