@@ -135,6 +135,34 @@ impl MoveRequest {
     }
 }
 
+/// What a moving body ran into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveContact {
+    /// The object, by the id its collision is registered under; 0 for the
+    /// environment (a cell's walls, terrain, a building, a ledge).
+    pub entity_id: u32,
+    /// The cell the body was in.
+    pub cell_id: u32,
+}
+
+/// What the client saw hold a move up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MoveHindrance {
+    /// The last thing that stopped the body short, if anything did.
+    pub contact: Option<MoveContact>,
+    /// How many times the server put the body somewhere else.
+    pub server_corrections: u32,
+}
+
+impl MoveHindrance {
+    fn add(&mut self, later: Self) {
+        self.contact = later.contact.or(self.contact);
+        self.server_corrections = self
+            .server_corrections
+            .saturating_add(later.server_corrections);
+    }
+}
+
 /// One channel's most recent scripted move. `covered` is metres, or degrees
 /// for a turn, whatever the move's unit.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -149,6 +177,9 @@ pub struct MoveChannelSnapshot {
     pub covered: f32,
     /// How long it has taken, seconds.
     pub elapsed_seconds: f32,
+    /// What held it up since its progress was last found good enough: on a
+    /// blocked move, what the client knows of why.
+    pub hindrance: MoveHindrance,
 }
 
 /// The most recent scripted move on each channel, and the most recent jump.
@@ -194,6 +225,8 @@ pub struct ScriptedMoveSample {
     pub in_portal_space: bool,
     /// Whether the player holds a movement key this quantum.
     pub manual_movement_held: bool,
+    /// What held the body up since the sample before.
+    pub hindrance: MoveHindrance,
 }
 
 /// What [`ScriptedMovement::advance`] wants this quantum: the input the body
@@ -248,6 +281,8 @@ struct Channel {
     request: MoveRequest,
     covered: f32,
     elapsed: f64,
+    /// What held the body up since the last progress check.
+    hindrance: MoveHindrance,
 }
 
 impl Channel {
@@ -262,6 +297,7 @@ impl Channel {
             request: self.request,
             covered: self.covered,
             elapsed_seconds: self.elapsed as f32,
+            hindrance: self.hindrance,
         }
     }
 
@@ -275,6 +311,7 @@ impl Channel {
         self.request = request;
         self.covered = 0.0;
         self.elapsed = 0.0;
+        self.hindrance = MoveHindrance::default();
         self.started = false;
     }
 
@@ -290,7 +327,7 @@ impl Channel {
     /// done. A distance ends within half a step of its amount. Returns how
     /// far a turn went past its angle on the quantum it arrives, so the body
     /// can land on the angle.
-    fn advance(&mut self, time: f64, toward: f32) -> Option<f32> {
+    fn advance(&mut self, time: f64, toward: f32, hindrance: MoveHindrance) -> Option<f32> {
         if !self.started {
             self.started = true;
             self.started_at = time;
@@ -300,6 +337,11 @@ impl Channel {
         }
 
         let turn = self.request.channel() == MoveChannel::Turn;
+        self.hindrance.add(MoveHindrance {
+            // What stops the body going somewhere does not stop it turning.
+            contact: hindrance.contact.filter(|_| !turn),
+            ..hindrance
+        });
         let progress = toward.max(0.0);
         self.covered += progress;
         if progress > 0.0 {
@@ -359,6 +401,7 @@ impl Channel {
             }
             self.checkpoint_at = time;
             self.checkpoint_covered = self.covered;
+            self.hindrance = MoveHindrance::default();
         }
         None
     }
@@ -602,7 +645,8 @@ impl ScriptedMovement {
                 MoveDirection::TurnRight => turned,
                 MoveDirection::TurnLeft => -turned,
             };
-            if let Some(overshoot) = channel.advance(sample.time_seconds, toward) {
+            if let Some(overshoot) = channel.advance(sample.time_seconds, toward, sample.hindrance)
+            {
                 heading = Some(normalized_degrees(
                     if direction == MoveDirection::TurnRight {
                         sample.heading_degrees - overshoot

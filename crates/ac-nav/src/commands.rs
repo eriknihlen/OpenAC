@@ -829,6 +829,8 @@ mod tests {
             replans: 6,
             reason: "a door".to_owned(),
             blocked_by_object_id: 0x7A00_0001,
+            blocked_by_cell_id: 0,
+            server_corrections: 0,
         };
 
         assert_eq!(

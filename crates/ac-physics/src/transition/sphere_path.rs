@@ -113,6 +113,8 @@ pub struct SpherePath {
     pub neg_step_up: bool,
     /// The near miss's normal.
     pub neg_collision_normal: Vec3,
+    /// The object that near miss was with; 0 for the environment.
+    pub neg_poly_object_id: u32,
     /// Only asking whether there is ground under the body.
     pub check_walkable: bool,
     /// Why the body is being inserted.
@@ -174,6 +176,7 @@ impl Default for SpherePath {
             neg_poly_hit: false,
             neg_step_up: false,
             neg_collision_normal: Vec3::ZERO,
+            neg_poly_object_id: 0,
             check_walkable: false,
             insert_type: InsertType::Transition,
             placement_allows_sliding: true,

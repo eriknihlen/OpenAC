@@ -498,11 +498,15 @@ impl Transition {
                 && !self.sphere_path.step_up
             {
                 self.sphere_path.neg_poly_hit = false;
+                let near_miss_object = self.sphere_path.neg_poly_object_id;
+                let normal_writes = self.collision_info.collision_normal_write_count;
 
                 if self.sphere_path.neg_step_up {
                     let normal = self.sphere_path.neg_collision_normal;
                     if !self.do_step_up(normal, engine) {
                         let step_up_slide = self.step_up_slide();
+                        self.collision_info
+                            .credit_collision_normal(normal_writes, near_miss_object);
                         if step_up_slide == TransitionState::Slid {
                             transit_state = step_up_slide;
                             self.collision_info.clear_contact_plane();
@@ -516,6 +520,8 @@ impl Transition {
                     let normal = self.sphere_path.neg_collision_normal;
                     let curr = self.sphere_path.global_curr_center[0].center;
                     let slide = self.slide_sphere(normal, curr, 0);
+                    self.collision_info
+                        .credit_collision_normal(normal_writes, near_miss_object);
                     if slide == TransitionState::Collided {
                         return TransitionState::Collided;
                     }

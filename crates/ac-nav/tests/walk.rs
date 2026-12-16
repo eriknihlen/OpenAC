@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use ac_nav::driver::RouteTurning;
 use ac_nav::motor::{
-    MoveChannel, MoveChannelSnapshot, MoveDirection, MovePace, MoveRequest, ScriptedMoveSnapshot,
-    ScriptedMoveState,
+    MoveChannel, MoveChannelSnapshot, MoveContact, MoveDirection, MoveHindrance, MovePace,
+    MoveRequest, ScriptedMoveSnapshot, ScriptedMoveState,
 };
 use ac_nav::route::NavAvoidance;
 use ac_nav::sources::{except_the_one_the_walk_ends, on_the_cell_floor, portal_footprint};
@@ -57,6 +57,8 @@ struct SimBody {
     position: Vec3,
     heading: f32,
     stuck: bool,
+    /// What a move it is blocked on says held it up.
+    hindrance: MoveHindrance,
     in_portal_space: bool,
     player_movement_input_frames: i64,
     cell_id: u32,
@@ -93,6 +95,7 @@ impl SimBody {
             position,
             heading: 0.0,
             stuck: false,
+            hindrance: MoveHindrance::default(),
             in_portal_space: false,
             player_movement_input_frames: 0,
             cell_id: 0,
@@ -186,6 +189,7 @@ impl SimBody {
         self.travel.elapsed_seconds += seconds;
         if self.stalled_seconds > STALL_SECONDS {
             self.travel.state = ScriptedMoveState::Blocked;
+            self.travel.hindrance = self.hindrance;
         }
     }
 
@@ -252,6 +256,7 @@ impl WalkBody for BodyHandle {
             request,
             covered: 0.0,
             elapsed_seconds: 0.0,
+            hindrance: MoveHindrance::default(),
         };
         if matches!(
             request.direction,
@@ -291,6 +296,8 @@ impl WalkBody for BodyHandle {
 struct Goals {
     at: HashMap<u32, Vec3>,
     blocker: Option<NavBlocker>,
+    /// The server object a body runs into, by its collision's id.
+    struck: Option<(u32, NavBlocker)>,
     players: HashSet<u32>,
     surfaces: HashMap<u32, NavSurfaces>,
     /// The objects a grid stands on.
@@ -318,6 +325,13 @@ impl NavGoalSource for Goals {
 
     fn try_find_blocker(&self, _position: Vec3, _radius: f32) -> Option<NavBlocker> {
         self.blocker.clone()
+    }
+
+    fn try_find_struck(&self, entity_id: u32) -> Option<NavBlocker> {
+        self.struck
+            .as_ref()
+            .filter(|(id, _)| *id == entity_id)
+            .map(|(_, struck)| struck.clone())
     }
 
     fn try_locate_place(&self, cell_id: u32, local: Vec3) -> Option<Vec3> {
@@ -1199,6 +1213,107 @@ fn the_player_moving_ends_a_walk_that_is_still_planning() {
 
     assert_eq!(h.report().state, WalkState::Interrupted);
     assert!(!h.walk.is_busy());
+}
+
+/// The report of a walk whose character cannot move, held up by
+/// `hindrance`, with another object standing beside the spot or not.
+fn stuck_walk(hindrance: MoveHindrance, beside: bool) -> WalkReport {
+    let mut body = SimBody::at(v(40.0, 40.0, 0.0));
+    body.stuck = true;
+    body.hindrance = hindrance;
+    let mut goals = goals_with(&[(TARGET, v(40.0, 150.0, 0.0))]);
+    goals.blocker = beside.then(|| NavBlocker {
+        object_id: OTHER,
+        name: "Chest".to_owned(),
+        ..NavBlocker::default()
+    });
+    goals.struck = Some((
+        77,
+        NavBlocker {
+            object_id: MONSTER,
+            name: "Drudge".to_owned(),
+            moves: true,
+            hostile: true,
+            ..NavBlocker::default()
+        },
+    ));
+    let mut h = Harness::new(flat_world(1), body, goals);
+    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+    let report = h.run_until_settled(120.0);
+    assert_eq!(report.state, WalkState::Blocked, "{}", report.reason);
+    assert!(
+        h.said().iter().any(|l| l.contains(&report.reason)),
+        "the log says why: {}",
+        report.reason
+    );
+    report
+}
+
+const MONSTER: u32 = 0x7A00_0077;
+
+fn ran_into(entity_id: u32) -> MoveHindrance {
+    MoveHindrance {
+        contact: Some(MoveContact {
+            entity_id,
+            cell_id: 0x0007_0145,
+        }),
+        server_corrections: 0,
+    }
+}
+
+#[test]
+fn a_blocked_walk_names_the_object_it_ran_into_over_one_beside_it() {
+    let report = stuck_walk(ran_into(77), true);
+    assert_eq!(report.blocked_by_object_id, MONSTER);
+    assert_eq!(report.blocked_by_cell_id, 0);
+    assert_eq!(report.server_corrections, 0);
+    assert_eq!(
+        report.reason,
+        "the character stopped making progress against a hostile monster, Drudge (0x7A000077)"
+    );
+}
+
+/// A wall is id 0; scenery has an id no server object goes by.
+#[test]
+fn a_blocked_walk_names_the_cell_whose_wall_it_ran_into() {
+    for id in [0, 4242] {
+        let report = stuck_walk(ran_into(id), false);
+        assert_eq!(report.blocked_by_object_id, 0);
+        assert_eq!(report.blocked_by_cell_id, 0x0007_0145);
+        assert_eq!(
+            report.reason,
+            "the character stopped making progress, against a wall or other fixed geometry in \
+             cell 0x00070145"
+        );
+    }
+}
+
+#[test]
+fn a_blocked_walk_says_the_server_kept_putting_the_character_back() {
+    let report = stuck_walk(
+        MoveHindrance {
+            contact: None,
+            server_corrections: 3,
+        },
+        false,
+    );
+    assert_eq!(report.blocked_by_object_id, 0);
+    assert_eq!(report.blocked_by_cell_id, 0);
+    assert_eq!(report.server_corrections, 3);
+    assert_eq!(
+        report.reason,
+        "the character stopped making progress, put back by the server 3 times"
+    );
+}
+
+#[test]
+fn a_blocked_walk_says_when_the_client_saw_nothing_stop_it() {
+    let report = stuck_walk(MoveHindrance::default(), false);
+    assert_eq!(
+        report.reason,
+        "the character stopped making progress, running into nothing and not put back by the \
+         server"
+    );
 }
 
 #[test]

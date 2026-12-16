@@ -100,6 +100,7 @@ impl BspTransition for BspContext<'_> {
         sp.neg_poly_hit = true;
         sp.neg_step_up = step_up;
         sp.neg_collision_normal = normal;
+        sp.neg_poly_object_id = 0;
     }
 
     fn step_sphere_up(&mut self, normal: Vec3) -> TransitionState {

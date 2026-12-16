@@ -42,9 +42,10 @@ pub use object::{
     complete_dispatched_motions,
 };
 pub use player::{
-    DEFAULT_PLAYER_HEIGHT, DEFAULT_PLAYER_RADIUS, HookProcessor, JumpChargeSnapshot, MovementEnv,
-    MovementInput, MovementResult, PlayerMovementController, PlayerMovementOptions, PlayerState,
-    RenderSteps, RootMotionSource, build_raw_motion_state, jump_refusal_text,
+    BlockingContact, DEFAULT_PLAYER_HEIGHT, DEFAULT_PLAYER_RADIUS, HookProcessor,
+    JumpChargeSnapshot, MovementEnv, MovementInput, MovementResult, PlayerMovementController,
+    PlayerMovementOptions, PlayerState, RenderSteps, RootMotionSource, build_raw_motion_state,
+    jump_refusal_text,
 };
 pub use position::{
     ConstraintManager, PositionManager, PositionManagerHost, PositionOps, StickyManager,

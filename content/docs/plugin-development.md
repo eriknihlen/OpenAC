@@ -259,6 +259,10 @@ trade, one on the ground or in a chest. It is 0 when the description has
 none. A plugin can tell an item by its underlay (a rare's, say) before it
 is in its own pack. A plugin built for an older version is sent the record
 without it.
+API 1.18 added `blocked_by_cell_id` and `server_corrections` at the end of
+`GoToReport`: what else the client saw stop a blocked walk (see
+**Navigation** below). A plugin built for an older version is sent the
+report without them.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -636,6 +640,21 @@ still part of the dungeon. A cell with no floor of its own (`floor_z` is
 a shut or locked door stops neither a reach search nor a preview. A walk
 opens a shut door when it reaches it and goes round a locked one.
 
+A walk that ends `Blocked` says what the client saw stop the character, so
+a plugin can react to each cause differently:
+
+- `blocked_by_object_id`: the object it ran into, such as a creature or a
+  closed door. When it ran into no object, this may still name one standing
+  beside the spot.
+- `blocked_by_cell_id` (API 1.18): it ran into a wall or other fixed
+  geometry (terrain, a building, scenery, a ledge) while in this cell. An
+  object named as well only stands beside the spot.
+- `server_corrections` (API 1.18): how many times the server put the
+  character somewhere else in the last moments of the walk.
+
+All three are 0 when the client does not know what stopped it. `reason`
+says the same in words.
+
 **Dungeon data.** `Host::dungeon_floorplan` and `Host::indoor_cells` read a
 landblock's cells from the game files once and keep them, so only the first
 call for a landblock costs a few milliseconds. Each `IndoorCell` lists its
@@ -871,7 +890,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.17",
+  "apiVersion": "1.18",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -887,7 +906,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.17"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.18"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

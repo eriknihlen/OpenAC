@@ -222,8 +222,76 @@ mod tests {
     /// last cleared it, an enchantment's whole duration and caster:
     /// `since`-marked variants and fields) again, and API 1.17 (an
     /// object's icon underlay on the world-object record: a
-    /// `since`-marked field) again.
-    const PUBLISHED: u64 = 0xfb8f_c7b3_46fd_1185;
+    /// `since`-marked field) again, and API 1.18 (what a blocked walk ran
+    /// into and the server's corrections on the walk report: two
+    /// `since`-marked fields) again.
+    const PUBLISHED: u64 = 0x261f_0a72_8ccf_5093;
+
+    /// The fingerprint API 1.17 was published with.
+    const PUBLISHED_1_17: u64 = 0xfb8f_c7b3_46fd_1185;
+
+    /// API 1.17 is published: it keeps the fingerprint it was published
+    /// with, whatever later versions add.
+    #[test]
+    fn api_1_17_keeps_its_published_fingerprint() {
+        let v1_17 = fingerprint_at(ApiVersion::new(1, 17));
+        assert_eq!(
+            v1_17, PUBLISHED_1_17,
+            "API 1.17's layout changed (fingerprint {v1_17:016x}, published {PUBLISHED_1_17:016x}): \
+             mark what was added `since` the version that adds it"
+        );
+    }
+
+    /// The core shape every plugin built for API 1.17 carries.
+    const API_1_17_CORE: u64 = 0x6d44_4a85_50b4_7d5f;
+
+    /// The calls API 1.18 changed, with the shape each had in API 1.17: the
+    /// walk report gained what a blocked walk ran into and the server's
+    /// corrections.
+    const API_1_17_CHANGED: [(Import, u64); 1] =
+        [(Import::NavigationGoToReport, 0x4b02_70c2_71a7_938b)];
+
+    /// An import's shape as API 1.17 had it: its shape before API 1.18
+    /// changed it, else its shape now.
+    fn shape_before_1_18(import: Import) -> u64 {
+        API_1_17_CHANGED
+            .iter()
+            .find(|(i, _)| *i == import)
+            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+    }
+
+    /// API 1.18 added fields at the end of the walk report (in the core
+    /// shape, through the navigation event, and in the call in
+    /// [`API_1_17_CHANGED`]), marked `since`, and no import. A plugin built
+    /// for API 1.17 keeps its core shape and its own shape for that call,
+    /// and has every other import as it is now.
+    #[test]
+    fn api_1_17_plugins_keep_their_core_and_import_shapes() {
+        let v1_17 = ApiVersion::new(1, 17);
+        assert_eq!(core_shape(v1_17), API_1_17_CORE);
+        assert_ne!(CORE_SHAPE, API_1_17_CORE);
+        for (import, shape) in API_1_17_CHANGED {
+            assert_eq!(import.shape_at(v1_17), shape, "{import:?}");
+            assert_ne!(import.shape(), shape, "{import:?}");
+        }
+        let section = PluginLayout::parse(&section_at(v1_17)).unwrap();
+        for import in Import::ALL {
+            assert!(import.since().is_at_most(v1_17), "{import:?}");
+            assert_eq!(
+                section.import_shape(import.name()),
+                Some(shape_before_1_18(*import)),
+                "{import:?}"
+            );
+            assert_eq!(
+                import.shape_at(v1_17),
+                shape_before_1_18(*import),
+                "{import:?}"
+            );
+        }
+        assert_ne!(section_at(v1_17), LAYOUT_SECTION_BYTES);
+        assert_eq!(core_shape(API_CURRENT), CORE_SHAPE);
+        assert_eq!(section_at(API_CURRENT), LAYOUT_SECTION_BYTES.to_vec());
+    }
 
     /// The fingerprint API 1.16 was published with.
     const PUBLISHED_1_16: u64 = 0xe2d0_8037_f975_8273;
@@ -251,12 +319,12 @@ mod tests {
     ];
 
     /// An import's shape as API 1.16 had it: its shape before API 1.17
-    /// changed it, else its shape now.
+    /// changed it, else its shape before API 1.18 did.
     fn shape_before_1_17(import: Import) -> u64 {
         API_1_16_CHANGED
             .iter()
             .find(|(i, _)| *i == import)
-            .map_or_else(|| import.shape(), |(_, shape)| *shape)
+            .map_or_else(|| shape_before_1_18(import), |(_, shape)| *shape)
     }
 
     /// API 1.17 added a field at the end of the world-object record (in the

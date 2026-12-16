@@ -303,6 +303,26 @@ const PHYSICS_STEP_AVERAGING: f32 = 0.1;
 #[allow(clippy::excessive_precision)]
 const SEND_EPSILON: f32 = 0.000_199_999_995;
 
+/// What stopped the local player's body in a step that got it less than
+/// half as far, over the ground, as it was going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockingContact {
+    /// The object it ran into, by the id its collision is registered under;
+    /// 0 for the environment (a cell's walls, terrain, a building, a ledge).
+    pub object_id: u32,
+    /// The cell the body was in.
+    pub cell_id: u32,
+}
+
+/// Whether a step from `from` toward `wanted` that ended at `reached` was
+/// stopped: less than half the way over the ground was made.
+fn step_was_stopped(from: Vec3, wanted: Vec3, reached: Vec3) -> bool {
+    let wanted = (wanted - from).truncate();
+    let made = (reached - from).truncate();
+    let length_squared = wanted.length_squared();
+    length_squared > 1e-8 && made.dot(wanted) < 0.5 * length_squared
+}
+
 /// The local player's movement.
 pub struct PlayerMovementController {
     obj: MovementObject<PlayerWeenie>,
@@ -373,6 +393,10 @@ pub struct PlayerMovementController {
     local_action_stamp: u32,
     interface_refusals: Vec<WeenieError>,
     tail_passes: u64,
+    blocking_contact: Option<BlockingContact>,
+    /// The object whose surface the body is pressed along (0 for the
+    /// environment): steps into it are absorbed without a new hit.
+    pressed_against: Option<u32>,
 }
 
 impl std::fmt::Debug for PlayerMovementController {
@@ -468,6 +492,8 @@ impl PlayerMovementController {
             external_raw_motion_state_pending: None,
             local_action_stamp: 0,
             interface_refusals: Vec::new(),
+            blocking_contact: None,
+            pressed_against: None,
             tail_passes: 0,
         }
     }
@@ -691,6 +717,12 @@ impl PlayerMovementController {
     /// Take the jump refusals to report ("You can't jump ...").
     pub fn take_interface_refusals(&mut self) -> Vec<WeenieError> {
         std::mem::take(&mut self.interface_refusals)
+    }
+
+    /// Take what last stopped the body short since this was last asked;
+    /// none when every step got where it was going.
+    pub fn take_blocking_contact(&mut self) -> Option<BlockingContact> {
+        self.blocking_contact.take()
     }
 
     /// End a jump: no charge, no standing long jump.
@@ -2232,6 +2264,26 @@ impl PlayerMovementController {
             } else {
                 Vec3::ZERO
             };
+
+            if resolved.collision_normal_valid {
+                self.pressed_against = Some(resolved.collision_normal_object_id);
+            }
+            if step_was_stopped(pre_integrate_pos, post_integrate_pos, resolved.position)
+                && let Some(object_id) = self.pressed_against.or((!resolved.ok).then_some(0))
+            {
+                self.blocking_contact = Some(BlockingContact {
+                    object_id,
+                    cell_id: resolved.cell_id,
+                });
+            }
+            if !self
+                .obj
+                .body
+                .transient_state
+                .contains(TransientState::SLIDING)
+            {
+                self.pressed_against = None;
+            }
 
             let prev_contact = self.obj.body.in_contact();
             let prev_on_walkable = self.obj.body.on_walkable();

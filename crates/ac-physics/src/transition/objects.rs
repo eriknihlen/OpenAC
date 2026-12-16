@@ -157,6 +157,8 @@ impl Transition {
         self.sphere_path.obstruction_ethereal = ethereal_for_test;
 
         let collision_was_valid_pre = self.collision_info.collision_normal_valid;
+        let normal_writes_pre = self.collision_info.collision_normal_write_count;
+        let near_miss_pre = self.sphere_path.neg_poly_hit;
 
         let mut result = match obj.collision_type {
             ShadowCollisionType::Bsp => {
@@ -195,6 +197,12 @@ impl Transition {
         {
             result = TransitionState::Ok;
             self.collision_info.collision_normal_valid = false;
+        }
+
+        self.collision_info
+            .credit_collision_normal(normal_writes_pre, obj.entity_id);
+        if self.sphere_path.neg_poly_hit && !near_miss_pre {
+            self.sphere_path.neg_poly_object_id = obj.entity_id;
         }
 
         let attributed = result != TransitionState::Ok

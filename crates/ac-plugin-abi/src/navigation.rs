@@ -304,14 +304,25 @@ wire_record! {
         pub replans: i32,
         /// What it is doing, or why it ended.
         pub reason: Option<String>,
-        /// On a blocked walk, the object (a door that would not open)
-        /// beside the spot it stuck; else 0.
+        /// On a blocked walk, the object the character ran into, else the
+        /// one (a door that would not open) beside the spot it stuck;
+        /// else 0.
         pub blocked_by_object_id: u32,
         /// Grows whenever the reported walk or its state changes.
         pub revision: i64,
         /// Who asked for the walk under way: a plugin's id, or `player`;
         /// none once no walk is under way.
         pub owner: Option<String>,
+        /// On a blocked walk, the cell whose wall or other fixed geometry
+        /// (terrain, a building, scenery, a ledge) the character ran into as
+        /// it stuck; else 0. An object in `blocked_by_object_id` then only
+        /// stands beside the spot. Added in API 1.18.
+        since (1, 18) pub blocked_by_cell_id: u32,
+        /// On a blocked walk, how many times the server put the character
+        /// somewhere else as it stuck; else 0. With this,
+        /// `blocked_by_object_id` and `blocked_by_cell_id` all 0, the client
+        /// does not know what stopped it. Added in API 1.18.
+        since (1, 18) pub server_corrections: u32,
     }
 }
 

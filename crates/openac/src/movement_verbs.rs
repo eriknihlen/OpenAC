@@ -7,8 +7,8 @@
 //! going until `/stop` (at most 30 seconds).
 
 use ac_runtime::movement::{
-    MoveChannel, MoveDirection, MovePace, MoveRequest, MoveUnit, MovementCommand, MovementEvent,
-    Posture, ScriptedMoveState,
+    MoveBlock, MoveChannel, MoveDirection, MoveObstacle, MovePace, MoveRequest, MoveUnit,
+    MovementCommand, MovementEvent, Posture, ScriptedMoveState,
 };
 
 /// Usage of the movement verbs.
@@ -138,6 +138,29 @@ pub fn parse(verb: &str, argument: &str) -> Option<Result<MovementCommand, &'sta
     }
 }
 
+/// What a blocked move's line adds: what stopped it, where that is known.
+fn describe_block(block: &MoveBlock) -> String {
+    let mut text = match &block.obstacle {
+        Some(MoveObstacle::Object { guid, name }) if name.is_empty() => {
+            format!(", against object 0x{guid:08X}")
+        }
+        Some(MoveObstacle::Object { guid, name }) => format!(", against {name} (0x{guid:08X})"),
+        Some(MoveObstacle::Geometry { cell_id }) => {
+            format!(", against a wall or other fixed geometry in cell 0x{cell_id:08X}")
+        }
+        None => String::new(),
+    };
+    match block.server_corrections {
+        0 if text.is_empty() => {
+            text.push_str(", running into nothing and not put back by the server");
+        }
+        0 => {}
+        1 => text.push_str(", put back by the server 1 time"),
+        times => text.push_str(&format!(", put back by the server {times} times")),
+    }
+    text
+}
+
 /// How the console words a movement event.
 #[must_use]
 pub fn describe(event: &MovementEvent) -> String {
@@ -147,6 +170,7 @@ pub fn describe(event: &MovementEvent) -> String {
             state,
             covered,
             elapsed_seconds,
+            block,
         } => {
             let what = match channel {
                 MoveChannel::Travel => "move",
@@ -167,7 +191,8 @@ pub fn describe(event: &MovementEvent) -> String {
                 ScriptedMoveState::Lost => "lost",
                 ScriptedMoveState::None | ScriptedMoveState::Moving => "ended",
             };
-            format!("{what} {how}: {covered:.2} {unit} in {elapsed_seconds:.2} s")
+            let why = block.as_ref().map(describe_block).unwrap_or_default();
+            format!("{what} {how}: {covered:.2} {unit} in {elapsed_seconds:.2} s{why}")
         }
         MovementEvent::Refused(text) => format!("movement: {text}"),
         MovementEvent::Status(None) => "where: the character is not placed".to_owned(),
@@ -283,5 +308,43 @@ mod tests {
         assert!(parse("say", "hello").is_none());
         assert_eq!(parse("strafe", "up"), Some(Err(USAGE)));
         assert_eq!(parse("walk", "x"), Some(Err(USAGE)));
+    }
+
+    #[test]
+    fn a_blocked_move_says_what_stopped_it() {
+        let line = |obstacle, server_corrections| {
+            describe(&MovementEvent::MoveEnded {
+                channel: MoveChannel::Travel,
+                state: ScriptedMoveState::Blocked,
+                covered: 0.22,
+                elapsed_seconds: 1.51,
+                block: Some(MoveBlock {
+                    obstacle,
+                    server_corrections,
+                }),
+            })
+        };
+        let drudge = MoveObstacle::Object {
+            guid: 0x7A00_0077,
+            name: "Drudge".to_owned(),
+        };
+        assert_eq!(
+            line(Some(drudge), 0),
+            "move blocked: 0.22 m in 1.51 s, against Drudge (0x7A000077)"
+        );
+        assert_eq!(
+            line(
+                Some(MoveObstacle::Geometry {
+                    cell_id: 0x0007_0145
+                }),
+                2
+            ),
+            "move blocked: 0.22 m in 1.51 s, against a wall or other fixed geometry in cell \
+             0x00070145, put back by the server 2 times"
+        );
+        assert_eq!(
+            line(None, 0),
+            "move blocked: 0.22 m in 1.51 s, running into nothing and not put back by the server"
+        );
     }
 }

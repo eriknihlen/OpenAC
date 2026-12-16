@@ -171,6 +171,33 @@ impl Goals<'_> {
         geometry::footprint_of(entry, self.engine.world())
     }
 
+    /// A server object as what stands in a walk's way.
+    fn blocker(&self, object: &WorldObject, footprint: &NavAvoidance) -> NavBlocker {
+        let player = self.player();
+        let object_id = object.guid();
+        let item = self.world.item(object_id);
+        let door = item.is_some_and(|i| has_flag(i, PublicWeenieFlags::DOOR));
+        let moves = item.is_some_and(|i| kind_of(i).moves());
+        let player_item = self.world.item(player).map(combat_object);
+        NavBlocker {
+            object_id,
+            name: item
+                .map(|i| i.name.clone())
+                .or_else(|| self.world.name(object_id).map(str::to_owned))
+                .unwrap_or_else(|| format!("0x{object_id:08X}")),
+            is_closed_door: door && !is_ethereal(object.physics().state),
+            position: footprint.centre,
+            radius: footprint.radius,
+            moves,
+            hostile: moves
+                && is_hostile_monster(
+                    player,
+                    player_item.as_ref(),
+                    item.map(combat_object).as_ref(),
+                ),
+        }
+    }
+
     fn here(&self) -> Option<(Vec3, u32, Vec3)> {
         let controller = self.controller?;
         let cell = controller.current_cell_position();
@@ -209,28 +236,21 @@ impl NavGoalSource for Goals<'_> {
             }
         }
         let (object, footprint) = found?;
-        let object_id = object.guid();
-        let item = self.world.item(object_id);
-        let door = item.is_some_and(|i| has_flag(i, PublicWeenieFlags::DOOR));
-        let moves = item.is_some_and(|i| kind_of(i).moves());
-        let player_item = self.world.item(player).map(combat_object);
-        Some(NavBlocker {
-            object_id,
-            name: item
-                .map(|i| i.name.clone())
-                .or_else(|| self.world.name(object_id).map(str::to_owned))
-                .unwrap_or_else(|| format!("0x{object_id:08X}")),
-            is_closed_door: door && !is_ethereal(object.physics().state),
-            position: footprint.centre,
-            radius: footprint.radius,
-            moves,
-            hostile: moves
-                && is_hostile_monster(
-                    player,
-                    player_item.as_ref(),
-                    item.map(combat_object).as_ref(),
-                ),
-        })
+        Some(self.blocker(object, &footprint))
+    }
+
+    fn try_find_struck(&self, entity_id: u32) -> Option<NavBlocker> {
+        let object = self.world.object_by_local_id(entity_id)?;
+        let here = self.controller?.position().truncate();
+        let edge = |f: &NavAvoidance| f.centre.truncate().distance(here) - f.radius;
+        let footprint = self
+            .engine
+            .shadows
+            .capture_entries_for(entity_id)
+            .iter()
+            .map(|entry| self.footprint(entry))
+            .min_by(|a, b| edge(a).total_cmp(&edge(b)))?;
+        Some(self.blocker(object, &footprint))
     }
 
     fn find_obstacles(

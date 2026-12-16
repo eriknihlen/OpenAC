@@ -5113,3 +5113,72 @@ fn without_a_character_no_motion_table_is_set() {
     let mut movement = Movement::new(true);
     assert!(!movement.set_player_motion_table(&mut world, 0x0900_020E));
 }
+
+/// What the blocked move among the events so far says stopped it.
+fn blocked_by(rig: &mut Rig) -> MoveBlock {
+    rig.movement
+        .drain_events()
+        .into_iter()
+        .find_map(|e| match e {
+            MovementEvent::MoveEnded {
+                state: ScriptedMoveState::Blocked,
+                block,
+                ..
+            } => block,
+            _ => None,
+        })
+        .expect("a blocked move")
+}
+
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_run_into_a_monster_is_blocked_by_that_monster() {
+    const DRUDGE: u32 = 0x7000_0D01;
+    let mut rig = Rig::entered();
+    drudge_at(&mut rig, DRUDGE, SPOT.0, SPOT.1 + 5.0);
+    rig.frames(2);
+    rig.command(run(6.0));
+    rig.frames(300);
+    let block = blocked_by(&mut rig);
+    assert!(
+        matches!(
+            block.obstacle,
+            Some(MoveObstacle::Object { guid: DRUDGE, .. })
+        ),
+        "{block:?}"
+    );
+    assert_eq!(block.server_corrections, 0);
+}
+
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_run_into_a_building_is_blocked_by_geometry_in_the_bodys_cell() {
+    let mut rig = Rig::created_at(Some(HUMAN_MOTION), (WALL_X, 141.0));
+    rig.command(MovementCommand::TurnToHeading(180.0));
+    rig.frames(240);
+    rig.command(run(6.0));
+    rig.frames(300);
+    let cell_id = rig.movement.controller().unwrap().cell_id();
+    assert_eq!(
+        blocked_by(&mut rig),
+        MoveBlock {
+            obstacle: Some(MoveObstacle::Geometry { cell_id }),
+            server_corrections: 0,
+        }
+    );
+}
+
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_run_the_server_keeps_putting_back_is_blocked_by_the_server() {
+    let mut rig = Rig::entered();
+    let home = ground_position(&rig, 0xA9B4_0000, SPOT.0, SPOT.1);
+    rig.command(run(6.0));
+    for stamp in 1..=120 {
+        rig.frames(1);
+        position_update(&mut rig, PLAYER, home, (stamp + 1, 0, stamp));
+    }
+    let block = blocked_by(&mut rig);
+    assert_eq!(block.obstacle, None);
+    assert!(block.server_corrections > 10, "{block:?}");
+}
