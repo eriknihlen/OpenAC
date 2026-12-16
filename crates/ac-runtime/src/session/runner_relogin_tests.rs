@@ -934,6 +934,81 @@ fn an_agent_is_answered_and_its_listening_kept_while_the_session_connects() {
     handle.join();
 }
 
+/// Waits for the session to say `words` on its status line.
+fn told(handle: &SessionHandle, words: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Some(HostEvent::InterfaceText(text)) = handle.next_event(Duration::from_millis(50))
+            && text.contains(words)
+        {
+            return;
+        }
+    }
+    panic!("never said: {words}");
+}
+
+fn typed(line: &str) -> SessionCommand {
+    SessionCommand::ChatEntry(crate::communication::ChatEntryCommand::Submit(Some(
+        line.to_owned(),
+    )))
+}
+
+/// The player takes hold of the agent while the login request is not
+/// answered: it takes effect at once, and not only should the attempt
+/// succeed.
+#[test]
+fn the_agent_is_paused_while_the_session_connects() {
+    let (ports, address) = Ports::new();
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        ports.listen(deadline, None).0.is_some()
+    });
+    let handle = spawn_timed(config(address, None), TIMING).unwrap();
+    assert!(server.join().unwrap(), "the login request went out");
+    let commands = handle.commands();
+    commands.send(typed("/agent pause")).unwrap();
+    told(&handle, "The agent is paused");
+    commands.send(SessionCommand::Shutdown).unwrap();
+    Seen::default().end(&handle);
+    handle.join();
+}
+
+/// The same while the session waits to log in again, and the hold is there
+/// when it has.
+#[test]
+fn the_agent_paused_while_disconnected_is_held_when_the_session_is_back() {
+    use crate::agent::{AgentCall, AgentRequest, to_line};
+    let (ports, address) = Ports::new();
+    let (done, finish) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (mut first, _) = ports.accept();
+        first.enter_world();
+        let (mut second, _) = ports.accept();
+        second.enter_world();
+        let _ = finish.recv_timeout(Duration::from_secs(20));
+    });
+    let handle = spawn_timed(config(address, None), TIMING).unwrap();
+    let commands = handle.commands();
+    let mut seen = Seen::default();
+    seen.until(&handle, |s| !s.relogins.is_empty());
+    commands.send(typed("/agent pause")).unwrap();
+    told(&handle, "The agent is paused");
+    seen.until(&handle, |s| s.entered == 2);
+    let (call, asker) = AgentCall::new(AgentRequest::State);
+    commands.send(SessionCommand::Agent(call)).unwrap();
+    let state = asker.answer.recv_timeout(Duration::from_secs(5));
+    let state = to_line(&state.expect("answered").expect("connected"));
+    assert!(
+        state.contains(r#""agent":{"held":true,"by":"player""#),
+        "{state}"
+    );
+    commands.send(SessionCommand::Shutdown).unwrap();
+    seen.end(&handle);
+    let _ = done.send(());
+    server.join().unwrap();
+    handle.join();
+}
+
 // This client's own rule (the game waits in portal space without a limit):
 // a session whose character never arrives ends its connection once portal
 // space has lasted longer than the limit, after telling what it knew. With

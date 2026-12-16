@@ -303,8 +303,9 @@ fn a_spell_is_looked_up_in_the_whole_table() {
             SpellMetadata::new(10, "Strength Self I", 1),
             SpellMetadata::new(11, "Strength Self VI", 1),
             SpellMetadata::new(12, "Flame Bolt I", 2),
+            SpellMetadata::new(13, "Flame Bolt II", 2),
         ],
-        &[11],
+        &[11, 13],
     );
     let mut look = |spell| line(&mut state, AgentRequest::Spell(spell));
     let part = look(SpellRef::Name("strength self".into()));
@@ -319,6 +320,9 @@ fn a_spell_is_looked_up_in_the_whole_table() {
         unknown.contains(r#""known":false"#) && unknown.contains(r#""components_carried":"#),
         "{unknown}"
     );
+    // Also where one it knows only contains that name.
+    let exact = look(SpellRef::Name("flame bolt i".into()));
+    assert!(exact.starts_with(r#"{"id":12"#), "{exact}");
     // The exact name is what was meant: nothing else is listed.
     let exact = look(SpellRef::Name("Strength Self I".into()));
     assert!(
@@ -377,7 +381,25 @@ fn an_advance_is_priced_without_spending_and_then_spends() {
         "{priced}"
     );
     assert!(actions.is_empty(), "a preview sends nothing");
-    let (spent, actions) = sent(&mut state, raise("Melee Def", false));
+    // A part of the name prices it, but spends nothing.
+    let part = line(&mut state, raise("Melee Def", true));
+    assert!(part.contains(r#""status":"affordable""#), "{part}");
+    let mut outbox = Outbox::new();
+    for (part, listed) in [
+        ("Melee Def", &["Melee Defense (id 6)"][..]),
+        (
+            "defense",
+            &["Melee Defense (id 6)", "Missile Defense (id 7)"],
+        ),
+    ] {
+        let error = ask(&mut state, &mut outbox, raise(part, false)).unwrap_err();
+        assert_eq!(error.code, codes::BAD_PARAMS);
+        for name in listed {
+            assert!(error.message.contains(name), "{error}");
+        }
+    }
+    assert!(outbox.is_empty());
+    let (spent, actions) = sent(&mut state, raise("melee defense", false));
     assert!(
         spent.starts_with(r#"{"ok":true,"status":"sent""#),
         "{spent}"
@@ -390,7 +412,7 @@ fn an_advance_is_priced_without_spending_and_then_spends() {
         "{next}"
     );
     assert!(actions.is_empty());
-    for (name, why) in [("Defense", "may mean"), ("Juggling", "no skill named")] {
+    for (name, why) in [("Defense", "whole name"), ("Juggling", "no skill named")] {
         let error = ask(&mut state, &mut Outbox::new(), raise(name, true)).unwrap_err();
         assert!(error.message.contains(why), "{error}");
     }
@@ -458,6 +480,15 @@ fn with_no_fellowship_there_is_none_and_founding_one_is_sent() {
         "{created}"
     );
     assert_eq!(actions.len(), 1);
+    let refused = line(
+        &mut state,
+        AgentRequest::FellowshipDo(FellowshipAct::Create(" ".into())),
+    );
+    assert!(
+        refused.starts_with(r#"{"ok":false,"status":"rejected""#)
+            && refused.contains("needs a name"),
+        "{refused}"
+    );
     assert_eq!(
         line(&mut state, AgentRequest::Recalls),
         r#"{"places":[],"last":null}"#
@@ -568,6 +599,19 @@ fn a_held_agent_may_look_and_stop_and_is_told_how_that_ends() {
     assert!(
         line(&mut state, AgentRequest::State).contains(r#""agent":{"held":true,"by":"player""#)
     );
+    // What it set a plugin to do it may end: refused here only for want of
+    // the plugin.
+    let call = |request: &str| AgentRequest::PluginCall {
+        service: "a.b/c".into(),
+        request: request.into(),
+    };
+    let mut code = |request| {
+        ask(&mut state, &mut Outbox::new(), request)
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(code(call(r#"{"op":"stop"}"#)), codes::NO_SERVICE);
+    assert_eq!(code(call(r#"{"op":"go"}"#)), codes::PAUSED);
     // Its own hold goes and comes; the player's stays.
     let free = line(&mut state, AgentRequest::Pause(false));
     assert!(
@@ -614,6 +658,8 @@ fn a_hold_is_told_once_with_who_changed_it() {
     // The agent's own goes, which changes nothing while the player holds.
     listener.hold(Holder::Agent, false);
     assert_eq!(listener.holder(), Some(Holder::Player));
+    // One hold after the other: what is under way is ended once.
+    assert!(listener.take_let_go() && !listener.take_let_go());
     listener.hold(Holder::Player, false);
     let lines: Vec<String> = told(&heard)
         .iter()
@@ -635,8 +681,10 @@ fn a_hold_is_told_once_with_who_changed_it() {
             r#"null "player""#
         ]
     );
-    // One hold after the other: the walk is ended once.
-    assert!(listener.take_let_go() && !listener.take_let_go());
+    // A hold let go before it took effect ends nothing later on.
+    listener.hold(Holder::Player, true);
+    listener.hold(Holder::Player, false);
+    assert!(!listener.take_let_go());
 }
 
 /// A line a plugin, the agent or another client wrote is never the
@@ -690,4 +738,146 @@ fn only_a_typed_line_holds_the_agent_or_lets_it_go() {
     typed(&mut state, "/agent pause");
     state.end_generation(CLOCKS.wall_unix_ms);
     assert_eq!(state.plugin_services.agent.holder(), Some(Holder::Player));
+}
+
+/// A statue that can be used, in view.
+fn statue(state: &mut SessionState) {
+    let fixed = PublicWeenieFlags::STUCK.bits();
+    let mut message = described(THING, 1, "Statue", 0x80, fixed, Some(CELL));
+    if let Inbound::CreateObject(create) = &mut message
+        && let Some(weenie) = &mut create.weenie
+    {
+        weenie.useability = Some(ac_core::items::ItemUseable::REMOTE.bits());
+    }
+    state.world.apply(&message);
+}
+
+/// What the agent has under way is known as its own until someone else uses
+/// something or moves the character, and a hold then forgets it. (That the
+/// character then stands still needs a body, and so the game files.)
+#[test]
+fn a_hold_takes_up_the_agents_attack_and_use_and_no_one_elses() {
+    let using = |state: &SessionState| state.plugin_services.agent.using;
+    let agent_uses = |state: &mut SessionState| {
+        let used = line(
+            state,
+            AgentRequest::Use {
+                object: THING,
+                target: None,
+            },
+        );
+        assert!(used.starts_with(r#"{"ok":true"#), "{used}");
+        assert_eq!(using(state), Some(THING));
+    };
+    let fresh = || {
+        let mut state = equipped();
+        statue(&mut state);
+        agent_uses(&mut state);
+        state
+    };
+    let run = |state: &mut SessionState, command| {
+        state.command(command, &mut Outbox::new(), true, CLOCKS);
+    };
+    let keys = |forward| {
+        SessionCommand::Movement(crate::movement::MovementCommand::Keys(
+            crate::movement::MovementKeys {
+                forward,
+                ..crate::movement::MovementKeys::default()
+            },
+        ))
+    };
+
+    for take_hold in [
+        SessionCommand::Chat("/agent pause".into()),
+        SessionCommand::Chat("@agent pause".into()),
+    ] {
+        let mut state = fresh();
+        state.plugin_services.agent.attacking = true;
+        // A window that holds no key says so; moving nothing changes nothing.
+        run(&mut state, keys(false));
+        assert_eq!(using(&state), Some(THING));
+        run(&mut state, take_hold);
+        assert_eq!(using(&state), None);
+        assert!(!state.plugin_services.agent.attacking);
+    }
+    // The player walks off.
+    let mut state = fresh();
+    run(&mut state, keys(true));
+    assert_eq!(using(&state), None);
+    // Someone else uses something, if it is the same thing.
+    let mut state = fresh();
+    run(
+        &mut state,
+        SessionCommand::Item(crate::inventory::ItemCommand::Use(
+            crate::inventory::ObjectRef::Guid(THING),
+        )),
+    );
+    assert_eq!(using(&state), None);
+    // Putting a gem away is neither.
+    let mut state = fresh();
+    with_binding(&mut state, &mut Outbox::new(), |b| {
+        b.items_move(ac_plugin::abi::items::MoveRequest {
+            object_id: GEM,
+            container_id: PACK,
+            amount: 0,
+            placement: 0,
+        });
+    });
+    assert_eq!(using(&state), Some(THING));
+}
+
+/// An inventory request is taken when it is sent; how it ended comes later,
+/// and a refusal often carries no number.
+#[test]
+fn an_inventory_request_is_told_with_how_it_ended() {
+    let mut state = equipped();
+    let mut watch = AgentWatch::default();
+    let mut read = |state: &mut SessionState, ms| {
+        with_binding(state, &mut Outbox::new(), |b| {
+            watch
+                .observe(b, Duration::from_millis(ms))
+                .iter()
+                .map(|(kind, data)| format!("{} {}", kind.name(), to_line(data)))
+                .filter(|told| told.starts_with("item_request"))
+                .collect::<Vec<_>>()
+        })
+    };
+    let answered = |state: &mut SessionState, event, words: &[u32]| {
+        let body = crate::world::tests::game_event(event, words);
+        let message = Inbound::parse(&body).expect("a game event");
+        state.apply(&message, &mut Outbox::new(), true, CLOCKS);
+    };
+    let moved = AgentRequest::MoveItem {
+        item: GEM,
+        container: Some(PACK),
+        slot: 0,
+        amount: 0,
+    };
+    assert!(read(&mut state, 1000).is_empty());
+    assert!(line(&mut state, moved.clone()).starts_with(r#"{"ok":true"#));
+    assert!(read(&mut state, 1010).is_empty(), "not answered yet");
+    answered(
+        &mut state,
+        GameEventType::INVENTORY_SERVER_SAVE_FAILED,
+        &[GEM, 0],
+    );
+    assert_eq!(
+        read(&mut state, 1020),
+        [format!(
+            r#"item_request {{"kind":"put_in_container","item":{GEM},"refused":true,"error":0}}"#
+        )]
+    );
+    assert!(line(&mut state, moved).starts_with(r#"{"ok":true"#));
+    answered(
+        &mut state,
+        GameEventType::INVENTORY_PUT_OBJ_IN_CONTAINER,
+        &[GEM, PACK, 0, 0],
+    );
+    assert_eq!(
+        read(&mut state, 1030),
+        [format!(
+            r#"item_request {{"kind":"put_in_container","item":{GEM},"refused":false,"error":0}}"#
+        )]
+    );
+    assert!(read(&mut state, 1040).is_empty(), "told once");
 }

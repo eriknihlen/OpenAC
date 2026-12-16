@@ -292,7 +292,7 @@ data, the client's own game actions, and what happens as events. Off unless
 | `OPENAC_AGENT_BRIDGE` | off | Where to listen: a port (`47800`, on 127.0.0.1), `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`. Any address that is not this computer's loopback is refused. |
 | `OPENAC_AGENT_TOKEN` | — | Required with the bridge: the token every connection presents first, at least 24 characters. Never printed or written to the audit file. |
 | `OPENAC_AGENT_ACCESS` | `read` | The most a connection may do: `read` (questions only), `act` (game actions: move, use, give, drop, equip, loot, attack, cast, recall, answer, buy, sell, trade, speak, spend experience, call a plugin's service) or `command` (also any chat-box line: client commands, `@` server commands, plugin verbs). |
-| `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted, and what only stops something (`stop`, `attack.stop`, `trade.decline`, `trade.end`) is never refused for it. |
+| `OPENAC_AGENT_ACTIONS_PER_MINUTE` | `120` | Actions all connections together may take in a minute; past it an action is refused until the minute moves on. Reads are not counted, and what only stops something (`stop`, `attack.stop`, `trade.decline`, `trade.end`, a plugin service's `{"op": "stop"}`) is never refused for it. |
 | `OPENAC_AGENT_AUDIT` | `agent-audit.jsonl` in the log folder | The audit file: one JSON line per action (taken or refused: time, connection, session, method, parameters, outcome) and per connection's coming, authentication and going. |
 
 The wire is JSON-RPC 2.0, one JSON object per line both ways, at most 4
@@ -339,7 +339,8 @@ not known yet).
 
 A connection that leaves 4096 lines unread, or reads nothing for 10 seconds
 while one is being written, is closed. When the last connection that acted in
-a session closes, the attack it began and its walk or follow end.
+a session closes, the attack it began, its walk or follow and what it was on
+its way to use end.
 
 - `attack` swings or shoots once the power bar reaches `power`, and goes on by
   itself while the character's auto-repeat attack option is on.
@@ -361,9 +362,10 @@ what either takes. What a plugin publishes about itself is read with
 `plugin.status` and told as the event `plugin.status`.
 
 **Holding the agent.** The player types `/agent pause` in the game window's
-chat or at the console: the agent's attack and walk end, and from then on it
-may read and stop (`stop`, `attack.stop`, `trade.decline`, `trade.end`),
-nothing else, until `/agent resume`. `/agent` alone says how it stands. The
+chat or at the console: the agent's attack, its walk and what it was on its way
+to use end, and from then on it may read and stop (`stop`, `attack.stop`,
+`trade.decline`, `trade.end`, and `plugin.call` with `{"op": "stop"}` to end a
+hunt or a journey), nothing else, until `/agent resume`. `/agent` alone says how it stands. The
 hold outlives a lost connection to the server, is written to the audit file,
 and is lifted by nobody but the player: not by the agent, a plugin or another
 client. What a plugin does (a bot the agent started) goes on. An agent holds
@@ -399,13 +401,15 @@ finished uses), an agent is told:
 - **Items:** `item_gained` (`from_container`: the corpse or chest it was in),
   `item_lost`, and `item_count_changed` (`from`, `to`) when stacks are used
   or added to; splitting and joining stacks is none of these.
-  `pack_nearly_full` at five free item slots.
+  `pack_nearly_full` at five free item slots. `item_request` says how a
+  request to the server ended, the agent's or not (`kind`, `item`,
+  `refused`, `error`): an action's `started` only says it was sent.
 - **Enchantments:** `enchantment_gained`, `enchantment_refreshed` (cast
   again), `enchantment_expiring` (a minute left, once for each casting that
   lasts longer than that) and `enchantment_lost`. Cooldowns are not told.
 - **The rest:** `contract_changed` (a new stage, or it can be taken again),
   `teleported` (`from`, `to`), `stuck` (a walk with no route, blocked,
-  lost, or replanned three times), `plugin.status` (`owner`, `key`, `value`;
+  or replanned three times; not one a portal ended), `plugin.status` (`owner`, `key`, `value`;
   at most once a second for each) and `agent` (`held`, `by`, `why`). A blocked
   walk says what stopped it: the object (`blocked_by`; `blocked_by_struck`
   when the character ran into it), the cell with the wall
@@ -426,7 +430,8 @@ comes back for them after a time when nobody did is told `missed`.
   or with no events when the time is up (seconds; 30 unless said, at most 60).
   Its answer comes when the event does: the connection goes on answering what
   is asked meanwhile, so match answers by `id`. A connection has one wait; a
-  second ends the first, which is answered with `replaced` true.
+  second ends the first, which is answered with `replaced` true. Events of
+  other kinds are not in its answer: subscribe, or replay them.
 - `missed` true in any of these answers means that something asked for is not
   or no longer kept, so read the state anew.
 - All of them and `bridge.info` carry `epoch`, which is another number each
@@ -449,9 +454,13 @@ events, and the latest 1000 of objects apart from them (asked for with
 `"kinds": ["object"]`); object updates are heard from the first time they are
 named. When the connection is lost and the same client goes on running, the
 adapter takes up the events where it left them; a `bridge.reconnected` event
-and `missed` say when some are gone. `wait_for_event` answers with the next
-event of its `kinds` since the agent's last action; another call ends it early
-(`interrupted` true), and one the AI client cancels is not answered.
+and `missed` say when some are gone. `wait_for_event` ends with the next
+event of its `kinds` since the agent's last action, and always with the
+character's death, a question to answer or the player's hold on the agent
+(`events`). It also tells what else happened since the agent was last told
+(`others`), so waiting for one thing hides no other; when that is much, the
+least telling are counted (`left_out`) and listed by `events` after `since`.
+Another call ends it early (`interrupted` true), and one the AI client cancels is not answered.
 
 ## Diagnostics
 

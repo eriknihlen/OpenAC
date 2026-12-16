@@ -652,6 +652,7 @@ fn run(
             &mut driver,
             config,
             commands,
+            events,
             &mut state.plugin_services.agent,
         );
         let end = match attempt {
@@ -2675,6 +2676,7 @@ impl Connecting {
         driver: &mut UdpDriver,
         config: &SessionConfig,
         commands: &Receiver<SessionCommand>,
+        events: &Sender<HostEvent>,
         agent: &mut crate::plugins::agent::AgentListener,
     ) -> Result<ConnectAttempt, DriverError> {
         if let Some(window) = &self.window {
@@ -2705,6 +2707,8 @@ impl Connecting {
                         &call,
                         "the session is connecting to the server; try again in a moment",
                     ),
+                    // Queued it would be lost with an attempt that fails.
+                    Ok(command) if agent_line(&command, agent, events) => {}
                     Ok(command) => self.queued.push(command),
                     Err(TryRecvError::Empty) => break,
                 }

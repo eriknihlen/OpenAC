@@ -762,6 +762,43 @@ fn a_walk_that_finds_no_way_is_told_stuck_once() {
     assert_eq!(read(&mut watch, &mut session.state, 3.0), NOTHING);
 }
 
+// A walk to a portal ends in portal space: it got where it was going.
+#[test]
+#[ignore = "needs the retail dat files"]
+fn a_walk_that_a_portal_ended_is_not_stuck() {
+    let mut session = Session::at(60.0, 150.0);
+    session.now = CLOCKS.session;
+    let mut watch = AgentWatch::default();
+    read(&mut watch, &mut session.state, 1.0);
+    let Session { state, outbox, .. } = &mut session;
+    with_binding(state, outbox, |b| {
+        let here = b.navigation_snapshot().position;
+        let request = AgentRequest::GoTo {
+            target: GoToTarget::Place {
+                cell_id: here.cell_id,
+                east_west: here.east_west + 30.0 / 240.0,
+                north_south: here.north_south,
+                elevation: f64::NAN,
+            },
+            arrival: 1.0,
+        };
+        let answer = to_line(&serve(b, None, request).expect("answered"));
+        assert!(answer.starts_with(r#"{"ok":true"#), "{answer}");
+    });
+    session.frames(30);
+    assert_eq!(
+        session.state.navigation.report().state,
+        crate::navigation::WalkState::Walking
+    );
+    super::portal_hold_tests::teleport_nearby(&mut session, 96.0, 97.0);
+    let ended = session.run_until_settled(5.0);
+    assert_eq!(ended, crate::navigation::WalkState::Lost);
+    let mut told = read(&mut watch, &mut session.state, 2.0);
+    super::portal_hold_tests::come_out(&mut session);
+    told.extend(read(&mut watch, &mut session.state, 3.0));
+    assert!(!kinds(&told).contains(&"stuck"), "{told:?}");
+}
+
 // -- What the server says of a fight ------------------------------------------
 
 /// What a listener hears of `events`, one `kind {body}` line each.

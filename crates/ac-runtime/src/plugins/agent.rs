@@ -18,7 +18,7 @@ use ac_plugin::abi::items::{
 use ac_plugin::abi::magic::{CastRequest, SpellInfo};
 use ac_plugin::abi::navigation::{GoToPlace, GoToState, NavigationStatus};
 use ac_plugin::abi::services::{MAX_PAYLOAD, ServiceError};
-use ac_plugin::abi::social::{AllegianceMember, FellowshipCreate};
+use ac_plugin::abi::social::AllegianceMember;
 use ac_plugin::abi::world::{ItemProperties, Position};
 use ac_plugin::abi::{API_CURRENT, Event};
 use ac_plugin::status::StatusBoard;
@@ -33,6 +33,7 @@ use crate::agent::{
 use crate::communication::ClientConfirmation;
 use crate::communication::agent_command::{self, AgentCommand};
 use crate::gameplay::GameplayEvent;
+use crate::inventory::ObjectRef;
 use crate::session::SessionCommand;
 use ac_core::chat::combat_text::damage_type_text;
 use ac_core::chat::{ChatKind, CombatNotice};
@@ -252,6 +253,7 @@ pub fn serve(
         }
         AgentRequest::LootOpen(id) => {
             let r = binding.loot_open(id);
+            note_use(binding, id, r.status);
             outcome(r.status, r.notice.as_deref())
         }
         AgentRequest::LootClose(id) => {
@@ -354,19 +356,20 @@ pub fn serve(
             preview,
         } => return advance(binding, kind, &stat, ranks, preview),
         AgentRequest::FellowshipDo(act) => {
-            let status = match act {
-                FellowshipAct::Create(name) => binding.fellowship_create(FellowshipCreate {
+            use crate::gameplay::FellowshipCommand as C;
+            let (status, why) = binding.fellowship_said(match act {
+                FellowshipAct::Create(name) => C::Create {
                     name,
-                    share_experience: true,
-                }),
-                FellowshipAct::Recruit(id) => binding.fellowship_recruit(id),
-                FellowshipAct::Dismiss(id) => binding.fellowship_dismiss(id),
-                FellowshipAct::Leave => binding.fellowship_quit(false),
-                FellowshipAct::Disband => binding.fellowship_quit(true),
-                FellowshipAct::Leader(id) => binding.fellowship_assign_leader(id),
-                FellowshipAct::SetOpen(open) => binding.fellowship_set_open(open),
-            };
-            outcome(status, None)
+                    share_xp: true,
+                },
+                FellowshipAct::Recruit(id) => C::Recruit(ObjectRef::Guid(id)),
+                FellowshipAct::Dismiss(id) => C::Dismiss(ObjectRef::Guid(id)),
+                FellowshipAct::Leave => C::Quit { disband: false },
+                FellowshipAct::Disband => C::Quit { disband: true },
+                FellowshipAct::Leader(id) => C::AssignLeader(ObjectRef::Guid(id)),
+                FellowshipAct::SetOpen(open) => C::SetOpen(open),
+            });
+            outcome(status, why.as_deref())
         }
         AgentRequest::Answer { accept, context } => answer(binding, accept, context),
         AgentRequest::Buy(items) => return buy(binding, &items),
@@ -651,6 +654,7 @@ fn pick_up(binding: &mut PluginBinding<'_>, id: u32, main_pack: bool) -> Node {
     };
     if !loose {
         let r = binding.loot_pickup(request);
+        note_use(binding, id, r.status);
         return outcome(r.status, r.notice.as_deref());
     }
     let fixed = binding
@@ -663,6 +667,7 @@ fn pick_up(binding: &mut PluginBinding<'_>, id: u32, main_pack: bool) -> Node {
         return verdict("invalid_item", Some("it cannot be picked up"));
     }
     let r = binding.take_item(request);
+    note_use(binding, id, r.status);
     outcome(r.status, r.notice.as_deref())
 }
 
@@ -902,7 +907,13 @@ fn objects(binding: &PluginBinding<'_>, query: &ObjectQuery) -> Node {
 
 /// Whether `name` contains what is asked for, ignoring case.
 fn contains(name: &str, wanted: Option<&str>) -> bool {
-    wanted.is_none_or(|w| name.to_lowercase().contains(&w.to_lowercase()))
+    wanted.is_none_or(|w| {
+        w.is_empty()
+            || name
+                .as_bytes()
+                .windows(w.len())
+                .any(|part| part.eq_ignore_ascii_case(w.as_bytes()))
+    })
 }
 
 /// Whether `class` is the one asked for.
@@ -1160,30 +1171,27 @@ const OTHER_SPELLS: usize = 20;
 
 /// One spell of the table, with whether the character could cast it.
 fn one_spell(binding: &PluginBinding<'_>, spell: &SpellRef) -> AgentReply {
-    let found = match spell {
-        SpellRef::Id(id) => binding.spells_get(*id),
-        SpellRef::Name(name) => {
-            find_spell(binding, name).and_then(|spell| binding.spells_get(spell))
-        }
+    let named = match spell {
+        SpellRef::Id(id) => vec![Named {
+            fit: Fit::Exact,
+            id: *id,
+            name: "",
+        }],
+        SpellRef::Name(name) => spells_named(binding, name),
     };
-    let Some(s) = found else {
+    let found = named.first().and_then(|first| binding.spells_get(first.id));
+    let (Some(first), Some(s)) = (named.first(), found) else {
         return Err(AgentError::bad_params(match spell {
             SpellRef::Id(id) => format!("no spell {id}"),
             SpellRef::Name(name) => format!("no spell named {name}"),
         }));
     };
     // A part of a name may have meant another one.
-    let others: Vec<Node> = match spell {
-        SpellRef::Name(name) if !s.name.eq_ignore_ascii_case(name.trim()) => binding
-            .spells_all()
-            .iter()
-            .filter(|other| other.spell_id != s.spell_id)
-            .filter(|other| contains(&other.name, Some(name.trim())))
-            .take(OTHER_SPELLS)
-            .map(|other| object([("id", integer(other.spell_id)), ("name", text(&other.name))]))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let others = named[1..]
+        .iter()
+        .filter(|_| first.fit != Fit::Exact)
+        .take(OTHER_SPELLS)
+        .map(|other| object([("id", integer(other.id)), ("name", text(other.name))]));
     Ok(lean(
         [
             ("id", integer(s.spell_id)),
@@ -1353,7 +1361,7 @@ fn advance(
 ) -> AgentReply {
     let stat_id = match stat {
         StatRef::Id(id) => *id,
-        StatRef::Name(name) => find_stat(binding, kind, name)?,
+        StatRef::Name(name) => find_stat(binding, kind, name, preview)?,
     };
     let request = RankAdvancement {
         kind,
@@ -1378,12 +1386,13 @@ fn advance(
     ]))
 }
 
-/// The stat of `kind` a name means: the one it names exactly, else the only
-/// one that contains it.
+/// The stat of `kind` a name means: the one of that name or, when a
+/// `part` of it will do (nothing is spent), the only one that contains it.
 fn find_stat(
     binding: &PluginBinding<'_>,
     kind: AdvancementKind,
     name: &str,
+    part: bool,
 ) -> Result<u32, AgentError> {
     let (what, stats): (&str, Vec<(u32, String)>) = match kind {
         AdvancementKind::Attribute => (
@@ -1415,15 +1424,24 @@ fn find_stat(
     if let Some((id, _)) = stats.iter().find(|(_, n)| n.eq_ignore_ascii_case(wanted)) {
         return Ok(*id);
     }
-    let mut like = stats.iter().filter(|(_, n)| contains(n, Some(wanted)));
-    match (like.next(), like.next()) {
-        (Some((id, _)), None) => Ok(*id),
-        (Some((_, one)), Some((_, two))) => Err(AgentError::bad_params(format!(
-            "{wanted} may mean {one} or {two}"
-        ))),
-        _ => Err(AgentError::bad_params(format!(
-            "the character has no {what} named {wanted}"
-        ))),
+    let like: Vec<&(u32, String)> = stats
+        .iter()
+        .filter(|(_, n)| contains(n, Some(wanted)))
+        .collect();
+    let refuse = |why: String| Err(AgentError::bad_params(why));
+    match like.as_slice() {
+        [] => refuse(format!("the character has no {what} named {wanted}")),
+        [(id, _)] if part => Ok(*id),
+        like => {
+            let names: Vec<String> = like
+                .iter()
+                .map(|(id, name)| format!("{name} (id {id})"))
+                .collect();
+            refuse(format!(
+                "no {what} is named {wanted}; give the whole name or the id: {}",
+                names.join(", ")
+            ))
+        }
     }
 }
 
@@ -1533,14 +1551,23 @@ fn use_object(binding: &mut PluginBinding<'_>, id: u32, target: Option<u32>) -> 
     } else {
         binding.world_activate(id)
     };
+    note_use(binding, id, r.status);
     outcome(r.status, r.notice.as_deref())
+}
+
+/// Remembers a use or pickup of the agent's that went out: the server may
+/// walk the character a long way for it, which a hold ends.
+fn note_use(binding: &mut PluginBinding<'_>, id: u32, status: ItemStatus) {
+    if status == ItemStatus::Started {
+        binding.state.plugin_services.agent.using = Some(id);
+    }
 }
 
 fn cast(binding: &mut PluginBinding<'_>, spell: &SpellRef, target: Option<u32>) -> AgentReply {
     let spell_id = match spell {
         SpellRef::Id(id) => *id,
-        SpellRef::Name(name) => match find_spell(binding, name) {
-            Some(found) => found,
+        SpellRef::Name(name) => match spells_named(binding, name).first() {
+            Some(found) => found.id,
             None => {
                 return Err(AgentError::new(
                     codes::BAD_PARAMS,
@@ -1565,29 +1592,51 @@ fn cast(binding: &mut PluginBinding<'_>, spell: &SpellRef, target: Option<u32>) 
     ]))
 }
 
-/// The spell a name means: one the character knows (exact, else the first
-/// containing it), else any spell, so that casting it says it is not known.
-fn find_spell(binding: &PluginBinding<'_>, name: &str) -> Option<u32> {
-    let wanted = name.trim().to_lowercase();
-    if wanted.is_empty() {
-        return None;
-    }
-    let known: Vec<(u32, String)> = binding
-        .spells_all()
-        .iter()
-        .filter(|s| binding.spells_is_known(s.spell_id))
-        .map(|s| (s.spell_id, s.name.to_lowercase()))
-        .collect();
-    known
-        .iter()
-        .find(|(_, name)| *name == wanted)
-        .or_else(|| known.iter().find(|(_, name)| name.contains(&wanted)))
-        .map(|(id, _)| *id)
-        .or_else(|| {
-            binding
-                .spells_find((name.trim().to_owned(), true))
-                .map(|s| s.spell_id)
+/// How well a spell's name fits the one asked for, the best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    Exact,
+    /// It contains it.
+    Part,
+}
+
+/// A spell that a name fits.
+struct Named<'a> {
+    fit: Fit,
+    id: u32,
+    name: &'a str,
+}
+
+/// The spells a name fits, the likeliest meant first: the one of that name,
+/// then those containing it, in each case the ones the character knows
+/// before the others, so that casting one it does not know says so.
+fn spells_named<'a>(binding: &'a PluginBinding<'_>, name: &str) -> Vec<Named<'a>> {
+    let wanted = name.trim();
+    let Some(book) = binding
+        .state
+        .world
+        .spellbook()
+        .filter(|_| !wanted.is_empty())
+    else {
+        return Vec::new();
+    };
+    let table = book.metadata();
+    let mut found: Vec<Named<'_>> = table
+        .spell_ids()
+        .filter_map(|id| {
+            let name = table.get(id)?.name.as_str();
+            let fit = if name.eq_ignore_ascii_case(wanted) {
+                Fit::Exact
+            } else if contains(name, Some(wanted)) {
+                Fit::Part
+            } else {
+                return None;
+            };
+            Some(Named { fit, id, name })
         })
+        .collect();
+    found.sort_by_key(|n| (n.fit, !book.knows(n.id), n.id));
+    found
 }
 
 /// Whether a status is one of [`TAKEN`].
@@ -1649,6 +1698,10 @@ pub struct AgentListener {
     to: Option<AgentEar>,
     /// The attack under way (or the last one) is the agent's.
     pub(crate) attacking: bool,
+    /// What the agent used or picked up last, until someone else uses
+    /// something or moves the character. Whether the server still works on
+    /// it is the inventory's to say.
+    pub(crate) using: Option<u32>,
     held_by_player: bool,
     held_by_agent: bool,
     /// A hold began, and what the agent has under way has not been ended.
@@ -1751,7 +1804,8 @@ impl AgentListener {
         if holder == before {
             return;
         }
-        self.let_go_due |= before.is_none();
+        // One let go again before it took effect has nothing left to end.
+        self.let_go_due = holder.is_some() && (self.let_go_due || before.is_none());
         let changed_by = ("changed_by", text(by.name()));
         self.hear(AgentFeed::Derived {
             kind: EventKind::Agent,

@@ -23,6 +23,7 @@ use ac_core::player::VitalKind;
 use ac_core::properties::{PropertyInt, PropertyInt64};
 use ac_core::spells::{BUCKET_COOLDOWN, Spellbook};
 use ac_host::json::Node;
+use ac_plugin::abi::items::InventoryCommandKind;
 use ac_plugin::abi::navigation::GoToState;
 use ac_plugin::abi::world::Position;
 
@@ -30,7 +31,7 @@ use super::PluginBinding;
 use super::character::{ATTRIBUTES, VITALS, training};
 use super::navigation::{go_to_state, standing_at};
 use crate::agent::{
-    EventKind, boolean, integer, object, optional, position_json, rounded, snake_name, text,
+    EventKind, boolean, integer, name, object, optional, position_json, rounded, snake_name, text,
     walk_members, world_object_json,
 };
 use crate::world::{ItemChange, WorldChange};
@@ -127,6 +128,8 @@ pub struct AgentWatch {
     stuck_walk: Option<i64>,
     /// The state of the appraisal question last read.
     appraisal: Option<u64>,
+    /// The inventory request last told ended.
+    item_request: Option<i64>,
 }
 
 impl AgentWatch {
@@ -158,6 +161,7 @@ impl AgentWatch {
         let due = |last: Option<Duration>, every| {
             last.is_none_or(|last| now.saturating_sub(last) >= every)
         };
+        self.item_request(binding, &mut out);
         if due(self.last_fast, FAST_EVERY) {
             self.last_fast = Some(now);
             self.vitals(binding, &mut out);
@@ -261,6 +265,30 @@ impl AgentWatch {
         };
     }
 
+    /// The answer to an inventory request, looked for on every pass: only
+    /// the last one is kept, and the next may follow at once.
+    fn item_request(&mut self, binding: &PluginBinding<'_>, out: &mut Vec<Observation>) {
+        let last = binding.last_inventory_completion();
+        if self
+            .item_request
+            .replace(last.revision)
+            .is_none_or(|told| told == last.revision)
+            // A purchase or sale: the vendor event tells of it.
+            || last.kind == InventoryCommandKind::Unknown
+        {
+            return;
+        }
+        out.push((
+            EventKind::ItemRequest,
+            object([
+                ("kind", name(last.kind)),
+                ("item", integer(last.source_id)),
+                ("refused", boolean(last.refused)),
+                ("error", integer(last.weenie_error)),
+            ]),
+        ));
+    }
+
     /// An appraisal the server answered with a failure: the object stays as
     /// it was, so nothing else would tell the agent that the answer is in.
     fn appraisal(&mut self, binding: &PluginBinding<'_>, out: &mut Vec<Observation>) {
@@ -314,9 +342,11 @@ impl AgentWatch {
             }
         }
         let walk = binding.state.navigation.report();
+        // Not one that portal space ended (its state is then lost): the
+        // character is somewhere else, often where the walk was to lead.
         let failed = matches!(
             go_to_state(walk.state),
-            GoToState::NoRoute | GoToState::Blocked | GoToState::Lost
+            GoToState::NoRoute | GoToState::Blocked
         );
         let circling =
             go_to_state(walk.state) == GoToState::Walking && walk.replans >= STUCK_REPLANS;
