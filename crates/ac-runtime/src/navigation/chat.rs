@@ -13,7 +13,10 @@ use ac_nav::commands::{
     self, MOTOR_USAGE, MotorAction, MotorCommand, NAME_SEARCH_METERS, NAV_USAGE, NavGoal,
     NavTarget, describe_move, describe_walk,
 };
-use ac_nav::motor::{MoveChannel, MoveRequest, ScriptedMoveSnapshot, ScriptedMoveState};
+use ac_nav::motor::{
+    MoveBlock, MoveChannel, MoveChannelSnapshot, MoveRequest, ScriptedMoveSnapshot,
+    ScriptedMoveState,
+};
 use ac_nav::walk::{WalkReport, WalkState};
 
 /// The walk command's verb.
@@ -48,6 +51,8 @@ pub(crate) trait NavigationSurface {
     fn face_heading(&mut self, heading: f32) -> NavCommandStatus;
     /// The latest move on each channel; all none while unavailable.
     fn move_report(&self) -> ScriptedMoveSnapshot;
+    /// What is known of why a move was blocked; none for one that was not.
+    fn move_block(&self, progress: &MoveChannelSnapshot) -> Option<MoveBlock>;
     /// The selected object.
     fn selected(&self) -> Option<u32>;
     /// The cell the character stands in, while it is in the world.
@@ -251,7 +256,10 @@ impl ChatState {
             }
             self.moves.remove(index);
             self.announce(
-                &format!("{label}: {}", describe_move(&progress)),
+                &format!(
+                    "{label}: {}",
+                    describe_move(&progress, surface.move_block(&progress).as_ref())
+                ),
                 wall_unix_ms,
             );
         }
@@ -499,12 +507,16 @@ impl ChatState {
             MotorCommand::Help => self.reply(MOTOR_USAGE),
             MotorCommand::Status => {
                 let moves = surface.move_report();
-                self.reply(format!(
+                let describe = |progress: &MoveChannelSnapshot| {
+                    describe_move(progress, surface.move_block(progress).as_ref())
+                };
+                let line = format!(
                     "Motor: travel {}; strafe {}; turn {}",
-                    describe_move(&moves.travel),
-                    describe_move(&moves.strafe),
-                    describe_move(&moves.turn)
-                ));
+                    describe(&moves.travel),
+                    describe(&moves.strafe),
+                    describe(&moves.turn)
+                );
+                self.reply(line);
             }
             MotorCommand::Stop(channel) => {
                 let line = match surface.stop_moving(channel) {

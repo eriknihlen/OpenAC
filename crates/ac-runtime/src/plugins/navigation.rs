@@ -259,6 +259,7 @@ pub(super) fn project_report(
         owner,
         blocked_by_cell_id: report.blocked_by_cell_id,
         server_corrections: report.server_corrections,
+        blocked_by_object_struck: report.blocked_by_object_struck,
     }
 }
 

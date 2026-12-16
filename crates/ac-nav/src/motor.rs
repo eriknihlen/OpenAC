@@ -163,6 +163,77 @@ impl MoveHindrance {
     }
 }
 
+/// What a blocked move ran into, named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveObstacle {
+    /// An object the server placed, which may have left since.
+    Object {
+        /// Its server id.
+        guid: u32,
+        /// Its name; empty when not known.
+        name: String,
+    },
+    /// Something that is part of the world: a cell's wall, terrain, a
+    /// building, scenery, a ledge.
+    Geometry {
+        /// The cell the body was in.
+        cell_id: u32,
+    },
+    /// The client cannot say: the move is a turn, which nothing the body
+    /// touches stops and so is not looked at, or what it ran into is
+    /// nothing the client knows.
+    Unknown,
+}
+
+/// What the client knows of why a move was blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MoveBlock {
+    /// What the body last ran into; none when it ran into nothing.
+    pub obstacle: Option<MoveObstacle>,
+    /// How many times the server put the body somewhere else meanwhile.
+    pub server_corrections: u32,
+}
+
+impl MoveBlock {
+    /// What a line about the blocked move adds: what stopped it, or nothing
+    /// where the client cannot say.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let mut text = match &self.obstacle {
+            Some(MoveObstacle::Object { guid, name }) if name.is_empty() => {
+                format!(", against object 0x{guid:08X}")
+            }
+            Some(MoveObstacle::Object { guid, name }) => {
+                format!(", against {name} (0x{guid:08X})")
+            }
+            Some(MoveObstacle::Geometry { cell_id }) => against_geometry(*cell_id),
+            Some(MoveObstacle::Unknown) => String::new(),
+            None if self.server_corrections == 0 => RAN_INTO_NOTHING.to_owned(),
+            None => String::new(),
+        };
+        text.push_str(&put_back(self.server_corrections));
+        text
+    }
+}
+
+/// How a line names what stopped a body that ran into nothing and that the
+/// server left where it was.
+pub(crate) const RAN_INTO_NOTHING: &str = ", running into nothing and not put back by the server";
+
+/// How a line names the fixed geometry a body ran into in `cell_id`.
+pub(crate) fn against_geometry(cell_id: u32) -> String {
+    format!(", against a wall or other fixed geometry in cell 0x{cell_id:08X}")
+}
+
+/// How a line says the server put a body back `times` times; nothing for 0.
+pub(crate) fn put_back(times: u32) -> String {
+    match times {
+        0 => String::new(),
+        1 => ", put back by the server 1 time".to_owned(),
+        times => format!(", put back by the server {times} times"),
+    }
+}
+
 /// One channel's most recent scripted move. `covered` is metres, or degrees
 /// for a turn, whatever the move's unit.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

@@ -223,9 +223,9 @@ mod tests {
     /// `since`-marked variants and fields) again, and API 1.17 (an
     /// object's icon underlay on the world-object record: a
     /// `since`-marked field) again, and API 1.18 (what a blocked walk ran
-    /// into and the server's corrections on the walk report: two
-    /// `since`-marked fields) again.
-    const PUBLISHED: u64 = 0x261f_0a72_8ccf_5093;
+    /// into, whether that was the object it names, and the server's
+    /// corrections on the walk report: three `since`-marked fields) again.
+    const PUBLISHED: u64 = 0xf318_9512_272c_45aa;
 
     /// The fingerprint API 1.17 was published with.
     const PUBLISHED_1_17: u64 = 0xfb8f_c7b3_46fd_1185;

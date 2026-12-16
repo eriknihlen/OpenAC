@@ -38,6 +38,7 @@ use ac_core::physics::{PhysicsState, PositionDisposition};
 use ac_motion::motion_command::{CROUCH, READY, SITTING, SLEEPING};
 use ac_motion::move_to_math::get_heading;
 use ac_physics::collision_flags::resolve_mover_pvp_state;
+use ac_physics::content::is_fixed_geometry;
 use ac_physics::movement::{
     InterpreterHost, MovementEnv, MovementInput, MovementManagerHost, PlayerMovementController,
     PlayerMovementOptions, PlayerState, TargetMessage, TargetOps, jump_refusal_text,
@@ -49,10 +50,9 @@ use ac_physics::{
 use ac_proto::movement_out::MotionTimestamps;
 use ac_proto::{Inbound, Position};
 
-use ac_nav::motor::MoveHindrance;
 pub use ac_nav::motor::{
-    MoveChannel, MoveChannelSnapshot, MoveDirection, MovePace, MoveRequest, MoveUnit,
-    ScriptedMoveSnapshot, ScriptedMoveState, ScriptedMovement,
+    MoveBlock, MoveChannel, MoveChannelSnapshot, MoveDirection, MoveObstacle, MovePace,
+    MoveRequest, MoveUnit, ScriptedMoveSnapshot, ScriptedMoveState, ScriptedMovement,
 };
 pub use content::{WorldContent, WorldContentError};
 use input::ScriptedInput;
@@ -194,33 +194,6 @@ pub struct MovementStatus {
     pub auto_run: bool,
 }
 
-/// What a blocked move ran into.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MoveObstacle {
-    /// An object the server placed.
-    Object {
-        /// Its server id.
-        guid: u32,
-        /// Its name; empty when not known.
-        name: String,
-    },
-    /// Something that is part of the world: a cell's wall, terrain, a
-    /// building, scenery, a ledge.
-    Geometry {
-        /// The cell the body was in.
-        cell_id: u32,
-    },
-}
-
-/// What the client knows of why a move was blocked.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct MoveBlock {
-    /// What the body last ran into; none when it ran into nothing.
-    pub obstacle: Option<MoveObstacle>,
-    /// How many times the server put the body somewhere else meanwhile.
-    pub server_corrections: u32,
-}
-
 /// What the movement tells a host.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MovementEvent {
@@ -250,22 +223,56 @@ pub enum MovementEvent {
     },
 }
 
-/// What held a move up, with the object it ran into named.
-fn move_block(world: &World, hindrance: MoveHindrance) -> MoveBlock {
-    MoveBlock {
-        obstacle: hindrance.contact.map(|contact| {
-            match world.object_by_local_id(contact.entity_id) {
-                Some(object) => MoveObstacle::Object {
-                    guid: object.guid(),
-                    name: log_name(world, object.guid()),
-                },
-                None => MoveObstacle::Geometry {
+/// What a collision id a body ran into stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StruckId {
+    /// Something that is part of the world.
+    Geometry,
+    /// The object the server knows by this id, which may have left since.
+    Object(u32),
+    /// Nothing the client knows.
+    Unknown,
+}
+
+/// Tells what a body ran into from the id its collision is registered
+/// under. An object that left in the meantime is still the object, never a
+/// wall.
+pub(crate) fn struck_id(world: &World, entity_id: u32) -> StruckId {
+    if is_fixed_geometry(entity_id) {
+        return StruckId::Geometry;
+    }
+    world
+        .guid_of_local_id(entity_id)
+        .map_or(StruckId::Unknown, StruckId::Object)
+}
+
+/// What the client knows of why a blocked move was, with the object it ran
+/// into named; none for a move that was not blocked.
+pub(crate) fn move_block(world: &World, progress: &MoveChannelSnapshot) -> Option<MoveBlock> {
+    if progress.state != ScriptedMoveState::Blocked {
+        return None;
+    }
+    let obstacle = if progress.request.channel() == MoveChannel::Turn {
+        Some(MoveObstacle::Unknown)
+    } else {
+        progress
+            .hindrance
+            .contact
+            .map(|contact| match struck_id(world, contact.entity_id) {
+                StruckId::Geometry => MoveObstacle::Geometry {
                     cell_id: contact.cell_id,
                 },
-            }
-        }),
-        server_corrections: hindrance.server_corrections,
-    }
+                StruckId::Object(guid) => MoveObstacle::Object {
+                    guid,
+                    name: log_name(world, guid),
+                },
+                StruckId::Unknown => MoveObstacle::Unknown,
+            })
+    };
+    Some(MoveBlock {
+        obstacle,
+        server_corrections: progress.hindrance.server_corrections,
+    })
 }
 
 /// What a walk reads and moves of the movement owner for one tick.
@@ -556,7 +563,7 @@ fn own_order(
 }
 
 /// An object's name for the position log (empty when none is known).
-fn log_name(world: &World, guid: u32) -> String {
+pub(crate) fn log_name(world: &World, guid: u32) -> String {
     world
         .item(guid)
         .map(|i| i.name.clone())
@@ -3340,8 +3347,7 @@ impl Movement {
                     state: a.state,
                     covered: a.covered,
                     elapsed_seconds: a.elapsed_seconds,
-                    block: (a.state == ScriptedMoveState::Blocked)
-                        .then(|| move_block(world, a.hindrance)),
+                    block: move_block(world, &a),
                 });
             }
         }

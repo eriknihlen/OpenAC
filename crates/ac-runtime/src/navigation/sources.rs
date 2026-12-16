@@ -20,7 +20,8 @@ use ac_nav::sources::{
     on_the_ground, place_offset, portal_footprint, stands_anywhere,
 };
 use ac_nav::walk::{
-    NavBlocker, NavDoor, NavDoors, NavGoalSource, SAFE_DROP_METERS, WalkBody, WalkBodySample,
+    NavBlocker, NavDoor, NavDoors, NavGoalSource, NavStruck, SAFE_DROP_METERS, WalkBody,
+    WalkBodySample,
 };
 use ac_physics::movement::PlayerMovementController;
 use ac_physics::{PhysicsEngine, ShadowEntry};
@@ -28,6 +29,7 @@ use glam::{Vec2, Vec3};
 
 use crate::movement::input::ScriptedInput;
 use crate::movement::residency::Residency;
+use crate::movement::{StruckId, log_name, struck_id};
 use crate::world::{World, WorldObject};
 
 /// How fast a character turns at a walk, 1.5 radians a second as its
@@ -171,6 +173,27 @@ impl Goals<'_> {
         geometry::footprint_of(entry, self.engine.world())
     }
 
+    /// An object a body still runs into, with the part of it nearest the
+    /// character; none once it has left, is ethereal (an opened door) or has
+    /// no collision.
+    fn standing(&self, entity_id: u32) -> Option<(&WorldObject, NavAvoidance)> {
+        let object = self.world.object_by_local_id(entity_id)?;
+        let state = object.physics().state;
+        if is_ethereal(state) || !stands_anywhere(state) {
+            return None;
+        }
+        let here = self.controller?.position().truncate();
+        let edge = |f: &NavAvoidance| f.centre.truncate().distance(here) - f.radius;
+        let footprint = self
+            .engine
+            .shadows
+            .capture_entries_for(entity_id)
+            .iter()
+            .map(|entry| self.footprint(entry))
+            .min_by(|a, b| edge(a).total_cmp(&edge(b)))?;
+        Some((object, footprint))
+    }
+
     /// A server object as what stands in a walk's way.
     fn blocker(&self, object: &WorldObject, footprint: &NavAvoidance) -> NavBlocker {
         let player = self.player();
@@ -239,18 +262,21 @@ impl NavGoalSource for Goals<'_> {
         Some(self.blocker(object, &footprint))
     }
 
-    fn try_find_struck(&self, entity_id: u32) -> Option<NavBlocker> {
-        let object = self.world.object_by_local_id(entity_id)?;
-        let here = self.controller?.position().truncate();
-        let edge = |f: &NavAvoidance| f.centre.truncate().distance(here) - f.radius;
-        let footprint = self
-            .engine
-            .shadows
-            .capture_entries_for(entity_id)
-            .iter()
-            .map(|entry| self.footprint(entry))
-            .min_by(|a, b| edge(a).total_cmp(&edge(b)))?;
-        Some(self.blocker(object, &footprint))
+    fn try_find_struck(&self, entity_id: u32) -> NavStruck {
+        let guid = match struck_id(self.world, entity_id) {
+            StruckId::Geometry => return NavStruck::Geometry,
+            StruckId::Unknown => return NavStruck::Unknown,
+            StruckId::Object(guid) => guid,
+        };
+        NavStruck::Object(
+            self.standing(entity_id)
+                .map(|(object, footprint)| self.blocker(object, &footprint))
+                .unwrap_or_else(|| NavBlocker {
+                    object_id: guid,
+                    name: log_name(self.world, guid),
+                    ..NavBlocker::default()
+                }),
+        )
     }
 
     fn find_obstacles(

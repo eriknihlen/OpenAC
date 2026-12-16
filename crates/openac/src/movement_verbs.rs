@@ -7,8 +7,8 @@
 //! going until `/stop` (at most 30 seconds).
 
 use ac_runtime::movement::{
-    MoveBlock, MoveChannel, MoveDirection, MoveObstacle, MovePace, MoveRequest, MoveUnit,
-    MovementCommand, MovementEvent, Posture, ScriptedMoveState,
+    MoveBlock, MoveChannel, MoveDirection, MovePace, MoveRequest, MoveUnit, MovementCommand,
+    MovementEvent, Posture, ScriptedMoveState,
 };
 
 /// Usage of the movement verbs.
@@ -138,29 +138,6 @@ pub fn parse(verb: &str, argument: &str) -> Option<Result<MovementCommand, &'sta
     }
 }
 
-/// What a blocked move's line adds: what stopped it, where that is known.
-fn describe_block(block: &MoveBlock) -> String {
-    let mut text = match &block.obstacle {
-        Some(MoveObstacle::Object { guid, name }) if name.is_empty() => {
-            format!(", against object 0x{guid:08X}")
-        }
-        Some(MoveObstacle::Object { guid, name }) => format!(", against {name} (0x{guid:08X})"),
-        Some(MoveObstacle::Geometry { cell_id }) => {
-            format!(", against a wall or other fixed geometry in cell 0x{cell_id:08X}")
-        }
-        None => String::new(),
-    };
-    match block.server_corrections {
-        0 if text.is_empty() => {
-            text.push_str(", running into nothing and not put back by the server");
-        }
-        0 => {}
-        1 => text.push_str(", put back by the server 1 time"),
-        times => text.push_str(&format!(", put back by the server {times} times")),
-    }
-    text
-}
-
 /// How the console words a movement event.
 #[must_use]
 pub fn describe(event: &MovementEvent) -> String {
@@ -191,7 +168,7 @@ pub fn describe(event: &MovementEvent) -> String {
                 ScriptedMoveState::Lost => "lost",
                 ScriptedMoveState::None | ScriptedMoveState::Moving => "ended",
             };
-            let why = block.as_ref().map(describe_block).unwrap_or_default();
+            let why = block.as_ref().map(MoveBlock::describe).unwrap_or_default();
             format!("{what} {how}: {covered:.2} {unit} in {elapsed_seconds:.2} s{why}")
         }
         MovementEvent::Refused(text) => format!("movement: {text}"),
@@ -236,6 +213,7 @@ fn hex_list(ids: &[u32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ac_runtime::movement::MoveObstacle;
 
     fn commands(verb: &str, argument: &str) -> Vec<MovementCommand> {
         vec![parse(verb, argument).unwrap().unwrap()]
@@ -345,6 +323,34 @@ mod tests {
         assert_eq!(
             line(None, 0),
             "move blocked: 0.22 m in 1.51 s, running into nothing and not put back by the server"
+        );
+        // What the client cannot say is left out.
+        assert_eq!(
+            line(Some(MoveObstacle::Unknown), 0),
+            "move blocked: 0.22 m in 1.51 s"
+        );
+    }
+
+    /// What a turning body touches is not looked at, so its line does not
+    /// say it ran into nothing.
+    #[test]
+    fn a_blocked_turn_names_no_cause_that_was_not_looked_at() {
+        let line = |server_corrections| {
+            describe(&MovementEvent::MoveEnded {
+                channel: MoveChannel::Turn,
+                state: ScriptedMoveState::Blocked,
+                covered: 2.0,
+                elapsed_seconds: 1.51,
+                block: Some(MoveBlock {
+                    obstacle: Some(MoveObstacle::Unknown),
+                    server_corrections,
+                }),
+            })
+        };
+        assert_eq!(line(0), "turn blocked: 2.00 degrees in 1.51 s");
+        assert_eq!(
+            line(2),
+            "turn blocked: 2.00 degrees in 1.51 s, put back by the server 2 times"
         );
     }
 }

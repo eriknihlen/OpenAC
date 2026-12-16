@@ -19,10 +19,11 @@ use ac_nav::route::NavAvoidance;
 use ac_nav::sources::{except_the_one_the_walk_ends, on_the_cell_floor, portal_footprint};
 use ac_nav::walk::{
     self, DEFAULT_ARRIVAL_METERS, GRID_IDLE_SECONDS, MAXIMUM_REGION, MAXIMUM_REPLANS, NavBlocker,
-    NavDoor, NavDoors, NavGoalSource, PlanMode, REGION_MARGIN, WalkBody, WalkBodySample,
+    NavDoor, NavDoors, NavGoalSource, NavStruck, PlanMode, REGION_MARGIN, WalkBody, WalkBodySample,
     WalkController, WalkReport, WalkState, WalkWorld,
 };
 use ac_nav::{NavBody, NavSurfaces};
+use ac_physics::content::is_fixed_geometry;
 use ac_physics::{CellSurface, PhysicsEngine, TerrainSurface};
 use glam::{Vec2, Vec3};
 
@@ -296,7 +297,8 @@ impl WalkBody for BodyHandle {
 struct Goals {
     at: HashMap<u32, Vec3>,
     blocker: Option<NavBlocker>,
-    /// The server object a body runs into, by its collision's id.
+    /// The server object a body runs into, by its collision's id; any other
+    /// id but the world's own is nothing the client knows.
     struck: Option<(u32, NavBlocker)>,
     players: HashSet<u32>,
     surfaces: HashMap<u32, NavSurfaces>,
@@ -327,11 +329,12 @@ impl NavGoalSource for Goals {
         self.blocker.clone()
     }
 
-    fn try_find_struck(&self, entity_id: u32) -> Option<NavBlocker> {
-        self.struck
-            .as_ref()
-            .filter(|(id, _)| *id == entity_id)
-            .map(|(_, struck)| struck.clone())
+    fn try_find_struck(&self, entity_id: u32) -> NavStruck {
+        match &self.struck {
+            _ if is_fixed_geometry(entity_id) => NavStruck::Geometry,
+            Some((id, struck)) if *id == entity_id => NavStruck::Object(struck.clone()),
+            _ => NavStruck::Unknown,
+        }
     }
 
     fn try_locate_place(&self, cell_id: u32, local: Vec3) -> Option<Vec3> {
@@ -1265,6 +1268,7 @@ fn ran_into(entity_id: u32) -> MoveHindrance {
 fn a_blocked_walk_names_the_object_it_ran_into_over_one_beside_it() {
     let report = stuck_walk(ran_into(77), true);
     assert_eq!(report.blocked_by_object_id, MONSTER);
+    assert!(report.blocked_by_object_struck);
     assert_eq!(report.blocked_by_cell_id, 0);
     assert_eq!(report.server_corrections, 0);
     assert_eq!(
@@ -1273,12 +1277,41 @@ fn a_blocked_walk_names_the_object_it_ran_into_over_one_beside_it() {
     );
 }
 
-/// A wall is id 0; scenery has an id no server object goes by.
+/// An object that only stands beside the spot is named too, but the report
+/// says the character did not run into it.
+#[test]
+fn a_blocked_walk_tells_an_object_beside_the_spot_from_one_it_ran_into() {
+    for (hindrance, cell_id) in [(MoveHindrance::default(), 0), (ran_into(0), 0x0007_0145)] {
+        let report = stuck_walk(hindrance, true);
+        assert_eq!(report.blocked_by_object_id, OTHER);
+        assert!(!report.blocked_by_object_struck, "{}", report.reason);
+        assert_eq!(report.blocked_by_cell_id, cell_id);
+        assert!(
+            report.reason.contains("beside Chest (0x50000002)"),
+            "{}",
+            report.reason
+        );
+    }
+}
+
+/// What the character ran into is nothing the client knows: no wall, and
+/// not nothing either, so the walk names no cause.
+#[test]
+fn a_blocked_walk_names_no_cause_where_the_client_does_not_know_it() {
+    let report = stuck_walk(ran_into(4242), false);
+    assert_eq!(report.blocked_by_object_id, 0);
+    assert!(!report.blocked_by_object_struck);
+    assert_eq!(report.blocked_by_cell_id, 0);
+    assert_eq!(report.reason, "the character stopped making progress");
+}
+
+/// A wall is id 0; scenery has an id of its own.
 #[test]
 fn a_blocked_walk_names_the_cell_whose_wall_it_ran_into() {
-    for id in [0, 4242] {
+    for id in [0, 0x8A9B_4001] {
         let report = stuck_walk(ran_into(id), false);
         assert_eq!(report.blocked_by_object_id, 0);
+        assert!(!report.blocked_by_object_struck);
         assert_eq!(report.blocked_by_cell_id, 0x0007_0145);
         assert_eq!(
             report.reason,
@@ -1314,6 +1347,204 @@ fn a_blocked_walk_says_when_the_client_saw_nothing_stop_it() {
         "the character stopped making progress, running into nothing and not put back by the \
          server"
     );
+}
+
+/// What a body runs into, named, as [`Goals::struck`] wants it: with a chest
+/// beside the spot that has nothing to do with it.
+fn goals_struck(goal: Vec3, struck: NavBlocker) -> Goals {
+    let mut goals = goals_with(&[(TARGET, goal)]);
+    goals.blocker = Some(NavBlocker {
+        object_id: OTHER,
+        name: "Chest".to_owned(),
+        ..NavBlocker::default()
+    });
+    goals.struck = Some((77, struck));
+    goals
+}
+
+/// An object that left before the walk looked is named, and there is
+/// nothing to wait for or keep out of: the walk goes on.
+#[test]
+fn a_walk_stopped_by_an_object_that_has_left_names_it_and_goes_on() {
+    let mut body = SimBody::at(v(40.0, 40.0, 0.0));
+    body.stuck = true;
+    body.hindrance = ran_into(77);
+    let goals = goals_struck(
+        v(40.0, 80.0, 0.0),
+        NavBlocker {
+            object_id: MONSTER,
+            ..NavBlocker::default()
+        },
+    );
+    let mut h = Harness::new(flat_world(1), body, goals);
+
+    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+    let stopped = h.run_until(|r, _| r.replans == 1, 120.0);
+    h.body.borrow_mut().stuck = false;
+    let report = h.run_until_settled(120.0);
+
+    assert!(
+        stopped
+            .reason
+            .starts_with("the character stopped making progress against an object (0x7A000077);"),
+        "{}",
+        stopped.reason
+    );
+    assert_eq!(report.state, WalkState::Arrived, "{}", report.reason);
+    assert_eq!(report.replans, 1);
+}
+
+#[test]
+fn a_closed_door_the_character_ran_into_is_opened() {
+    let mut body = SimBody::at(v(40.0, 40.0, 0.0));
+    body.obstacle = Some((Vec2::new(40.0, 60.0), 0.3));
+    body.hindrance = ran_into(77);
+    let mut doors = FakeDoors::new(door(Vec3::ZERO, 0.0), Vec2::new(40.0, 60.0), true);
+    doors.seen_ahead = false;
+    let goals = goals_struck(
+        v(40.0, 80.0, 0.0),
+        NavBlocker {
+            object_id: DOOR,
+            name: "Door".to_owned(),
+            is_closed_door: true,
+            ..NavBlocker::default()
+        },
+    );
+    let mut h = Harness::new(flat_world(1), body, goals).with_doors(doors);
+
+    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+    let report = h.run_until_settled(120.0);
+
+    assert_eq!(report.state, WalkState::Arrived, "{}", report.reason);
+    assert_eq!(h.doors.as_ref().unwrap().uses, 1);
+    assert_eq!(report.replans, 0);
+}
+
+/// A door the character ran into and could not open is reported as run into;
+/// one seen ahead and never touched is not.
+#[test]
+fn a_door_that_will_not_open_says_whether_the_character_ran_into_it() {
+    for ran_into_it in [true, false] {
+        let mut body = SimBody::at(v(40.0, 40.0, 0.0));
+        body.obstacle = Some((Vec2::new(40.0, 60.0), 0.3));
+        body.hindrance = ran_into(77);
+        let mut doors = FakeDoors::new(door(Vec3::ZERO, 0.0), Vec2::new(40.0, 60.0), false);
+        doors.seen_ahead = !ran_into_it;
+        let goals = goals_struck(
+            v(40.0, 80.0, 0.0),
+            NavBlocker {
+                object_id: DOOR,
+                name: "Door".to_owned(),
+                is_closed_door: true,
+                ..NavBlocker::default()
+            },
+        );
+        let mut h = Harness::new(flat_world(1), body, goals).with_doors(doors);
+        h.body.borrow_mut().obstacle_active = None;
+
+        h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+        let report = h.run_until_settled(120.0);
+
+        assert_eq!(report.state, WalkState::Blocked, "{}", report.reason);
+        assert_eq!(report.blocked_by_object_id, DOOR);
+        assert_eq!(report.blocked_by_object_struck, ran_into_it);
+    }
+}
+
+#[test]
+fn a_creature_the_character_ran_into_that_is_not_hostile_is_waited_for() {
+    let mut body = SimBody::at(v(40.0, 40.0, 0.0));
+    body.stuck = true;
+    body.hindrance = ran_into(77);
+    let goals = goals_struck(
+        v(40.0, 80.0, 0.0),
+        NavBlocker {
+            object_id: MONSTER,
+            name: "Bob".to_owned(),
+            moves: true,
+            ..NavBlocker::default()
+        },
+    );
+    let mut h = Harness::new(flat_world(1), body, goals);
+
+    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+    let waiting = h.run_until(
+        |r, _| r.reason.contains("waiting for it to move") || r.replans > 0,
+        120.0,
+    );
+    h.body.borrow_mut().stuck = false;
+    let report = h.run_until_settled(120.0);
+
+    assert!(
+        waiting
+            .reason
+            .starts_with("Bob (0x7A000077) stands in the way; waiting for it to move"),
+        "{}",
+        waiting.reason
+    );
+    assert_eq!(report.state, WalkState::Arrived, "{}", report.reason);
+    assert_eq!(report.replans, 0);
+}
+
+#[test]
+fn a_solid_the_character_ran_into_is_kept_out_of_the_next_plan() {
+    let rock = Vec2::new(40.0, 60.0);
+    let mut body = SimBody::at(v(40.0, 40.0, 0.0));
+    body.obstacle = Some((rock, 1.5));
+    body.hindrance = ran_into(77);
+    let goals = goals_struck(
+        v(40.0, 80.0, 0.0),
+        NavBlocker {
+            object_id: MONSTER,
+            name: "Ore Deposit".to_owned(),
+            position: rock.extend(0.0),
+            radius: 1.5,
+            ..NavBlocker::default()
+        },
+    );
+    let mut h = Harness::new(flat_world(1), body, goals);
+
+    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+    let report = h.run_until_settled(120.0);
+
+    assert_eq!(report.state, WalkState::Arrived, "{}", report.reason);
+    assert_eq!(report.replans, 1);
+    let route = h.walk.route().expect("a route");
+    for end in route.legs.iter().skip(1) {
+        assert!(end.truncate().distance(rock) >= 1.9, "a leg ends inside it");
+    }
+}
+
+/// With no way around it, the walk ends there and still says the character
+/// ran into it.
+#[test]
+fn a_solid_the_character_ran_into_with_no_way_around_is_reported_as_run_into() {
+    let mut body = SimBody::at(v(5.0, 5.0, -30.0));
+    body.obstacle = Some((Vec2::new(5.0, 10.0), 0.8));
+    body.hindrance = ran_into(77);
+    let goals = goals_struck(
+        v(5.0, 15.0, -30.0),
+        NavBlocker {
+            object_id: MONSTER,
+            name: "Ore Deposit".to_owned(),
+            position: v(5.0, 10.0, -30.0),
+            radius: 0.8,
+            ..NavBlocker::default()
+        },
+    );
+    let mut h = Harness::new(room_with_doorways(&[5.0]), body, goals);
+
+    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+    let report = h.run_until_settled(120.0);
+
+    assert_eq!(report.state, WalkState::Blocked, "{}", report.reason);
+    assert!(
+        report.reason.contains("stands in the way"),
+        "{}",
+        report.reason
+    );
+    assert_eq!(report.blocked_by_object_id, MONSTER);
+    assert!(report.blocked_by_object_struck);
 }
 
 #[test]
@@ -4619,6 +4850,39 @@ mod reach {
         assert!(found(&reach, CORRIDOR).is_some());
         assert_eq!(found(&reach, BELOW), None);
         assert!(reach.cells.iter().all(|c| c.route_meters <= 25.0));
+    }
+
+    /// A route that begins with a leap can fail before it travels at all.
+    /// The move on the travel channel is then an older route's, and what
+    /// held that one up is not what stopped this one.
+    #[test]
+    fn a_leap_that_never_leaves_the_ground_does_not_take_an_older_moves_cause() {
+        let mut body = SimBody::at(v(59.4, 20.0, FLOOR));
+        body.cell_id = CORRIDOR;
+        body.heading = 90.0;
+        body.leaps = Some(DROPS);
+        body.sequence = 5;
+        body.travel = MoveChannelSnapshot {
+            sequence: 5,
+            state: ScriptedMoveState::Blocked,
+            hindrance: ran_into(0),
+            ..MoveChannelSnapshot::default()
+        };
+        let goals = goals_with(&[(TARGET, v(66.0, 20.0, LOWER))]);
+        let mut h = Harness::new(dungeon(), body, goals).sealed(|cell| cell >> 16 == 0xA9B4);
+
+        h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
+        let report = h.run_until(|r, _| r.replans > 0, 30.0);
+
+        assert_eq!(h.body.borrow().jumps, 1, "{:?}", h.said());
+        assert!(h.body.borrow().travel_directions.is_empty(), "no travel");
+        assert!(
+            report
+                .reason
+                .starts_with("the character stopped making progress; planning again"),
+            "{}",
+            report.reason
+        );
     }
 
     /// A reach length is the search's cost over the grid's steps, before

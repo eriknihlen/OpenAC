@@ -24,11 +24,11 @@ use super::sources::Goals;
 use crate::movement::residency::Residency;
 use crate::world::World;
 
-const LOW_ROOM: u32 = 0xA9B4_0100;
+pub(super) const LOW_ROOM: u32 = 0xA9B4_0100;
 const TALL_ROOM: u32 = 0xA9B4_0101;
 const STACKED_LOWER: u32 = 0xA9B4_0102;
 const STACKED_UPPER: u32 = 0xA9B4_0103;
-const FLOOR: f32 = -30.0;
+pub(super) const FLOOR: f32 = -30.0;
 const PLATFORM_TOP: f32 = FLOOR + 2.0;
 const PLATFORM_RADIUS: f32 = 3.0;
 const LANDBLOCK: u32 = 0xA9B4_FFFF;
@@ -39,7 +39,7 @@ const TALL_MIDDLE: Vec3 = Vec3::new(30.0, 10.0, -27.5);
 /// Where the character stands, on the low room's floor.
 const START: Vec3 = Vec3::new(10.0, 10.0, FLOOR);
 
-fn v(x: f32, y: f32, z: f32) -> Vec3 {
+pub(super) fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
 
@@ -92,7 +92,7 @@ fn cell(
 /// Three rooms in a row 30 m down: a low room 3 m high, a room 5 m high, and
 /// a room 10 m high authored as a cell on top of a cell, the upper one with
 /// walls and a ceiling but no floor.
-fn dungeon_with_tall_rooms() -> PhysicsEngine {
+pub(super) fn dungeon_with_tall_rooms() -> PhysicsEngine {
     let mut physics = PhysicsEngine::new();
     physics.add_landblock(
         LANDBLOCK,
@@ -111,7 +111,7 @@ fn dungeon_with_tall_rooms() -> PhysicsEngine {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn register_cylinder(
+pub(super) fn register_cylinder(
     physics: &mut PhysicsEngine,
     entity_id: u32,
     at: Vec3,
@@ -178,16 +178,16 @@ fn character(physics: &mut PhysicsEngine) -> PlayerMovementController {
 
 /// What the client's goal source reads: the physics world, the objects the
 /// client knows and the character.
-struct Client {
-    physics: PhysicsEngine,
+pub(super) struct Client {
+    pub(super) physics: PhysicsEngine,
     controller: PlayerMovementController,
     residency: Residency,
-    world: World,
+    pub(super) world: World,
     bodies: HashMap<u32, Vec3>,
 }
 
 impl Client {
-    fn new(mut physics: PhysicsEngine, world: World) -> Self {
+    pub(super) fn new(mut physics: PhysicsEngine, world: World) -> Self {
         let controller = character(&mut physics);
         Self {
             physics,
@@ -198,7 +198,7 @@ impl Client {
         }
     }
 
-    fn goals(&self) -> Goals<'_> {
+    pub(super) fn goals(&self) -> Goals<'_> {
         Goals {
             engine: &self.physics,
             residency: &self.residency,

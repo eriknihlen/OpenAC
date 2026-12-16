@@ -32,8 +32,8 @@ use crate::geometry::{self, LANDBLOCK_SIZE, NavBody, NavGeometry, NavSurfaces};
 use crate::grid::{DEFAULT_CELL_SIZE, NavGrid, TARGET_HEIGHT};
 use crate::leaps::{NavLeapAbility, NavLeapFinder, NavLeapPhysics};
 use crate::motor::{
-    MoveChannel, MoveDirection, MovePace, MoveRequest, ScriptedMoveSnapshot, ScriptedMoveState,
-    signed_degrees,
+    MoveChannel, MoveDirection, MovePace, MoveRequest, RAN_INTO_NOTHING, ScriptedMoveSnapshot,
+    ScriptedMoveState, against_geometry, put_back, signed_degrees,
 };
 use crate::order::{at_most_one_decimal, fixed, signed_two_decimals};
 use crate::route::{
@@ -82,10 +82,10 @@ pub enum WalkState {
 /// one for every request. `remaining_meters` is the route left while the
 /// walk goes on; once it has ended, the straight-line distance from the
 /// character to the goal then, or NaN when unknown. On a walk that ended
-/// blocked, `blocked_by_object_id` names the object the character ran into,
-/// else the one beside the spot where it last stopped making progress;
-/// `blocked_by_cell_id` and `server_corrections` say what else the client
-/// saw stop it.
+/// blocked, `blocked_by_object_id` names the object the character ran into
+/// (`blocked_by_object_struck`), else the one beside the spot where it last
+/// stopped making progress or in the way of every route; `blocked_by_cell_id`
+/// and `server_corrections` say what else the client saw stop it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WalkReport {
     /// The request's sequence.
@@ -102,6 +102,8 @@ pub struct WalkReport {
     pub reason: String,
     /// What blocked it.
     pub blocked_by_object_id: u32,
+    /// The character really ran into that object.
+    pub blocked_by_object_struck: bool,
     /// The cell whose wall or other fixed geometry the character ran into
     /// as it stopped, or 0.
     pub blocked_by_cell_id: u32,
@@ -157,6 +159,20 @@ pub struct NavBlocker {
     pub moves: bool,
     /// Whether it is hostile, which stays to fight.
     pub hostile: bool,
+}
+
+/// What a body ran into, told from the id its collision is registered under.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NavStruck {
+    /// Something that is part of the world: a cell's wall, terrain, a
+    /// building, scenery, a ledge.
+    Geometry,
+    /// An object the server placed. One that has left since, or that nothing
+    /// runs into any more, is named but has no radius: there is nothing to
+    /// open, wait for or keep out of.
+    Object(NavBlocker),
+    /// Nothing the client knows.
+    Unknown,
 }
 
 /// A door a walk can open.
@@ -223,10 +239,14 @@ pub trait NavGoalSource {
     fn try_find_blocker(&self, _position: Vec3, _radius: f32) -> Option<NavBlocker> {
         None
     }
-    /// The server object whose collision is registered under `entity_id`,
-    /// which a body ran into; `None` for one the server did not place.
-    fn try_find_struck(&self, _entity_id: u32) -> Option<NavBlocker> {
-        None
+    /// What a body ran into, whose collision is registered under
+    /// `entity_id` (0 for the environment).
+    fn try_find_struck(&self, entity_id: u32) -> NavStruck {
+        if entity_id == 0 {
+            NavStruck::Geometry
+        } else {
+            NavStruck::Unknown
+        }
     }
     /// The objects the server placed within `radius` of `around` that
     /// collide and stand still, as points and radii; doors, corpses,
@@ -647,6 +667,9 @@ struct Request {
     planned_obstacles: Vec<NavAvoidance>,
     blocked_by: Option<NavBlocker>,
     stop: StopCause,
+    /// The objects the character ran into as it stopped, on any stop of the
+    /// walk.
+    struck_objects: HashSet<u32>,
     arrival_reason: Option<String>,
     ends_in_sight: bool,
     announced_leap: i32,
@@ -726,6 +749,7 @@ impl Request {
             planned_obstacles: Vec::new(),
             blocked_by: None,
             stop: StopCause::default(),
+            struck_objects: HashSet::new(),
             arrival_reason: None,
             ends_in_sight: true,
             announced_leap: -1,
@@ -1186,7 +1210,8 @@ fn label(request: &Request) -> String {
 /// What the client saw as a character stopped making progress.
 #[derive(Debug, Clone, Copy, Default)]
 struct StopCause {
-    /// The move under way said what held it up.
+    /// The route's own move was blocked, and the client can say what its
+    /// body ran into, or that it ran into nothing.
     known: bool,
     /// The character ran into the object named as blocking it, which
     /// otherwise only stands beside the spot.
@@ -1195,6 +1220,17 @@ struct StopCause {
     struck_cell: u32,
     /// How many times the server put it somewhere else.
     server_corrections: u32,
+}
+
+impl StopCause {
+    /// The cause where no way past `object_id` was found: nothing but
+    /// whether the character had run into it.
+    fn in_the_way(request: &Request, object_id: u32) -> Self {
+        Self {
+            struck_object: request.struck_objects.contains(&object_id),
+            ..Self::default()
+        }
+    }
 }
 
 fn blocked_reason(request: &Request) -> String {
@@ -1214,30 +1250,21 @@ fn blocked_reason(request: &Request) -> String {
             } else {
                 ""
             },
-            blocker.name,
+            if blocker.name.is_empty() {
+                "an object"
+            } else {
+                &blocker.name
+            },
             blocker.object_id
         ),
         None => "the character stopped making progress".to_owned(),
     };
     if stop.struck_cell != 0 {
-        reason.push_str(&format!(
-            ", against a wall or other fixed geometry in cell 0x{:08X}",
-            stop.struck_cell
-        ));
+        reason.push_str(&against_geometry(stop.struck_cell));
     }
-    if stop.server_corrections > 0 {
-        reason.push_str(&format!(
-            ", put back by the server {} time{}",
-            stop.server_corrections,
-            if stop.server_corrections == 1 {
-                ""
-            } else {
-                "s"
-            }
-        ));
-    }
+    reason.push_str(&put_back(stop.server_corrections));
     if stop.known && !stop.struck_object && stop.struck_cell == 0 && stop.server_corrections == 0 {
-        reason.push_str(", running into nothing and not put back by the server");
+        reason.push_str(RAN_INTO_NOTHING);
     }
     reason
 }
@@ -1491,6 +1518,7 @@ impl WalkController {
             replans: 0,
             reason: "waiting for the next frame".to_owned(),
             blocked_by_object_id: 0,
+            blocked_by_object_struck: false,
             blocked_by_cell_id: 0,
             server_corrections: 0,
         };
@@ -2369,25 +2397,30 @@ impl WalkController {
         let radians = sample.heading_degrees * (std::f32::consts::PI / 180.0);
         let ahead =
             sample.position + Vec3::new(radians.sin(), radians.cos(), 0.0) * BLOCKED_SPOT_AHEAD;
+        // A drive can also give up before it travels (a leap that cannot be
+        // made): the move on the channel is then an older route's, and what
+        // held that one up says nothing of this stop.
         let travel = &sample.moves.travel;
-        let known = travel.state == ScriptedMoveState::Blocked;
-        let contact = travel.hindrance.contact.filter(|_| known);
-        let struck = contact
-            .filter(|c| c.entity_id != 0)
-            .and_then(|c| cx.goals.try_find_struck(c.entity_id));
+        let hindrance = (travel.state == ScriptedMoveState::Blocked
+            && self.driver.as_ref().is_some_and(|d| d.owns_travel(travel)))
+        .then_some(travel.hindrance);
         active.stop = StopCause {
-            known,
-            struck_object: struck.is_some(),
-            struck_cell: match (contact, &struck) {
-                (Some(contact), None) => contact.cell_id,
-                _ => 0,
-            },
-            server_corrections: if known {
-                travel.hindrance.server_corrections
-            } else {
-                0
-            },
+            known: hindrance.is_some(),
+            server_corrections: hindrance.map_or(0, |h| h.server_corrections),
+            ..StopCause::default()
         };
+        let mut struck = None;
+        if let Some(contact) = hindrance.and_then(|h| h.contact) {
+            match cx.goals.try_find_struck(contact.entity_id) {
+                NavStruck::Geometry => active.stop.struck_cell = contact.cell_id,
+                NavStruck::Object(object) => {
+                    active.stop.struck_object = true;
+                    active.struck_objects.insert(object.object_id);
+                    struck = Some(object);
+                }
+                NavStruck::Unknown => active.stop.known = false,
+            }
+        }
         active.blocked_by =
             struck.or_else(|| cx.goals.try_find_blocker(ahead, BLOCKER_SEARCH_RADIUS));
         if cx.doors.is_some()
@@ -2925,7 +2958,7 @@ impl WalkController {
         why: &str,
     ) {
         active.waiting_on = None;
-        active.stop = StopCause::default();
+        active.stop = StopCause::in_the_way(active, door.object_id);
         active.blocked_by = Some(NavBlocker {
             object_id: door.object_id,
             name: door.name.clone(),
@@ -3224,6 +3257,7 @@ impl WalkController {
             } else {
                 0
             },
+            blocked_by_object_struck: stop.struck_object,
             blocked_by_cell_id: stop.struck_cell,
             server_corrections: stop.server_corrections,
         };
@@ -3688,7 +3722,7 @@ impl WalkController {
         }
         if route.outcome != NavRouteOutcome::Routed {
             if let Some((door, why)) = requester.avoided_door.clone() {
-                requester.stop = StopCause::default();
+                requester.stop = StopCause::in_the_way(requester, door.object_id);
                 requester.blocked_by = Some(NavBlocker {
                     object_id: door.object_id,
                     name: door.name.clone(),
@@ -3705,7 +3739,7 @@ impl WalkController {
                     "{} (0x{:08X}) stands in the way, and no other way around it was found",
                     solid.name, solid.object_id
                 );
-                requester.stop = StopCause::default();
+                requester.stop = StopCause::in_the_way(requester, solid.object_id);
                 requester.blocked_by = Some(solid);
                 self.end(cx, requester, WalkState::Blocked, &reason);
             } else if requester.replans > 0 {
