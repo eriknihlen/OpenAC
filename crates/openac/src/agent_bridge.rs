@@ -14,25 +14,26 @@
 //! The wire is one JSON object per line, both ways: requests and answers
 //! as JSON-RPC 2.0, and, after `events.subscribe`, `event` notifications.
 //! The requests a session answers are [`ac_runtime::agent::METHODS`]; the
-//! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`
-//! and `events.unsubscribe`. A request names its session with a `session`
-//! parameter, which may be left out when the client runs one.
+//! bridge's own are `auth`, `bridge.info`, `sessions`, `events.subscribe`,
+//! `events.unsubscribe` and `events.replay`. A request names its session
+//! with a `session` parameter, which may be left out when the client runs
+//! one.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ac_host::json::{Member, Node, Value};
 use ac_runtime::agent::{
     AGENT_VOCABULARY_VERSION, Access, AgentCall, AgentEar, AgentError, AgentFeed, AgentRequest,
-    EVENT_KINDS, EventFilter, METHODS, ParamKind, array, boolean, codes, feed_event, integer, null,
-    object, text, to_line,
+    EVENT_KINDS, EventFilter, METHODS, ParamKind, array, boolean, codes, feed_event, integer,
+    is_object_update, kind_under, null, object, text, to_line,
 };
 use ac_runtime::session::SessionCommand;
 
@@ -74,7 +75,8 @@ const WRITE_PATIENCE: Duration = Duration::from_secs(10);
 const MAX_AUTH_FAILURES: u32 = 3;
 /// The bridge's own protocol version, beside the request vocabulary's.
 const BRIDGE_VERSION: u32 = 1;
-/// Events kept per session for `events.replay`.
+/// Events kept per session for a replay: this many of objects, and as many
+/// of everything else.
 const REPLAY_KEPT: usize = 2000;
 /// The most events one `events.replay` answers.
 const REPLAY_LIMIT: usize = 2000;
@@ -262,6 +264,14 @@ fn unix_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Which run of the client the event numbers belong to: when its bridge
+/// started, in Unix milliseconds. An agent that finds another one here
+/// knows its last number means nothing any more.
+fn epoch() -> i64 {
+    static EPOCH: OnceLock<i64> = OnceLock::new();
+    *EPOCH.get_or_init(unix_ms)
+}
+
 fn line_of(node: &Node) -> String {
     let mut line = to_line(node);
     line.push('\n');
@@ -313,48 +323,186 @@ struct Subscriber {
     filter: EventFilter,
 }
 
-/// What happened in a session lately: (sequence number, time, item).
-type Recent = Arc<Mutex<VecDeque<(u64, i64, AgentFeed)>>>;
+/// An event kept for a replay.
+struct Kept {
+    sequence: u64,
+    /// When it happened, Unix milliseconds.
+    t: i64,
+    kind: &'static str,
+    item: AgentFeed,
+}
 
-/// Who listens to a session, and what the session has been asked to tell.
+/// The last events of one sort.
+#[derive(Default)]
+struct Ring {
+    events: VecDeque<Kept>,
+    /// The newest number pushed out, by kind.
+    gone: BTreeMap<&'static str, u64>,
+}
+
+/// What happened in a session lately. Objects coming, going and moving are
+/// kept apart from everything else: a crowded place must not push out a
+/// death or a question.
+#[derive(Default)]
+struct Recent {
+    /// The newest event's number; 0 before the first.
+    newest: u64,
+    objects: Ring,
+    others: Ring,
+}
+
+/// What a replay found.
+struct Replay {
+    events: Vec<Node>,
+    /// Something that was asked for is not kept any more.
+    missed: bool,
+    /// There was more than the limit: ask again after the last one.
+    more: bool,
+}
+
+impl Recent {
+    /// Numbers and keeps an event of `kind`.
+    fn keep(&mut self, t: i64, kind: &'static str, item: AgentFeed) -> u64 {
+        self.newest += 1;
+        let ring = if kind_under(kind, "object") {
+            &mut self.objects
+        } else {
+            &mut self.others
+        };
+        if ring.events.len() >= REPLAY_KEPT
+            && let Some(old) = ring.events.pop_front()
+        {
+            ring.gone.insert(old.kind, old.sequence);
+        }
+        ring.events.push_back(Kept {
+            sequence: self.newest,
+            t,
+            kind,
+            item,
+        });
+        self.newest
+    }
+
+    /// The events `filter` takes after number `after`, oldest first, at
+    /// most `limit`.
+    fn replay(&self, session: &str, after: u64, limit: usize, filter: &EventFilter) -> Replay {
+        // A number never given here is from a client that ran before.
+        let other_run = after > self.newest;
+        let after = if other_run { 0 } else { after };
+        let rings = [&self.objects, &self.others];
+        let mut found: Vec<&Kept> = rings
+            .iter()
+            .flat_map(|ring| &ring.events)
+            .filter(|kept| kept.sequence > after && filter.takes(kept.kind))
+            .collect();
+        found.sort_unstable_by_key(|kept| kept.sequence);
+        let more = found.len() > limit;
+        found.truncate(limit);
+        let missed = other_run
+            || rings
+                .iter()
+                .flat_map(|ring| &ring.gone)
+                .any(|(kind, number)| *number > after && filter.takes(kind));
+        let events = found
+            .into_iter()
+            .filter_map(|kept| {
+                let (kind, data) = feed_event(&kept.item, filter)?;
+                Some(event_body(session, kept.sequence, kept.t, kind, data))
+            })
+            .collect();
+        Replay {
+            events,
+            missed,
+            more,
+        }
+    }
+}
+
+/// Who listens to a session, what it has been asked to tell, and what it
+/// told lately.
 struct Audience {
+    /// The session's id.
+    session: String,
     commands: Sender<SessionCommand>,
     feed: Sender<AgentFeed>,
     heard: Mutex<Heard>,
 }
 
+/// Behind one lock, so that an event is either in the replay an agent
+/// subscribed with or sent to it afterwards, never both and never neither.
 #[derive(Default)]
 struct Heard {
     subscribers: Vec<Subscriber>,
     /// What the session tells now: none yet, or whether object updates are
     /// in.
     asked: Option<bool>,
+    recent: Recent,
 }
 
 impl Audience {
-    /// Changes who listens, then asks the session for what they want.
-    fn change(&self, change: impl FnOnce(&mut Vec<Subscriber>)) {
-        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-        change(&mut heard.subscribers);
-        // Asked from the start: what happens while nobody listens is kept
-        // for a replay. Object updates only while someone wants them.
-        let wanted = Some(heard.subscribers.iter().any(|s| s.filter.object_updates));
-        if wanted != heard.asked {
-            heard.asked = wanted;
+    fn heard(&self) -> MutexGuard<'_, Heard> {
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes who listens, then asks the session for what they want. It is
+    /// asked from the start, so that what happens while nobody listens is
+    /// kept; object updates come only while someone wants them.
+    fn change(&self, change: impl FnOnce(&mut Heard)) {
+        let mut heard = self.heard();
+        change(&mut heard);
+        let object_updates = heard
+            .subscribers
+            .iter()
+            .any(|s| s.filter.wants_object_updates());
+        if heard.asked != Some(object_updates) {
+            heard.asked = Some(object_updates);
             // A session that has ended simply never feeds it.
             let _ = self
                 .commands
-                .send(SessionCommand::AgentListen(wanted.map(|object_updates| {
-                    AgentEar {
-                        feed: self.feed.clone(),
-                        object_updates,
-                    }
+                .send(SessionCommand::AgentListen(Some(AgentEar {
+                    feed: self.feed.clone(),
+                    object_updates,
                 })));
         }
     }
 
     fn leave(&self, connection: u64) {
-        self.change(|subscribers| subscribers.retain(|s| s.connection != connection));
+        self.change(|heard| heard.subscribers.retain(|s| s.connection != connection));
+    }
+
+    /// `subscriber` listens from now on (instead of as it did before), and
+    /// is answered with what it missed since `after`. The answer to request
+    /// `id` goes out here, before any event that follows it.
+    fn subscribe(&self, subscriber: Subscriber, after: Option<u64>, id: Option<&Node>) {
+        self.change(|heard| {
+            let replay = after.map_or(
+                Replay {
+                    events: Vec::new(),
+                    missed: false,
+                    more: false,
+                },
+                |after| {
+                    heard
+                        .recent
+                        .replay(&self.session, after, usize::MAX, &subscriber.filter)
+                },
+            );
+            let result = object([
+                ("session", text(&self.session)),
+                ("epoch", integer(epoch())),
+                ("newest", integer(heard.recent.newest)),
+                ("missed", boolean(replay.missed)),
+                ("events", array(replay.events)),
+            ]);
+            // A request without an id asks for no answer.
+            let told = id.is_none_or(|id| subscriber.outlet.send(&result_answer(id, result)));
+            heard
+                .subscribers
+                .retain(|s| s.connection != subscriber.connection);
+            if told {
+                heard.subscribers.push(subscriber);
+            }
+        });
     }
 }
 
@@ -362,7 +510,6 @@ impl Audience {
 struct SessionEntry {
     id: String,
     commands: Sender<SessionCommand>,
-    recent: Recent,
     audience: Arc<Audience>,
     /// The connections that have acted in it.
     actors: Mutex<HashSet<u64>>,
@@ -434,27 +581,25 @@ pub(crate) fn start(
     let listener = TcpListener::bind(options.address)
         .map_err(|error| format!("cannot listen on {}: {error}", options.address))?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
+    epoch();
     let mut entries = Vec::new();
     for (id, commands) in sessions {
         let (feed_to, feed) = mpsc::channel::<AgentFeed>();
         let audience = Arc::new(Audience {
+            session: id.clone(),
             commands: commands.clone(),
             feed: feed_to,
             heard: Mutex::default(),
         });
         audience.change(|_| ());
         let fan_out = Arc::clone(&audience);
-        let recent: Recent = Arc::default();
-        let kept = Arc::clone(&recent);
-        let session_id = id.clone();
         std::thread::Builder::new()
             .name(format!("agent-events-{id}"))
-            .spawn(move || fan_out_events(&session_id, &feed, &fan_out, &kept))
+            .spawn(move || fan_out_events(&feed, &fan_out))
             .map_err(|e| e.to_string())?;
         entries.push(SessionEntry {
             id,
             commands,
-            recent,
             audience,
             actors: Mutex::default(),
         });
@@ -488,37 +633,30 @@ pub(crate) fn start(
     Ok(bridge)
 }
 
-fn fan_out_events(
-    session: &str,
-    feed: &mpsc::Receiver<AgentFeed>,
-    audience: &Audience,
-    recent: &Mutex<VecDeque<(u64, i64, AgentFeed)>>,
-) {
-    // Every feed item takes a number, so numbers rise with gaps where a
-    // filter left an item out.
-    for (sequence, item) in (1u64..).zip(feed) {
-        let t = unix_ms();
-        {
-            let mut recent = recent.lock().unwrap_or_else(PoisonError::into_inner);
-            if recent.len() >= REPLAY_KEPT {
-                recent.pop_front();
-            }
-            recent.push_back((sequence, t, item.clone()));
+fn fan_out_events(feed: &mpsc::Receiver<AgentFeed>, audience: &Audience) {
+    for item in feed {
+        // Only what can become an event takes a number and a place.
+        let Some(kind) = item.kind() else { continue };
+        let mut heard = audience.heard();
+        if is_object_update(kind) && heard.asked != Some(true) {
+            // Told before the session heard that nobody wants them now.
+            continue;
         }
+        let t = unix_ms();
+        // Every event takes a number, so a listener's numbers rise with
+        // gaps where its filter left one out.
+        let sequence = heard.recent.keep(t, kind, item.clone());
         // Each filter's form of the event, made once.
-        let mut made: Vec<(EventFilter, Option<Node>)> = Vec::new();
+        let mut made: Vec<(&EventFilter, Option<Node>)> = Vec::new();
         let mut gone = Vec::new();
-        let heard = audience
-            .heard
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         for subscriber in &heard.subscribers {
-            let line = if let Some((_, line)) = made.iter().find(|(f, _)| *f == subscriber.filter) {
+            let line = if let Some((_, line)) = made.iter().find(|(f, _)| **f == subscriber.filter)
+            {
                 line.clone()
             } else {
                 let line = feed_event(&item, &subscriber.filter)
-                    .map(|(kind, data)| notification(session, sequence, t, kind, data));
-                made.push((subscriber.filter.clone(), line.clone()));
+                    .map(|(kind, data)| notification(&audience.session, sequence, t, kind, data));
+                made.push((&subscriber.filter, line.clone()));
                 line
             };
             if let Some(line) = line
@@ -553,29 +691,16 @@ fn event_body(session: &str, sequence: u64, t: i64, kind: &str, data: Node) -> N
     ])
 }
 
-/// The events a filter takes from what a session kept, after `after`, at
-/// most `limit`, oldest first.
-fn replay(
-    session: &SessionEntry,
-    after: u64,
-    limit: usize,
-    filter: &EventFilter,
-) -> (Vec<Node>, Option<u64>) {
-    let recent = session
-        .recent
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let oldest = recent.front().map(|(sequence, _, _)| *sequence);
-    let events = recent
-        .iter()
-        .filter(|(sequence, _, _)| *sequence > after)
-        .filter_map(|(sequence, t, item)| {
-            feed_event(item, filter)
-                .map(|(kind, data)| event_body(&session.id, *sequence, *t, kind, data))
-        })
-        .take(limit)
-        .collect();
-    (events, oldest)
+/// A count or an event number among a request's parameters; none when it is
+/// left out.
+fn number_member(params: Option<&Node>, name: &str) -> Result<Option<u64>, AgentError> {
+    match params.and_then(|p| member(p, name)).map(|n| &n.value) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) if n.parse::<u64>().is_ok() => Ok(n.parse().ok()),
+        Some(_) => Err(AgentError::bad_params(format!(
+            "{name} must be a whole number, 0 or more"
+        ))),
+    }
 }
 
 /// The event filter a request's parameters name.
@@ -597,10 +722,10 @@ fn event_filter(params: Option<&Node>) -> Result<EventFilter, AgentError> {
             ));
         }
     };
-    Ok(EventFilter {
-        object_updates: bool_member(params, "object_updates").unwrap_or(false),
+    EventFilter::new(
         kinds,
-    })
+        bool_member(params, "object_updates").unwrap_or(false),
+    )
 }
 
 fn accept(listener: &TcpListener, hub: &Arc<Hub>) {
@@ -706,8 +831,11 @@ fn serve_connection(stream: TcpStream, connection: u64, hub: &Hub) {
                     Err(e) if e.code == codes::INVALID_REQUEST => {
                         Some(member(&request, "id").cloned().unwrap_or_else(null))
                     }
+                    // It sent its answer itself.
+                    Ok(None) => None,
                     _ => member(&request, "id").cloned(),
                 };
+                let answer = answer.map(|result| result.unwrap_or_else(null));
                 (id, answer)
             }
         };
@@ -724,7 +852,7 @@ fn serve_connection(stream: TcpStream, connection: u64, hub: &Hub) {
         // A request without an id asks for no answer.
         let sent = id.is_none_or(|id| {
             outlet.send(&match answer {
-                Ok(result) => object([("jsonrpc", text("2.0")), ("id", id), ("result", result)]),
+                Ok(result) => result_answer(&id, result),
                 Err(error) => error_answer(&id, &error),
             })
         });
@@ -732,6 +860,14 @@ fn serve_connection(stream: TcpStream, connection: u64, hub: &Hub) {
             break;
         }
     }
+}
+
+fn result_answer(id: &Node, result: Node) -> Node {
+    object([
+        ("jsonrpc", text("2.0")),
+        ("id", id.clone()),
+        ("result", result),
+    ])
 }
 
 fn error_answer(id: &Node, error: &AgentError) -> Node {
@@ -868,6 +1004,14 @@ impl Hub {
                 integer(self.options.actions_per_minute),
             ),
             ("sessions", array(self.sessions.iter().map(|s| text(&s.id)))),
+            ("epoch", integer(epoch())),
+            (
+                "newest",
+                object(self.sessions.iter().map(|s| {
+                    let newest = s.audience.heard().recent.newest;
+                    (s.id.as_str(), integer(newest))
+                })),
+            ),
             (
                 "events",
                 array(
@@ -916,13 +1060,15 @@ pub(crate) fn param_type(kind: ParamKind) -> &'static str {
     }
 }
 
+/// Carries out one request: its result, or none when the answer is sent
+/// already.
 fn handle(
     hub: &Hub,
     connection: u64,
     outlet: &Arc<Outlet>,
     request: &Node,
     authenticated: &mut bool,
-) -> Result<Node, AgentError> {
+) -> Result<Option<Node>, AgentError> {
     if text_member(Some(request), "jsonrpc") != Some("2.0") {
         return Err(AgentError::new(codes::INVALID_REQUEST, "not JSON-RPC 2.0"));
     }
@@ -935,10 +1081,10 @@ fn handle(
         if same_token(given, &hub.options.token) {
             *authenticated = true;
             hub.audit_event(connection, "authenticated", None);
-            return Ok(object([
+            return Ok(Some(object([
                 ("ok", boolean(true)),
                 ("access", text(hub.options.access.name())),
-            ]));
+            ])));
         }
         hub.audit_event(connection, "authentication refused", None);
         return Err(AgentError::new(codes::NOT_AUTHENTICATED, "wrong token"));
@@ -950,52 +1096,45 @@ fn handle(
         ));
     }
     match method {
-        "bridge.info" => return Ok(hub.info()),
+        "bridge.info" => return Ok(Some(hub.info())),
         "sessions" => {
-            return Ok(array(hub.sessions.iter().map(|s| text(&s.id))));
+            return Ok(Some(array(hub.sessions.iter().map(|s| text(&s.id)))));
         }
         "events.replay" => {
             let session = hub.session(params)?;
             let filter = event_filter(params)?;
-            let after = match params.and_then(|p| member(p, "after")).map(|n| &n.value) {
-                None | Some(Value::Null) => 0,
-                Some(Value::Number(n)) => n
-                    .parse::<u64>()
-                    .map_err(|_| AgentError::bad_params("after must be an event number"))?,
-                Some(_) => return Err(AgentError::bad_params("after must be an event number")),
-            };
-            let limit = match params.and_then(|p| member(p, "limit")).map(|n| &n.value) {
-                None | Some(Value::Null) => REPLAY_LIMIT,
-                Some(Value::Number(n)) => n
-                    .parse::<usize>()
-                    .map_err(|_| AgentError::bad_params("limit must be a count"))?
-                    .min(REPLAY_LIMIT),
-                Some(_) => return Err(AgentError::bad_params("limit must be a count")),
-            };
-            let (events, oldest) = replay(session, after, limit, &filter);
-            return Ok(object([
+            let after = number_member(params, "after")?.unwrap_or(0);
+            let limit = number_member(params, "limit")?
+                .and_then(|limit| usize::try_from(limit).ok())
+                .map_or(REPLAY_LIMIT, |limit| limit.clamp(1, REPLAY_LIMIT));
+            let heard = session.audience.heard();
+            let replay = heard.recent.replay(&session.id, after, limit, &filter);
+            return Ok(Some(object([
                 ("session", text(&session.id)),
-                ("oldest_kept", oldest.map_or_else(null, integer)),
-                ("events", array(events)),
-            ]));
+                ("epoch", integer(epoch())),
+                ("newest", integer(heard.recent.newest)),
+                ("missed", boolean(replay.missed)),
+                ("more", boolean(replay.more)),
+                ("events", array(replay.events)),
+            ])));
         }
         "events.subscribe" => {
             let session = hub.session(params)?;
-            let filter = event_filter(params)?;
-            session.audience.change(|subscribers| {
-                subscribers.retain(|s| s.connection != connection);
-                subscribers.push(Subscriber {
-                    connection,
-                    outlet: Arc::clone(outlet),
-                    filter,
-                });
-            });
-            return Ok(object([("session", text(&session.id))]));
+            let subscriber = Subscriber {
+                connection,
+                outlet: Arc::clone(outlet),
+                filter: event_filter(params)?,
+            };
+            let after = number_member(params, "after")?;
+            session
+                .audience
+                .subscribe(subscriber, after, member(request, "id"));
+            return Ok(None);
         }
         "events.unsubscribe" => {
             let session = hub.session(params)?;
             session.audience.leave(connection);
-            return Ok(object([("session", text(&session.id))]));
+            return Ok(Some(object([("session", text(&session.id))])));
         }
         _ => {}
     }
@@ -1056,7 +1195,7 @@ fn handle(
     if access > Access::Read {
         hub.audit_action(connection, &session.id, method, rest.as_ref(), &outcome);
     }
-    outcome
+    outcome.map(Some)
 }
 
 /// Carries `request` to the session thread and waits for its answer. A

@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use ac_host::json::{Node, Value};
 use ac_runtime::agent::{
-    Access, METHODS, Method, ParamKind, array, boolean, integer, null, object, text, to_line,
+    Access, EVENT_KINDS, EventFilter, METHODS, Method, ParamKind, array, boolean, integer,
+    kind_under, null, object, text, to_line,
 };
 
 use crate::agent_bridge::{BRIDGE_VARIABLE, TOKEN_VARIABLE};
@@ -35,6 +36,8 @@ pub(crate) const VERB: &str = "agent-mcp";
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Events kept for the `events` tool, of each of the two sorts.
 const KEPT_EVENTS: usize = 1000;
+/// The kind of the adapter's own event: the connection is back.
+const RECONNECTED: &str = "bridge.reconnected";
 /// How long a tool call waits for the bridge (longer than the bridge waits
 /// for its session, so the bridge's own words arrive).
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -43,7 +46,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const INSTRUCTIONS: &str = "Plays a character in a running OpenAC (Asheron's Call) client. \
     Look first: `state` (character, vitals, place, what is open), `objects`, `hostiles`, \
     `inventory`. Every action answers {ok, status, notice}: ok says it was taken, not that it is \
-    finished. How it ended shows in `events` and `state`. If ok is false the notice says why; \
+    finished. How it ended shows in `events` (attack_done, cast_done, use_completed, activation, \
+    navigation) and `state`. If ok is false the notice says why; \
     `busy` means try again in a moment. \
     To fight: `combat_mode` melee, missile or magic, `go_to` the creature for melee, then \
     `attack` or `cast`; watch `hostiles` for its health and `state` for yours. \
@@ -143,16 +147,17 @@ fn tools(access: Access) -> Node {
             ])
         })
         .collect();
+    let kinds: Vec<&str> = EVENT_KINDS.iter().map(|(kind, _)| *kind).collect();
     tools.push(object([
         ("name", text("events")),
         (
             "description",
             text(
-                "What happened in the sessions (chat, deaths, questions, portals, walks, vendors, \
-                 trades, finished uses), oldest first. Without `after`: the latest. With it: what \
-                 came after that number; pass the `last` of the answer before. `missed` true means \
-                 some were gone before they were read. Objects appearing and leaving are left out \
-                 unless `kinds` names object.",
+                "What happened in the sessions (hits, kills, deaths, tells, chat, questions, low \
+                 vitals, items, buffs, walks, trades, finished actions), oldest first. Without \
+                 `after`: the latest. With it: what came after that number; pass the `last` of \
+                 the answer before. `missed` true means some were gone before they were read. \
+                 Objects appearing and leaving are left out unless `kinds` names object.",
             ),
         ),
         ("annotations", object([("readOnlyHint", boolean(true))])),
@@ -178,10 +183,13 @@ fn tools(access: Access) -> Node {
                                 ("items", object([("type", text("string"))])),
                                 (
                                     "description",
-                                    text(
+                                    text(&format!(
                                         "Only these kinds; a name takes the kinds under it \
-                                         (object takes object.created).",
-                                    ),
+                                         (object takes object.created). object.updated and \
+                                         object.moved are heard only from the first time they \
+                                         are asked for. The kinds: {}.",
+                                        kinds.join(", ")
+                                    )),
                                 ),
                             ]),
                         ),
@@ -224,15 +232,10 @@ struct Wanted {
     session: Option<String>,
 }
 
-fn under(kind: &str, name: &str) -> bool {
-    kind.strip_prefix(name)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-}
-
 impl Kept {
     fn push(&mut self, event: Node) {
         self.last += 1;
-        let object = text_of(member(&event, "kind")).is_some_and(|kind| under(kind, "object"));
+        let object = text_of(member(&event, "kind")).is_some_and(|kind| kind_under(kind, "object"));
         let ring = if object {
             &mut self.objects
         } else {
@@ -249,7 +252,7 @@ impl Kept {
     /// There is a connection again after one was lost.
     fn reconnect(&mut self) {
         self.push(object([
-            ("kind", text("bridge.reconnected")),
+            ("kind", text(RECONNECTED)),
             (
                 "data",
                 object([(
@@ -270,7 +273,7 @@ impl Kept {
         let objects = wanted
             .kinds
             .iter()
-            .any(|name| under(name, "object"))
+            .any(|name| kind_under(name, "object"))
             .then_some(&self.objects);
         let rings = || std::iter::once(&self.others).chain(objects);
         let mut found: Vec<(u64, &Node)> = rings()
@@ -278,7 +281,7 @@ impl Kept {
             .filter(|(n, _)| after.is_none_or(|after| *n > after))
             .filter(|(_, event)| {
                 let kind = text_of(member(event, "kind")).unwrap_or_default();
-                wanted.kinds.is_empty() || wanted.kinds.iter().any(|name| under(kind, name))
+                wanted.kinds.is_empty() || wanted.kinds.iter().any(|name| kind_under(kind, name))
             })
             .filter(|(_, event)| {
                 wanted.session.is_none()
@@ -334,6 +337,7 @@ impl Link {
         address: &str,
         token: &str,
         kept: &Arc<Mutex<Kept>>,
+        object_updates: bool,
     ) -> Result<(Self, Access, Vec<String>), String> {
         let address = crate::agent_bridge::parse_address(address)?;
         let stream = TcpStream::connect(address)
@@ -383,7 +387,7 @@ impl Link {
             _ => Vec::new(),
         };
         for session in &sessions {
-            ask("events.subscribe", object([("session", text(session))]))?;
+            ask("events.subscribe", subscription(session, object_updates))?;
         }
         Ok((link, access, sessions))
     }
@@ -442,6 +446,14 @@ impl Link {
     }
 }
 
+/// What the adapter listens to a session with.
+fn subscription(session: &str, object_updates: bool) -> Node {
+    object([
+        ("session", text(session)),
+        ("object_updates", boolean(object_updates)),
+    ])
+}
+
 /// The adapter: the bridge it speaks to, connected or not, and the events
 /// heard so far.
 struct Adapter {
@@ -451,6 +463,11 @@ struct Adapter {
     /// What the bridge allowed when last connected.
     access: Option<Access>,
     kept: Arc<Mutex<Kept>>,
+    /// The sessions of the client last connected to.
+    sessions: Vec<String>,
+    /// Objects changing description or place are listened to: only once
+    /// they were asked for, as a crowd makes many a second.
+    object_updates: bool,
 }
 
 impl Adapter {
@@ -461,6 +478,8 @@ impl Adapter {
             link: None,
             access: None,
             kept: Arc::default(),
+            sessions: Vec::new(),
+            object_updates: false,
         }
     }
 
@@ -474,13 +493,18 @@ impl Adapter {
             self.link = None;
         }
         if self.link.is_none() {
-            let (link, access, sessions) = Link::connect(&self.address, &self.token, &self.kept)
-                .map_err(|why| {
-                    format!(
-                        "no connection to the OpenAC client ({why}). Start it with its agent \
-                         bridge on, then call again."
-                    )
-                })?;
+            let (link, access, sessions) = Link::connect(
+                &self.address,
+                &self.token,
+                &self.kept,
+                self.object_updates,
+            )
+            .map_err(|why| {
+                format!(
+                    "no connection to the OpenAC client ({why}). Start it with its agent bridge \
+                     on, then call again."
+                )
+            })?;
             errln!(
                 "openac agent-mcp: connected (access {}, sessions {})",
                 access.name(),
@@ -493,6 +517,7 @@ impl Adapter {
                     .reconnect();
             }
             self.access = Some(access);
+            self.sessions = sessions;
             self.link = Some(link);
         }
         Ok(self.link.as_mut().expect("connected above"))
@@ -511,8 +536,19 @@ impl Adapter {
         Err("the client's agent bridge closes the connection at once; nothing was done".into())
     }
 
-    fn events(&mut self, arguments: &Node) -> Node {
-        let trouble = self.link().err();
+    /// Listens to every object changing description or place from now on.
+    fn hear_object_updates(&mut self) -> Result<(), String> {
+        if !self.object_updates {
+            self.object_updates = true;
+            for session in self.sessions.clone() {
+                self.call("events.subscribe", &subscription(&session, true))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn events(&mut self, arguments: &Node) -> Result<Node, String> {
+        let mut trouble = self.link().err();
         let wanted = Wanted {
             after: number_of(member(arguments, "after")),
             max: number_of(member(arguments, "max"))
@@ -528,9 +564,15 @@ impl Adapter {
             },
             session: text_of(member(arguments, "session")).map(str::to_owned),
         };
+        let mut of_the_client = wanted.kinds.clone();
+        of_the_client.retain(|name| !kind_under(RECONNECTED, name));
+        let filter = EventFilter::new(of_the_client, false).map_err(|e| e.message)?;
+        if filter.wants_object_updates() {
+            trouble = trouble.or(self.hear_object_updates().err());
+        }
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let (picked, last, missed) = kept.pick(&wanted);
-        object([
+        Ok(object([
             ("connected", boolean(trouble.is_none())),
             ("notice", trouble.as_deref().map_or_else(null, text)),
             (
@@ -543,7 +585,7 @@ impl Adapter {
             ),
             ("last", integer(last)),
             ("missed", boolean(missed)),
-        ])
+        ]))
     }
 }
 
@@ -621,7 +663,10 @@ fn answer(adapter: &mut Adapter, request: &Node) -> Option<Node> {
                 .cloned()
                 .unwrap_or_else(|| object([]));
             Ok(if name == "events" {
-                tool_result(&to_line(&adapter.events(&arguments)), false)
+                match adapter.events(&arguments) {
+                    Ok(events) => tool_result(&to_line(&events), false),
+                    Err(error) => tool_result(&error, true),
+                }
             } else if let Some(method) = method_of(name) {
                 match adapter.call(method.name, &arguments) {
                     Ok(result) => tool_result(&to_line(&result), false),
@@ -807,7 +852,7 @@ mod tests {
             (vec![1, 2, 3, 4, 5, 6], 6, true)
         );
         // A kind is not the start of another's name.
-        assert!(under("object.created", "object") && !under("objective", "object"));
+        assert!(kind_under("object.created", "object") && !kind_under("objective", "object"));
     }
 
     #[test]
@@ -906,6 +951,68 @@ mod tests {
             assert!(lost.contains("may have done it"), "round {round}: {lost}");
             bridge.join().unwrap();
         }
+    }
+
+    #[test]
+    fn the_events_tool_takes_the_bridges_kinds_and_asks_for_moves_once_named() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut adapter = Adapter::new(&listener.local_addr().unwrap().to_string(), "t");
+        // A bridge that tells what it was asked to listen with.
+        let bridge = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut subscribed = Vec::new();
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                let request = ac_host::json::parse(line.as_bytes()).unwrap();
+                let result = match text_of(member(&request, "method")).unwrap() {
+                    "auth" => object([("access", text("act"))]),
+                    "sessions" => array([text("alpha")]),
+                    "events.subscribe" => {
+                        subscribed.push(to_line(member(&request, "params").unwrap()));
+                        null()
+                    }
+                    _ => null(),
+                };
+                let id = member(&request, "id").cloned().unwrap();
+                let reply = object([("id", id), ("result", result)]);
+                writeln!(writer, "{}", to_line(&reply)).unwrap();
+            }
+            subscribed
+        });
+        let mut events = |kinds: &str| {
+            ask(
+                &mut adapter,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"events","arguments":{{"kinds":{kinds}}}}}}}"#
+                ),
+            )
+        };
+        let refused = events(r#"["died","deaths"]"#);
+        assert!(
+            refused.contains(r#""isError":true"#) && refused.contains("no event kind deaths"),
+            "{refused}"
+        );
+        for kinds in [
+            r#"["died","bridge.reconnected"]"#,
+            r#"["object"]"#,
+            r#"["object.moved"]"#,
+            r#"["object.updated"]"#,
+        ] {
+            let answer = events(kinds);
+            assert!(
+                answer.contains(r#""isError":false"#) && answer.contains(r#"\"connected\":true"#),
+                "{kinds}: {answer}"
+            );
+        }
+        drop(adapter);
+        assert_eq!(
+            bridge.join().unwrap(),
+            [
+                r#"{"session":"alpha","object_updates":false}"#,
+                r#"{"session":"alpha","object_updates":true}"#,
+            ]
+        );
     }
 
     #[test]

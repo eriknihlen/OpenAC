@@ -301,12 +301,10 @@ wrong tokens close it, and so does a line that is no request, or no token
 within 5 seconds), then any method; `bridge.info` lists every method
 with its parameters and whether this bridge allows it, `sessions` the
 session ids (a request names one with `"session"` when the client runs
-several), and `events.subscribe` (`{"object_updates": true}` adds every
-object update and move) starts `event` notifications
-(`{"session", "seq", "t", "kind", "data"}`). Every action answers
-`{"ok", "status", "notice"}` with the client's own verdict (`started`,
-`sent`, `busy`, `refused`, ...) and why when it was not taken; its effect
-arrives as events and shows in `state`.
+several), and `events.subscribe` tells what happens (see Events below).
+Every action answers `{"ok", "status", "notice"}` with the client's own
+verdict (`started`, `sent`, `busy`, `refused`, ...) and why when it was not
+taken; its effect arrives as events and shows in `state`.
 
 A request the session does not take up within 5 seconds is answered with
 error `-32005` and "nothing was done", and is never carried out later. While
@@ -322,19 +320,54 @@ itself while the character's auto-repeat attack option is on.
 shows the open question, the server's (with its `context`) or the client's
 own (`context` null); `answer` without `context` answers it.
 
-Besides the client's own events (objects, portals, questions, walks, chat),
-the session compares its readings between passes and tells what changed:
-`level_up`, `experience_gained`, `no_experience` (ten minutes without),
-`stat_raised`, `skill_trained`, `vital_low` (below half, then a quarter) and
-`vital_recovered`, `item_gained` (with the open container it came from) and
-`item_lost`, `enchantment_gained`, `enchantment_expiring` (a minute left) and
-`enchantment_lost`, `contract_changed`, `teleported` (from, to) and `stuck`
-(a walk with no route, blocked, lost, or replanned three times).
-`bridge.info` lists every kind. `events.subscribe` and `events.replay` take
-`{"kinds": ["vital_low", "object"]}` to hear only those (a name takes the
-kinds under it). Each session keeps its last 2000 events: `events.replay`
-(`{"after": <seq>}`) answers those after a number, so an agent that
-reconnects misses nothing (`oldest_kept` says how far back they go).
+**Events.** `events.subscribe` starts `event` notifications
+(`{"session", "seq", "t", "kind", "data"}`); `bridge.info` lists every kind
+with its data members. `{"kinds": ["vital_low", "object"]}` asks for only
+those (a name takes the kinds under it: `object` takes `object.created`); a
+name that is no kind is refused. Objects changing description or place
+(`object.updated`, `object.moved`: many a second in a crowd) are told only to
+those who ask, with `{"object_updates": true}` or by naming one of them.
+
+Besides the client's own events (objects, portals, questions, walks, trades,
+finished uses), an agent is told:
+
+- **Talk:** `chat`, and `tell` for a tell, also sent as `chat` (`outgoing`
+  true for one the character sent).
+- **Fights,** from what the server says: `combat.hit` (`dealt` true for the
+  character's own; the other's `name`, `damage`, `damage_type`, `critical`,
+  and `damage_fraction`, the part of the full health of the one hit that it
+  took), `combat.evade`, `attack_done` and `cast_done` (`error` 0: it was
+  carried out), `kill` (the server's words to the killer) and `creature_died`
+  (any creature in view). Hits are melee and missile ones; the server words a
+  spell's damage in chat only.
+- **The character:** `level_up`, `experience_gained`, `no_experience` (ten
+  minutes without), `stat_raised`, `skill_trained`, `vital_low` (below half,
+  and below a quarter) and `vital_recovered` (60% or more again).
+- **Items:** `item_gained` (`from_container`: the corpse or chest it was in),
+  `item_lost`, and `item_count_changed` (`from`, `to`) when stacks are used
+  or added to; splitting and joining stacks is none of these.
+  `pack_nearly_full` at five free item slots.
+- **Enchantments:** `enchantment_gained`, `enchantment_refreshed` (cast
+  again), `enchantment_expiring` (a minute left, once for each casting that
+  lasts longer than that) and `enchantment_lost`. Cooldowns are not told.
+- **The rest:** `contract_changed` (a new stage, or it can be taken again),
+  `teleported` (`from`, `to`) and `stuck` (a walk with no route, blocked,
+  lost, or replanned three times).
+
+Events are kept from the start, whether or not anyone listens: the last 2000
+of objects (`object` and the kinds under it), and the last 2000 of everything
+else. Object updates are kept only while someone asks for them.
+
+- `events.subscribe` with `{"after": <seq>}` answers with the events since
+  that number and goes on with those that follow, none lost and none twice.
+  This is how an agent reconnects.
+- `events.replay` (`after`, `limit`, `kinds`, `object_updates`) answers those
+  after a number without subscribing; `more` true: ask again after the last.
+- `missed` true in either answer means that something asked for is no longer
+  kept, so read the state anew.
+- Both answers and `bridge.info` carry `epoch`, which is another number each
+  time the client starts, and `newest`, the number of the last event
+  (`bridge.info`: by session). Numbers from another `epoch` mean nothing.
 
 ```text
 {"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"<token>"}}
@@ -347,9 +380,10 @@ server on standard input and output (method dots become underscores, plus an
 `events` tool), for AI clients that start their tools as programs; it reads
 `OPENAC_AGENT_BRIDGE` and `OPENAC_AGENT_TOKEN` to reach the running client.
 The client may start after it, and end and start again: the adapter connects
-at the next tool call. `events` keeps the latest 1000 events, and the latest
-1000 of objects appearing and leaving apart from them (asked for with
-`"kinds": ["object"]`).
+at the next tool call. `events` takes the same kinds. It keeps the latest 1000
+events, and the latest 1000 of objects apart from them (asked for with
+`"kinds": ["object"]`); object updates are heard from the first time they are
+named.
 
 ## Diagnostics
 

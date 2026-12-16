@@ -465,11 +465,15 @@ fn entry() -> (SessionEntry, Receiver<SessionCommand>) {
         id: "alpha".into(),
         commands: commands.clone(),
         audience: Arc::new(Audience {
+            session: "alpha".into(),
             commands,
             feed: mpsc::channel().0,
-            heard: Mutex::default(),
+            // Asked already, as it is from the start.
+            heard: Mutex::new(Heard {
+                asked: Some(false),
+                ..Heard::default()
+            }),
         }),
-        recent: Recent::default(),
         actors: Mutex::default(),
     };
     (entry, read)
@@ -511,7 +515,9 @@ fn a_request_without_an_id_is_not_answered() {
     let audit = audit_path("notification");
     let (bridge, _listener) = bridge(Access::Read, 10, &audit);
     let mut client = authenticated(bridge.address);
-    writeln!(client.writer, r#"{{"jsonrpc":"2.0","method":"state"}}"#).unwrap();
+    for method in ["state", "events.subscribe"] {
+        writeln!(client.writer, r#"{{"jsonrpc":"2.0","method":"{method}"}}"#).unwrap();
+    }
     // The next line is the answer to the next request.
     writeln!(
         client.writer,
@@ -525,44 +531,224 @@ fn a_request_without_an_id_is_not_answered() {
     let _ = std::fs::remove_file(&audit);
 }
 
+/// Waits until the session's newest event is number `sequence`.
+fn until_newest(client: &mut Client, sequence: u64) {
+    let wanted = format!(r#""newest":{{"alpha":{sequence}}}"#);
+    for _ in 0..500 {
+        if to_line(&client.call("bridge.info", "{}")).contains(&wanted) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("event {sequence} never came");
+}
+
+fn derived(kind: &'static str) -> AgentFeed {
+    AgentFeed::Derived {
+        kind,
+        data: object([]),
+    }
+}
+
+fn object_change(kind: ac_plugin::abi::world::ObjectChangeKind) -> AgentFeed {
+    AgentFeed::Plugin(Box::new(ac_plugin::abi::Event::ObjectChanged(
+        ac_plugin::abi::world::ObjectChange {
+            object_id: 9,
+            kind,
+            ..Default::default()
+        },
+    )))
+}
+
+fn result(answer: &Node) -> &Node {
+    member(answer, "result").unwrap_or_else(|| panic!("{}", to_line(answer)))
+}
+
+/// The numbers of the events an answer lists.
+fn listed(answer: &Node) -> Vec<u64> {
+    let Value::Array(events) = &member(result(answer), "events").unwrap().value else {
+        panic!("{}", to_line(answer));
+    };
+    events.iter().map(sequence_of).collect()
+}
+
+fn sequence_of(event: &Node) -> u64 {
+    to_line(member(event, "seq").unwrap()).parse().unwrap()
+}
+
+fn flag(answer: &Node, name: &str) -> bool {
+    bool_member(Some(result(answer)), name).unwrap()
+}
+
 #[test]
-fn a_reconnecting_agent_replays_what_it_missed_and_filters_by_kind() {
+fn a_reconnecting_agent_replays_what_it_missed() {
     let audit = audit_path("replay");
     let (bridge, listener) = bridge(Access::Read, 10, &audit);
     let feed = heard(&listener).unwrap().feed;
-    // Nobody listens yet: the events are kept all the same.
+    let mut client = authenticated(bridge.address);
+    // Nobody listens: the events are kept all the same.
     feed.send(AgentFeed::Status("first".into())).unwrap();
-    feed.send(AgentFeed::Derived {
-        kind: "level_up",
-        data: object([("from", integer(4)), ("to", integer(5))]),
-    })
-    .unwrap();
+    feed.send(derived("level_up")).unwrap();
     feed.send(AgentFeed::Status("third".into())).unwrap();
-    let mut client = Client::connect(bridge.address);
-    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
-    let mut line = String::new();
-    for _ in 0..50 {
-        line = to_line(&client.call("events.replay", "{}"));
-        if line.contains("third") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    until_newest(&mut client, 3);
+    let all = client.call("events.replay", "{}");
+    assert_eq!(listed(&all), [1, 2, 3]);
+    assert!(!flag(&all, "missed") && !flag(&all, "more"));
+    assert_eq!(
+        listed(&client.call("events.replay", r#"{"after":1}"#)),
+        [2, 3]
+    );
+    let page = client.call("events.replay", r#"{"after":1,"limit":1}"#);
+    assert_eq!(listed(&page), [2]);
+    assert!(flag(&page, "more"));
+    assert_eq!(
+        listed(&client.call("events.replay", r#"{"kinds":["level_up"]}"#)),
+        [2]
+    );
+    // A number this run never gave: what came before it is unknown.
+    let other = client.call("events.replay", r#"{"after":900}"#);
+    assert_eq!(listed(&other), [1, 2, 3]);
+    assert!(flag(&other, "missed"));
+    for bad in [
+        r#"{"kinds":"level_up"}"#,
+        r#"{"after":-1}"#,
+        r#"{"after":"1"}"#,
+    ] {
+        let answer = client.call("events.replay", bad);
+        assert_eq!(error_code(&answer), Some(codes::BAD_PARAMS), "{bad}");
     }
-    assert!(line.contains(r#""oldest_kept":1"#), "{line}");
-    assert!(
-        line.contains("first") && line.contains("level_up"),
-        "{line}"
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn every_answer_about_events_says_which_run_and_how_far_it_is() {
+    let audit = audit_path("epoch");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let feed = heard(&listener).unwrap().feed;
+    let mut client = authenticated(bridge.address);
+    feed.send(AgentFeed::Status("one".into())).unwrap();
+    until_newest(&mut client, 1);
+    let info = to_line(result(&client.call("bridge.info", "{}")));
+    let run = format!(r#""epoch":{}"#, epoch());
+    assert!(epoch() > 1_700_000_000_000, "{run}");
+    assert!(info.contains(&run), "{info}");
+    for method in ["events.replay", "events.subscribe"] {
+        let answer = to_line(result(&client.call(method, "{}")));
+        assert!(
+            answer.contains(&format!(r#"{run},"newest":1,"missed":false"#)),
+            "{method}: {answer}"
+        );
+    }
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn what_no_agent_is_told_takes_no_number() {
+    use ac_plugin::abi::world::ObjectChangeKind;
+    let audit = audit_path("numbers");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let feed = heard(&listener).unwrap().feed;
+    let mut client = authenticated(bridge.address);
+    feed.send(AgentFeed::Plugin(Box::new(
+        ac_plugin::abi::Event::WindowAttached(true),
+    )))
+    .unwrap();
+    // A move still on its way when the last who wanted moves left.
+    feed.send(object_change(ObjectChangeKind::Moved)).unwrap();
+    feed.send(AgentFeed::Status("told".into())).unwrap();
+    until_newest(&mut client, 1);
+    assert_eq!(listed(&client.call("events.replay", "{}")), [1]);
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn a_crowd_pushes_out_no_death_and_what_is_gone_is_said() {
+    use ac_plugin::abi::world::ObjectChangeKind;
+    let mut recent = Recent::default();
+    recent.keep(
+        0,
+        "object.appraised",
+        object_change(ObjectChangeKind::IdentReceived),
     );
-    let after = to_line(&client.call("events.replay", r#"{"after":1}"#));
-    assert!(
-        !after.contains("first") && after.contains("third"),
-        "{after}"
-    );
-    let levels = to_line(&client.call("events.replay", r#"{"kinds":["level_up"]}"#));
-    assert!(levels.contains(r#""to":5"#), "{levels}");
-    assert!(!levels.contains("third"), "{levels}");
-    let bad = to_line(&client.call("events.replay", r#"{"kinds":"level_up"}"#));
-    assert!(bad.contains("-32602"), "{bad}");
+    recent.keep(0, "level_up", derived("level_up"));
+    for _ in 0..REPLAY_KEPT {
+        recent.keep(
+            0,
+            "object.created",
+            object_change(ObjectChangeKind::Created),
+        );
+    }
+    recent.keep(0, "stuck", derived("stuck"));
+    let replay = |after, kinds: &[&str]| {
+        let kinds = kinds.iter().map(|k| (*k).to_owned()).collect();
+        let filter = EventFilter::new(kinds, false).unwrap();
+        let replay = recent.replay("alpha", after, usize::MAX, &filter);
+        let numbers: Vec<u64> = replay.events.iter().map(sequence_of).collect();
+        (numbers, replay.missed)
+    };
+    let last = u64::try_from(REPLAY_KEPT).unwrap() + 3;
+    // Both sorts, in the order they came; the first one is gone.
+    assert_eq!(replay(0, &[]), ((2..=last).collect(), true));
+    assert!(!replay(1, &[]).1, "it was read before");
+    // Nothing of these kinds is gone.
+    assert_eq!(replay(0, &["level_up", "stuck"]), (vec![2, last], false));
+    assert!(!replay(0, &["object.created"]).1);
+    assert!(replay(0, &["object"]).1);
+}
+
+/// Events come all the while an agent subscribes with the last number it
+/// knows: what its answer lists and what it is sent after it are one row
+/// without a gap or a repeat, and the answer comes first.
+#[test]
+fn subscribing_after_a_number_loses_and_repeats_nothing() {
+    const EVENTS: u64 = 1500;
+    let audit = audit_path("after");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    let feed = heard(&listener).unwrap().feed;
+    let feeder = std::thread::spawn(move || {
+        for n in 0..EVENTS {
+            feed.send(AgentFeed::Status(n.to_string())).unwrap();
+            if n % 16 == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    let mut client = authenticated(bridge.address);
+    let mut after = 0;
+    for round in 0..20 {
+        writeln!(
+            client.writer,
+            r#"{{"jsonrpc":"2.0","id":"s{round}","method":"events.subscribe","params":{{"after":{after}}}}}"#
+        )
+        .unwrap();
+        // Until the answer: what the last subscription still sends.
+        let answer = loop {
+            let line = client.line();
+            if member(&line, "id").is_some() {
+                break line;
+            }
+        };
+        assert!(!flag(&answer, "missed"));
+        let numbers = listed(&answer);
+        let newest = to_line(member(result(&answer), "newest").unwrap());
+        let newest: u64 = newest.parse().unwrap();
+        assert_eq!(numbers, (after + 1..=newest).collect::<Vec<_>>());
+        after = newest;
+        for _ in 0..3 {
+            if after == EVENTS {
+                break;
+            }
+            let event = client.line();
+            after += 1;
+            assert_eq!(sequence_of(member(&event, "params").unwrap()), after);
+        }
+    }
+    while after < EVENTS {
+        let event = client.line();
+        after += 1;
+        assert_eq!(sequence_of(member(&event, "params").unwrap()), after);
+    }
+    feeder.join().unwrap();
     let _ = std::fs::remove_file(&audit);
 }
 
@@ -571,18 +757,42 @@ fn a_kind_list_keeps_a_subscriber_to_those_kinds() {
     let audit = audit_path("kinds");
     let (bridge, listener) = bridge(Access::Read, 10, &audit);
     let feed = heard(&listener).unwrap().feed;
-    let mut client = Client::connect(bridge.address);
-    client.call("auth", &format!(r#"{{"token":"{TOKEN}"}}"#));
+    let mut client = authenticated(bridge.address);
     client.call("events.subscribe", r#"{"kinds":["vital_low"]}"#);
     feed.send(AgentFeed::Status("not this".into())).unwrap();
-    feed.send(AgentFeed::Derived {
-        kind: "vital_low",
-        data: object([("vital", text("health"))]),
-    })
-    .unwrap();
+    feed.send(derived("vital_low")).unwrap();
     let line = to_line(&client.line());
     assert!(line.contains(r#""kind":"vital_low""#), "{line}");
     let info = to_line(&client.call("bridge.info", "{}"));
-    assert!(info.contains(r#""kind":"teleported""#), "{info}");
+    assert!(info.contains(r#""kind":"combat.hit""#), "{info}");
+    // A misspelled kind is refused by its name, and changes nothing.
+    let refused = client.call("events.subscribe", r#"{"kinds":["chat","vital_lost"]}"#);
+    assert_eq!(error_code(&refused), Some(codes::BAD_PARAMS));
+    assert!(to_line(&refused).contains("vital_lost"));
+    feed.send(AgentFeed::Status("nor this".into())).unwrap();
+    feed.send(derived("vital_low")).unwrap();
+    let line = to_line(&client.line());
+    assert!(line.contains(r#""kind":"vital_low""#), "{line}");
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[test]
+fn naming_object_moves_is_asking_for_them() {
+    use ac_plugin::abi::world::ObjectChangeKind;
+    let audit = audit_path("moves");
+    let (bridge, listener) = bridge(Access::Read, 10, &audit);
+    assert!(!heard(&listener).unwrap().object_updates);
+    let mut client = authenticated(bridge.address);
+    client.call("events.subscribe", r#"{"kinds":["object.moved"]}"#);
+    let ear = heard(&listener).unwrap();
+    assert!(ear.object_updates);
+    ear.feed
+        .send(object_change(ObjectChangeKind::Updated))
+        .unwrap();
+    ear.feed
+        .send(object_change(ObjectChangeKind::Moved))
+        .unwrap();
+    let line = to_line(&client.line());
+    assert!(line.contains(r#""kind":"object.moved""#), "{line}");
     let _ = std::fs::remove_file(&audit);
 }
