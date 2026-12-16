@@ -347,6 +347,13 @@ pub enum AgentRequest {
         /// How close counts as there, metres.
         arrival: f32,
     },
+    /// Walk onto the top of an object (a platform, a crate, a bridge).
+    StandOn {
+        /// The object.
+        object: u32,
+        /// How close counts as there, metres.
+        arrival: f32,
+    },
     /// Follow a player at a distance (metres).
     Follow {
         /// The player.
@@ -855,6 +862,20 @@ pub const METHODS: &[Method] = &[
         )],
     },
     Method {
+        name: "stand_on",
+        access: Access::Act,
+        doc: "Walk onto the top of an object (a platform, a crate, a bridge), as /nav stand on does.",
+        params: &[
+            param("id", ParamKind::Id, true, "The object."),
+            param(
+                "arrival",
+                ParamKind::Number,
+                false,
+                "How close counts as there, metres; default 1.",
+            ),
+        ],
+    },
+    Method {
         name: "follow",
         access: Access::Act,
         doc: "Follow a player.",
@@ -1277,6 +1298,10 @@ impl AgentRequest {
                 };
                 Self::GoTo { target, arrival }
             }
+            "stand_on" => Self::StandOn {
+                object: p.required_id("id")?,
+                arrival: p.distance("arrival", 1.0)?,
+            },
             "follow" => Self::Follow {
                 player: p.required_id("id")?,
                 distance: p.distance("distance", 3.0)?,
@@ -1719,6 +1744,10 @@ pub const EVENT_KINDS: &[(&str, &str)] = &[
         "A walk failed (no route, blocked, lost) or replanned three times.",
     ),
     (
+        "walk",
+        "A walk (go_to, stand_on, a route's leg, a plugin's or the player's) ended: arrived, no route, blocked, lost, stopped; with its owner.",
+    ),
+    (
         "route",
         "A route moved on: started, a leg began (with the leg), arrived, failed (why) or stopped.",
     ),
@@ -1992,6 +2021,24 @@ mod tests {
         assert_eq!(
             parse("face", r#"{"heading":-90}"#).unwrap(),
             AgentRequest::Face(270.0)
+        );
+    }
+
+    #[test]
+    fn stand_on_takes_an_object() {
+        assert_eq!(
+            parse("stand_on", r#"{"id":9}"#).unwrap(),
+            AgentRequest::StandOn {
+                object: 9,
+                arrival: 1.0
+            }
+        );
+        assert_eq!(parse("stand_on", "{}").unwrap_err().code, codes::BAD_PARAMS);
+        assert_eq!(
+            parse("stand_on", r#"{"id":9,"arrival":-1}"#)
+                .unwrap_err()
+                .code,
+            codes::BAD_PARAMS
         );
     }
 

@@ -250,7 +250,7 @@ fn a_route_leg_that_cannot_be_taken_fails_with_the_reason_and_a_stuck_event() {
             }],
             seconds: 3.0,
         };
-        let mut run = super::agent_route_run::RouteRun::new(route, "Somewhere".into(), 2.0, 120.0);
+        let mut run = super::agent_route_run::RouteRun::new(route, "Somewhere".into(), 2.0);
         let mut out = Vec::new();
         let outcome = run.tick(b, std::time::Duration::from_secs(1), &mut out);
         assert!(
