@@ -20,13 +20,14 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use ac_agent_wire::{AGENT_FILE_NAME, AgentFile};
-use ac_host::json::{Member, Node, Value};
+use ac_host::json::{Node, Value};
 use ac_host::{PathOverrides, PathSet, SystemPlatform};
-use ac_runtime::agent::{Access, array, boolean, object, text, to_line};
+use ac_runtime::agent::{Access, array, object, text, to_line};
 
 use super::{
     Adapter, EVENTS_TOOL, Ears, Failure, INSTRUCTIONS, Input, Link, Results, Served, VERB,
-    WAIT_TOOL, listing, member, method_of, serve, text_of, told, tools, wanted,
+    WAIT_TOOL, events_params, listing, member, method_of, serve, text_of, told, tool, tools,
+    wanted,
 };
 use crate::stdio::errln;
 
@@ -37,6 +38,9 @@ const LAUNCHER_TOKEN_VARIABLE: &str = "OPENAC_LAUNCHER_TOKEN";
 /// How long the launcher may take to answer: starting a client and looking
 /// a plugin up take a while.
 const LAUNCHER_PATIENCE: Duration = Duration::from_secs(90);
+
+/// The parameter that says which client a game tool is for.
+const CLIENT: (&str, &str) = ("client", "<server>/<account>, when several run.");
 
 /// What every launcher tool's name starts with.
 const PREFIX: &str = "launcher_";
@@ -53,15 +57,14 @@ const NOT_OFFERED: &[&str] = &[
     "client.connect",
 ];
 
-const FLEET_INSTRUCTIONS: &str = "Uses the OpenAC launcher (Asheron's Call) and plays in the game \
-    clients it starts. First `launcher_clients`: every saved account as a client \
-    <server>/<account>, running or not. `launcher_client_start` starts one, \
-    `launcher_client_stop` logs it out; long work answers an operation, whose end comes as \
-    `operation.finished` in `launcher_events` and in `launcher_operations`. Every other tool \
-    plays in one client: name it with `client` (it may be left out while only one runs); the \
-    answer is `{client, result}` and says which one it was. What \
-    cannot be undone, and what a plugin may do, the launcher asks about first: show the answer \
-    to your user and call again only when they agree. In a client: ";
+/// Before [`INSTRUCTIONS`], for the launcher and all its clients.
+const FLEET_INSTRUCTIONS: &str = "Runs the OpenAC launcher (Asheron's Call) and plays in the \
+    clients it starts. First `launcher_clients`: each saved account is a client \
+    <server>/<account>. `launcher_client_start` starts one, `launcher_client_stop` logs it out; \
+    long work ends as operation.finished in `launcher_events`. All other tools play in one \
+    client, named with `client` (needless while only one runs), and answer {client, result}; \
+    you can wait in one and play in another. Before what cannot be undone the launcher says \
+    what it would do: show your user, and repeat only if they agree. In a client: ";
 
 /// Where the launcher's bridge is found.
 enum Place {
@@ -147,22 +150,6 @@ fn is_true(node: Option<&Node>) -> bool {
     matches!(node.map(|node| &node.value), Some(Value::Bool(true)))
 }
 
-fn tool(name: &str, doc: &str, reads: bool, properties: Node, required: Node) -> Node {
-    object([
-        ("name", text(name)),
-        ("description", text(doc)),
-        ("annotations", object([("readOnlyHint", boolean(reads))])),
-        (
-            "inputSchema",
-            object([
-                ("type", text("object")),
-                ("properties", properties),
-                ("required", required),
-            ]),
-        ),
-    ])
-}
-
 /// The tools for the methods `info` lists and allows.
 fn launcher_tools(info: &Node) -> Vec<LauncherTool> {
     items(member(info, "methods"))
@@ -186,53 +173,14 @@ fn launcher_tools(info: &Node) -> Vec<LauncherTool> {
                     &launcher_tool_name(name),
                     text_of(member(method, "doc")).unwrap_or_default(),
                     text_of(member(method, "access")) == Some("read"),
-                    object(names(false).map(|(name, param)| (name, parameter(param)))),
+                    names(false)
+                        .map(|(name, param)| (name, parameter(param)))
+                        .collect(),
                     array(names(true).map(|(name, _)| text(name))),
                 ),
             })
         })
         .collect()
-}
-
-/// `node` with its member `name` changed by `change`.
-fn change_member(node: &mut Node, name: &str, change: impl FnOnce(&mut Node)) {
-    if let Value::Object(members) = &mut node.value
-        && let Some(member) = members.iter_mut().find(|m| m.name == name)
-    {
-        change(&mut member.value);
-    }
-}
-
-/// The game's tools, each with the client it is for. A client of the
-/// launcher's runs one session, so there is none to name.
-fn game_tools(access: Access) -> Vec<Node> {
-    let client = object([
-        ("type", text("string")),
-        (
-            "description",
-            text(
-                "Which game client, <server>/<account> as launcher_clients lists it; leave it \
-                 out while only one runs.",
-            ),
-        ),
-    ]);
-    let Value::Array(mut all) = tools(access).value else {
-        return Vec::new();
-    };
-    for tool in &mut all {
-        change_member(tool, "inputSchema", |schema| {
-            change_member(schema, "properties", |properties| {
-                if let Value::Object(members) = &mut properties.value {
-                    members.retain(|m| m.name != "session");
-                    members.push(Member {
-                        value: client.clone(),
-                        ..Member::made("client", Value::Null)
-                    });
-                }
-            });
-        });
-    }
-    all
 }
 
 /// `arguments` without `client`, which is for this adapter.
@@ -357,37 +305,22 @@ impl Fleet {
                 "Whether the launcher is there, and what it is doing. The launcher's other tools \
                  are listed once it is found.",
                 true,
-                object([]),
+                Vec::new(),
                 array([]),
             ));
         }
-        let game = game_tools(self.game_access);
-        // The events tool is the game's, over the launcher's own events.
-        if let Some(events) = game
-            .iter()
-            .find(|tool| text_of(member(tool, "name")) == Some("events"))
-        {
-            let mut events = events.clone();
-            change_member(&mut events, "name", |name| {
-                *name = text(LAUNCHER_EVENTS_TOOL)
-            });
-            change_member(&mut events, "description", |doc| {
-                *doc = text(
-                    "What happened in the launcher, oldest first: client.changed (a row), \
-                     client.removed, operation.finished. Without `after`: the latest. With it: \
-                     what came after that number; pass the `last` of the answer before.",
-                );
-            });
-            change_member(&mut events, "inputSchema", |schema| {
-                change_member(schema, "properties", |properties| {
-                    if let Value::Object(members) = &mut properties.value {
-                        members.retain(|m| m.name != "client");
-                    }
-                });
-            });
-            all.push(events);
-        }
-        all.extend(game);
+        all.push(tool(
+            LAUNCHER_EVENTS_TOOL,
+            "What happened in the launcher, as `events` tells what happened in a client.",
+            true,
+            events_params(
+                "Only these: client.changed (a row), client.removed, operation.finished.",
+            ),
+            array([]),
+        ));
+        // A client of the launcher's runs one session: there is none to
+        // name.
+        all.extend(tools(self.game_access, CLIENT));
         array(all)
     }
 
@@ -455,7 +388,11 @@ impl Fleet {
         if name == LAUNCHER_EVENTS_TOOL {
             let trouble = self.launcher().err();
             let wanted = wanted(arguments)?;
-            return Ok(listing(&self.ears.kept().pick(&wanted), trouble.as_deref()));
+            return Ok(listing(
+                &self.ears.kept().pick(&wanted),
+                false,
+                trouble.as_deref(),
+            ));
         }
         // Connecting says which tools there are.
         self.launcher()?;
@@ -488,7 +425,11 @@ impl Fleet {
                 Ok(wanted) => wanted,
                 Err(why) => return Some(Err(why)),
             };
-            return Some(Ok(listing(&ended.ears.kept().pick(&wanted), Some(&why))));
+            return Some(Ok(listing(
+                &ended.ears.kept().pick(&wanted),
+                false,
+                Some(&why),
+            )));
         }
         self.clients.get_mut(id)?.used(call, name, &arguments)
     }

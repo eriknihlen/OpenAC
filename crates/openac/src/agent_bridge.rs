@@ -64,12 +64,13 @@ pub(crate) const BUDGET_VARIABLE: &str = "OPENAC_AGENT_ACTIONS_PER_MINUTE";
 /// Actions a minute when the setting is left out.
 const DEFAULT_BUDGET: u32 = 120;
 /// How long a request waits for its session to take it up.
-const ANSWER_PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const ANSWER_PATIENCE: Duration = Duration::from_secs(5);
 /// How long more it waits once the session has taken it up.
 const TAKEN_PATIENCE: Duration = Duration::from_secs(3);
 /// The same for a call of a plugin's service: the plugin is stopped at its
 /// own deadline, and that is worth hearing.
-const SERVICE_PATIENCE: Duration = ac_plugin::CALL_DEADLINE.saturating_add(TAKEN_PATIENCE);
+pub(crate) const SERVICE_PATIENCE: Duration =
+    ac_plugin::CALL_DEADLINE.saturating_add(TAKEN_PATIENCE);
 /// The bridge's own protocol version, beside the request vocabulary's.
 const BRIDGE_VERSION: u32 = 1;
 /// Events kept per session for a replay: this many of objects, and as many

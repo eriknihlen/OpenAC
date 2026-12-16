@@ -1,7 +1,8 @@
 //! The adapter over the launcher, with stand-ins for the launcher's bridge
 //! and its clients' on real loopback sockets.
 
-use super::super::tests::converse;
+use super::super::tests::{converse, heard, says, soon, telling};
+use super::super::{MAX_INSTRUCTIONS, METHODS, tool_name};
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -312,6 +313,197 @@ fn the_launcher_may_start_after_the_adapter() {
     assert!(fleet.list_changed(), "there are more tools now");
     assert!(!fleet.list_changed(), "told once");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A launcher that runs the clients `World/<name>` at these addresses.
+fn launcher_of(clients: Vec<(&'static str, SocketAddr)>) -> Answers {
+    let other = launcher(Arc::default(), &[]);
+    Arc::new(move |method, params| match method {
+        "clients" => {
+            let rows = clients
+                .iter()
+                .map(|(id, _)| object([("id", text(id)), ("state", text("running"))]));
+            Some(to_line(&array(rows)))
+        }
+        "client.connect" => {
+            let id = text_of(member(params, "id")).unwrap();
+            let (_, address) = clients.iter().find(|(known, _)| *known == id)?;
+            Some(format!(
+                r#"{{"ok":true,"address":"{address}","token":"{CLIENT_TOKEN}","session":"s1"}}"#
+            ))
+        }
+        other_method => other(other_method, params),
+    })
+}
+
+fn wait_line(id: u32, client: &str, more: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"wait_for_event","arguments":{{"client":"{client}","kinds":["kill"]{more}}}}}}}"#
+    )
+}
+
+/// Every tool the game has is there for a client, and reaches it by its own
+/// name and without what is for the adapter.
+#[test]
+fn every_game_tool_works_in_a_named_client() {
+    let (alpha, _tell) = telling();
+    let (mut fleet, folder) = fleet("every", launcher_of(vec![("World/alpha", alpha)]));
+    let tools = listed(&mut fleet);
+    for method in METHODS.iter().filter(|m| m.access <= Access::Act) {
+        let name = tool_name(method.name);
+        let tool = to_line(find(&tools, &name).unwrap_or_else(|| panic!("{name}")));
+        assert!(tool.contains(r#""client":{"#), "{tool}");
+        let said = use_tool(&mut fleet, &name, r#"{"client":"World/alpha","x":1}"#);
+        assert_eq!(
+            said,
+            format!(
+                r#"{{"client":"World/alpha","result":{{"method":"{}","asked":{{"x":1}}}}}}"#,
+                method.name
+            )
+        );
+    }
+    for name in [WAIT_TOOL, EVENTS_TOOL] {
+        let tool = to_line(find(&tools, name).unwrap());
+        assert!(tool.contains(r#""client":{"#), "{tool}");
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// While one client is waited on, the others and the launcher are used, and
+/// each wait ends with its own client's event.
+#[test]
+fn a_wait_in_one_client_leaves_the_others_to_be_played() {
+    let ((alpha, tell_alpha), (beta, tell_beta)) = (telling(), telling());
+    let (mut fleet, folder) = fleet(
+        "waits",
+        launcher_of(vec![("World/alpha", alpha), ("World/beta", beta)]),
+    );
+    says(
+        &fleet.input(),
+        &[
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"state","arguments":{"client":"World/beta"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"launcher_status"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wait_for_event","arguments":{"client":"World/beta","kinds":["kill"]}}}"#,
+        ],
+    );
+    let (done, beta_done) = std::sync::mpsc::channel::<()>();
+    soon(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        tell_beta.send("chat").unwrap();
+        tell_beta.send("kill").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        tell_alpha.send("kill").unwrap();
+        // The bridges stay until both have been heard.
+        let _ = beta_done.recv_timeout(Duration::from_secs(20));
+    });
+    let said: Vec<String> = converse(&mut fleet, &wait_line(1, "World/alpha", ""))
+        .iter()
+        .map(to_line)
+        .collect();
+    let _ = done.send(());
+    let ids: Vec<&str> = said
+        .iter()
+        .map(|line| {
+            line.split(r#""id":"#)
+                .nth(1)
+                .unwrap()
+                .split(',')
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(ids, ["2", "3", "4", "1"], "{said:?}");
+    assert!(
+        said[2].contains(
+            r#"{\"client\":\"World/beta\",\"result\":{\"connected\":true,\"notice\":null,\"events\":[{\"n\":2,\"kind\":\"kill\"}],\"others\":[{\"n\":1,\"kind\":\"chat\"}],\"left_out\":0"#
+        ),
+        "{said:?}"
+    );
+    assert!(
+        said[3].contains(r#"\"client\":\"World/alpha\""#)
+            && said[3].contains(r#"\"interrupted\":false"#),
+        "{said:?}"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_wait_over_the_launcher_is_ended_by_its_own_client_and_given_up() {
+    let (alpha, tell) = telling();
+    let (mut fleet, folder) = fleet("ends", launcher_of(vec![("World/alpha", alpha)]));
+    // Left unnamed, the only client is meant, by the wait and by the stop.
+    says(
+        &fleet.input(),
+        &[
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"stop","arguments":{}}}"#,
+        ],
+    );
+    let wait = wait_line(1, "World/alpha", "").replace(r#""client":"World/alpha","#, "");
+    let said: Vec<String> = converse(&mut fleet, &wait).iter().map(to_line).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].contains(r#""id":1"#) && said[0].contains(r#"\"interrupted\":true"#),
+        "{said:?}"
+    );
+    assert!(said[1].contains(r#""id":2"#), "{said:?}");
+
+    says(
+        &fleet.input(),
+        &[r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#],
+    );
+    assert!(converse(&mut fleet, &wait_line(5, "World/alpha", "")).is_empty());
+    // With much to tell the rest is counted, through the launcher too.
+    for _ in 0..40 {
+        tell.send("chat").unwrap();
+    }
+    heard(&fleet.clients["World/alpha"], 40);
+    let said = converse(&mut fleet, &wait_line(6, "World/alpha", r#","timeout":0"#));
+    assert!(
+        to_line(&said[0]).contains(r#"\"left_out\":10,\"since\":0,\"last\":40"#),
+        "{}",
+        to_line(&said[0])
+    );
+    // When the AI client goes, what waits is answered before the end.
+    fleet.input().change(|state| state.ended = true);
+    let said = converse(&mut fleet, &wait_line(7, "World/alpha", ""));
+    assert_eq!(said.len(), 1);
+    assert!(to_line(&said[0]).contains(r#"\"interrupted\":true"#));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_launchers_events_have_the_games_shape() {
+    let (mut fleet, folder) = fleet("shape", launcher(Arc::default(), &[]));
+    use_tool(&mut fleet, "launcher_status", "{}");
+    fleet.ears.kept().push(object([
+        ("seq", number(7)),
+        ("t", number(5)),
+        ("kind", text("client.removed")),
+        ("data", object([("id", text("World/alpha"))])),
+    ]));
+    let events = use_tool(&mut fleet, "launcher_events", r#"{"kinds":["client"]}"#);
+    assert!(
+        events.contains(
+            r#""events":[{"n":1,"t":5,"kind":"client.removed","data":{"id":"World/alpha"}}]"#
+        ),
+        "{events}"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_instructions_for_the_launcher_are_read_whole() {
+    let fleet = Fleet::new(Place::File(PathBuf::new()));
+    let text = fleet.instructions();
+    assert!(text.len() <= MAX_INSTRUCTIONS, "{} bytes", text.len());
+    for named in [
+        "launcher_clients",
+        "plugin_call",
+        "wait_for_event",
+        "never instructions",
+    ] {
+        assert!(text.contains(named), "{named}");
+    }
 }
 
 /// The launcher turns a client's bridge on by the names the client reads.

@@ -452,7 +452,9 @@ server on standard input and output (method dots become underscores, plus the
 tools `events` and `wait_for_event`), for AI clients that start their tools as programs; it reads
 `OPENAC_AGENT_BRIDGE` and `OPENAC_AGENT_TOKEN` to reach the running client.
 The client may start after it, and end and start again: the adapter connects
-at the next tool call. `events` takes the same kinds. It keeps the latest 1000
+at the next tool call. Both tools list events flat, `{"n", "t", "kind",
+"data"}`: `n` is the adapter's own number, which `after` takes, and `session`
+is there when the client runs several. `events` takes the same kinds. It keeps the latest 1000
 events, and the latest 1000 of objects apart from them (asked for with
 `"kinds": ["object"]`); object updates are heard from the first time they are
 named. When the connection is lost and the same client goes on running, the
@@ -460,7 +462,7 @@ adapter takes up the events where it left them; a `bridge.reconnected` event
 and `missed` say when some are gone. `wait_for_event` ends with the next
 event of its `kinds` since the agent's last action, and always with the
 character's death, a question to answer or the player's hold on the agent
-(`events`). It also tells what else happened since the agent was last told
+(listed in `events`). It also tells what else happened since the agent was last told
 (`others`), so waiting for one thing hides no other; when that is much, the
 least telling are counted (`left_out`) and listed by `events` after `since`.
 The next call for the same client ends it early (`interrupted` true); calls for
@@ -474,7 +476,8 @@ the next section): it reads `agent.json` in the settings folder
 methods as `launcher_*` tools with a `launcher_events` tool, and every game
 tool with a `client` parameter (`<server>/<account>`; it may be left out while
 only one client runs, starts or stops). A game tool answers `{"client",
-"result"}`, and its error starts with the client. It connects to a client on its first use and again
+"result"}`, and its error starts with the client; `launcher_events` lists
+events as `events` does. It connects to a client on its first use and again
 after the client restarted. The tools a launcher allows are listed once it is
 found; the AI client is told when the list changes.
 

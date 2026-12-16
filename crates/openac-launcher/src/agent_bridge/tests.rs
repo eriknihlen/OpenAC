@@ -851,6 +851,9 @@ fn bridge_info_is_enough_to_offer_every_method() {
     assert_eq!(text_at(result, &["client_access"]), Some("act"));
     let listed = at(result, &["methods"]).unwrap();
     assert_eq!(items(listed).len(), methods::METHODS.len());
+    // An AI reads all of it in every conversation, beside the game's tools.
+    let size = to_line(listed).len();
+    assert!(size <= 20 * 1024, "{size} bytes");
     let install = named(listed, "name", "plugin.install");
     assert_eq!(bool_at(install, &["allowed"]), Some(false));
     let params = at(install, &["params"]).unwrap();
