@@ -12,6 +12,36 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.26 (2026-12-16)
+
+- Let an AI play: an AI on your computer, such as Claude Code, can start
+  your clients and play in them. It is off until you tick **Allow AI agent**
+  in the launcher's settings, you choose how much it may do, nothing outside
+  your computer can reach it, and every action it takes is written to a file.
+  Check your server's rules first. How to set it up:
+  [Let an AI play](@/docs/ai-agent.md).
+- `/train <skill>` and `/raise attr|vital|skill <name> [ranks]` at the
+  console train a skill or raise a stat without the character window, at the
+  game's own prices.
+- A walk that gets blocked says why: the creature or object, the wall, or
+  the server putting the character back
+  ([#361](https://github.com/eriknihlen/OpenAC/issues/361)). Code and report by Kolossos.
+- The launcher says how a client ended, such as "killed by SIGKILL (9)", and
+  writes it to `client-exit.txt` beside the client's log
+  ([#354](https://github.com/eriknihlen/OpenAC/issues/354)). Code and report by Kolossos.
+- Linux: a client with a window is no longer killed a few minutes after its
+  sound starts ([#353](https://github.com/eriknihlen/OpenAC/issues/353)), and the client and the launcher show their
+  own icons on the desktop. Code and report by Kolossos.
+- Closing a game window no longer freezes the client when the graphics
+  driver hangs; the session plays on
+  ([#347](https://github.com/eriknihlen/OpenAC/issues/347), which stays open until it has run on the affected
+  driver). Code and report by Kolossos.
+- Plugin API 1.18 and 1.19: a plugin can train skills and raise stats at the
+  game's prices, sees what blocked a walk, and is told when the server
+  refused a trade or an item move, or when the client did not send one. A
+  refusal without an error code used to look like a success. Plugins built
+  for older API versions load as before.
+
 ## OpenAC (Rust) 0.2.25 (2026-12-08)
 
 - More in the client log, to find out why the server sometimes stops
