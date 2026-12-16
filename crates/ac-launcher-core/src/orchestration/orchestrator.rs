@@ -14,9 +14,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use ac_host_core::PathSet;
+use ac_host_core::local_time::LocalZone;
 
 use super::capabilities::{LauncherCapability, LauncherPlatformCapabilities};
-use super::ending::{self, LauncherSessionEnding};
+use super::ending::{self, LauncherSessionEnding, exit_code_text};
 use super::executables::LauncherExecutableSet;
 use super::exit_reason::{ClientExit, describe_client_exit};
 use super::snapshot::{
@@ -232,6 +233,8 @@ struct Activity {
     created_at: SystemTime,
     state: LauncherActivityState,
     status: String,
+    /// The code the client reported, which decides whether it ended
+    /// gracefully; the process's own until (and unless) it reports one.
     exit_code: Option<i32>,
     /// How the process ended, once it was seen to end.
     ending: Option<LauncherSessionEnding>,
@@ -247,6 +250,9 @@ struct Activity {
     account_in_use: bool,
     /// The player stopped it, and how that went.
     stop: Option<LauncherSessionStop>,
+    /// The launch was cancelled (not by a Stop) after the process may have
+    /// started, and the launcher ends it.
+    start_cancelled: bool,
     /// When its last status line was read (launcher clock).
     last_progress_at: Option<SystemTime>,
     /// Its client writes heartbeats; only such a client is judged
@@ -297,6 +303,18 @@ impl Activity {
 
     fn exited_gracefully(&self) -> bool {
         self.host_reported_exit && self.exit_code == Some(0)
+    }
+
+    /// The launcher is ending the process: a Stop or a cancelled launch.
+    fn is_being_stopped(&self) -> bool {
+        self.stop.is_some() || self.start_cancelled
+    }
+
+    fn set_cancelled(&mut self, now: SystemTime) {
+        self.set_state(LauncherActivityState::Cancelled, now);
+        self.status = "Operation cancelled.".into();
+        self.error = None;
+        self.error_is_exit_reason = false;
     }
 
     fn set_state(&mut self, state: LauncherActivityState, now: SystemTime) {
@@ -365,7 +383,7 @@ struct EndedProcess {
     process_id: Option<u32>,
     created_at: SystemTime,
     ended_at: SystemTime,
-    /// The player had asked it to stop.
+    /// The launcher was stopping it.
     stopped: bool,
     ending: LauncherSessionEnding,
 }
@@ -377,7 +395,13 @@ impl EndedProcess {
         let path = self
             .client_log
             .with_file_name(ac_host_core::paths::SESSION_EXIT_NOTE_FILE_NAME);
-        let _ = ending::write_note(&path, &self.ending, self.process_id, self.ended_at);
+        let _ = ending::write_note(
+            &path,
+            &self.ending,
+            self.process_id,
+            self.ended_at,
+            &LocalZone::system(),
+        );
     }
 
     /// May take some seconds.
@@ -480,7 +504,7 @@ fn read_exit_failure(activity: &Activity) -> String {
             .to_owned();
     }
     let ending = activity.ending.as_ref();
-    let mut text = describe_client_exit(ClientExit {
+    let text = describe_client_exit(ClientExit {
         code: activity.exit_code,
         signal: ending.and_then(|ending| ending.signal),
         reported_reason: activity
@@ -489,11 +513,10 @@ fn read_exit_failure(activity: &Activity) -> String {
             .filter(|_| activity.host_reported_exit),
         server_message: activity.server_message.as_deref(),
     });
-    for hint in ending.into_iter().flat_map(|ending| &ending.hints) {
-        text.push(' ');
-        text.push_str(hint);
+    match ending {
+        Some(ending) => ending.with_hints(text),
+        None => text,
     }
-    text
 }
 
 /// Words the activity's exit failure again from what is known now: a
@@ -502,8 +525,9 @@ fn read_exit_failure(activity: &Activity) -> String {
 /// before the client's own report was read.
 fn word_exit_failure(activity: &mut Activity) {
     // A process the player's Stop ended without its own report (killed
-    // after the timeout) did not fail.
-    let stopped = activity.stop.is_some() && !activity.host_reported_exit;
+    // after the timeout) did not fail, nor did a cancelled launch.
+    let stopped =
+        activity.start_cancelled || activity.stop.is_some() && !activity.host_reported_exit;
     let killed = activity
         .ending
         .as_ref()
@@ -1853,6 +1877,7 @@ impl Inner {
             account_in_use: false,
             error_is_exit_reason: false,
             stop: None,
+            start_cancelled: false,
             last_progress_at: None,
             heartbeats_seen: false,
             not_responding: false,
@@ -1976,15 +2001,19 @@ impl Inner {
         let result = match outcome {
             Ok(()) => Ok(()),
             Err(StartFailure::Cancelled) => {
+                // Known before the process is stopped, so that its end is
+                // not taken for the client's failure. A Stop keeps its own
+                // way to end.
+                inner.with_activity(request.serial, |activity| {
+                    activity.start_cancelled = activity.stop.is_none();
+                });
                 if let Some(supervisor) = &supervisor {
                     try_stop(supervisor.as_ref());
                 }
                 let now = (inner.clock)();
                 inner.with_activity(request.serial, |activity| {
-                    if !activity.is_terminal() {
-                        activity.set_state(LauncherActivityState::Cancelled, now);
-                        activity.status = "Operation cancelled.".into();
-                        activity.error = None;
+                    if activity.start_cancelled || !activity.is_terminal() {
+                        activity.set_cancelled(now);
                     }
                 });
                 inner.raise_state_changed();
@@ -2157,8 +2186,10 @@ impl Inner {
                     signal: supervisor.and_then(|supervisor| supervisor.exit_signal()),
                     hints: Vec::new(),
                 };
-                if activity.stop.is_some() && ending.signal.is_some() {
-                    // Most likely the launcher's own kill after the timeout.
+                if activity.is_being_stopped() && ending.is_abnormal() {
+                    // Most likely the launcher's own kill after the timeout,
+                    // which ends a process with a signal, or on Windows with
+                    // exit code 1: neither is an exit of the client's own.
                     ending
                         .hints
                         .push("The launcher was stopping the client.".to_owned());
@@ -2174,11 +2205,13 @@ impl Inner {
                         process_id: supervisor.and_then(|supervisor| supervisor.process_id()),
                         created_at: activity.created_at,
                         ended_at: now,
-                        stopped: activity.stop.is_some(),
+                        stopped: activity.is_being_stopped(),
                         ending,
                     });
                 word_exit_failure(activity);
-                if !activity.is_terminal() {
+                if activity.start_cancelled {
+                    activity.set_cancelled(now);
+                } else if !activity.is_terminal() {
                     activity.set_state(LauncherActivityState::Exited, now);
                     activity.status = activity.host_terminal_status.clone().unwrap_or_else(|| {
                         match activity.exit_code {
@@ -2186,7 +2219,9 @@ impl Inner {
                                 FORCED_STOP.to_owned()
                             }
                             _ if activity.stop.is_some() => "Stopped.".to_owned(),
-                            Some(code) => format!("Host process exited with code {code}."),
+                            Some(code) => {
+                                format!("Host process exited with code {}.", exit_code_text(code))
+                            }
                             None => match &activity.ending {
                                 Some(ending) if ending.signal.is_some() => {
                                     format!("Host process was {}.", ending.describe())
@@ -2326,7 +2361,11 @@ impl Inner {
                     server_message,
                     account_in_use,
                 } => {
-                    activity.exit_code.get_or_insert(code);
+                    // The client's (first) report decides, whether or not
+                    // its process was seen to end before it was read.
+                    if !activity.host_reported_exit {
+                        activity.exit_code = Some(code);
+                    }
                     activity.host_reported_exit = true;
                     let status = format!("Exited: {reason} (code {code}).");
                     activity.exit_reason.get_or_insert(reason);

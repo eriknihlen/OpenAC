@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use ac_host_core::ExitCode;
+use ac_host_core::local_time::LocalZone;
 
 /// How a client's process ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,11 +21,12 @@ pub struct LauncherSessionEnding {
 }
 
 impl LauncherSessionEnding {
-    /// `exit code 6`, `killed by SIGKILL (9)`, or `no exit code`.
+    /// `exit code 6`, `exit code 0xC0000005, access violation`, `killed by
+    /// SIGKILL (9)`, or `no exit code`.
     pub fn describe(&self) -> String {
         match (self.signal, self.code) {
             (Some(signal), _) => format!("killed by {}", signal_text(signal)),
-            (None, Some(code)) => format!("exit code {code}"),
+            (None, Some(code)) => format!("exit code {}", exit_code_text(code)),
             (None, None) => "no exit code".to_owned(),
         }
     }
@@ -45,6 +47,44 @@ impl LauncherSessionEnding {
                 .code
                 .is_some_and(|code| !OWN_EXITS.iter().any(|own| i32::from(own.code()) == code))
     }
+
+    /// `error` with the hints after it, as a session's error shows them.
+    pub(super) fn with_hints(&self, mut error: String) -> String {
+        for hint in &self.hints {
+            error.push(' ');
+            error.push_str(hint);
+        }
+        error
+    }
+
+    /// `error` as it was before [`Self::with_hints`].
+    pub(crate) fn without_hints<'a>(&self, error: &'a str) -> &'a str {
+        self.hints.iter().rev().fold(error, |error, hint| {
+            error
+                .strip_suffix(hint.as_str())
+                .map_or(error, str::trim_end)
+        })
+    }
+}
+
+/// `6`, or a Windows crash code (negative as an `i32`) as it is usually
+/// written, with a short name for the common ones: `0xC0000005, access
+/// violation`.
+pub(super) fn exit_code_text(code: i32) -> String {
+    if code >= 0 {
+        return code.to_string();
+    }
+    let code = code.cast_unsigned();
+    let name = match code {
+        0xC000_0005 => "access violation",
+        0xC000_00FD => "stack overflow",
+        0xC000_013A => "Ctrl+C or Ctrl+Break",
+        0xC000_0142 => "DLL initialization failure",
+        0xC000_0374 => "heap corruption",
+        0xC000_0409 => "fail-fast abort",
+        _ => return format!("0x{code:08X}"),
+    };
+    format!("0x{code:08X}, {name}")
 }
 
 /// `SIGKILL (9)`, or `signal 34` for one without a name.
@@ -56,16 +96,18 @@ pub(super) fn signal_text(signal: i32) -> String {
     format!("signal {signal}")
 }
 
-/// Writes the note of `ending` to `path`, replacing an earlier one.
+/// Writes the note of `ending` to `path`, replacing an earlier one. Its time
+/// is written as the launcher's log writes it.
 pub(super) fn write_note(
     path: &Path,
     ending: &LauncherSessionEnding,
     process_id: Option<u32>,
     at: SystemTime,
+    zone: &LocalZone,
 ) -> std::io::Result<()> {
     let mut text = format!(
         "{} The client's process ended: {}.\n",
-        crate::time::format_utc(at),
+        crate::launcher_log::local_time_text(at, zone),
         ending.describe()
     );
     if let Some(id) = process_id {
@@ -129,7 +171,8 @@ pub(super) fn journal_hint(_signal: i32, _process_id: u32, _since: SystemTime) -
     None
 }
 
-/// The kernel's and rtkit's journal messages since `since`.
+/// The kernel's and rtkit's journal messages since `since`, newest first: a
+/// long journal is cut short, and the kill is among its last messages.
 #[cfg(target_os = "linux")]
 fn read_journal(since: SystemTime) -> Option<String> {
     use std::process::{Command, Stdio};
@@ -137,7 +180,7 @@ fn read_journal(since: SystemTime) -> Option<String> {
     const MOST_BYTES: u64 = 8 * 1024 * 1024;
     let since = since.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
     let mut child = Command::new("journalctl")
-        .args(["--quiet", "--no-pager", "--output=cat"])
+        .args(["--quiet", "--no-pager", "--reverse", "--output=cat"])
         .arg(format!("--since=@{since}"))
         .args(["_TRANSPORT=kernel", "+", "_COMM=rtkit-daemon"])
         .stdin(Stdio::null())
@@ -204,6 +247,75 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(ending(None, Some(9)).describe(), "killed by SIGKILL (9)");
         assert_eq!(ending(None, Some(60)).describe(), "killed by signal 60");
+    }
+
+    #[test]
+    fn a_windows_crash_code_is_hexadecimal_and_named() {
+        let text = |code: u32| exit_code_text(code.cast_signed());
+        assert_eq!(text(0xC000_0005), "0xC0000005, access violation");
+        assert_eq!(text(0xC000_00FD), "0xC00000FD, stack overflow");
+        assert_eq!(text(0xC000_013A), "0xC000013A, Ctrl+C or Ctrl+Break");
+        assert_eq!(text(0xC000_0142), "0xC0000142, DLL initialization failure");
+        assert_eq!(text(0xC000_0374), "0xC0000374, heap corruption");
+        assert_eq!(text(0xC000_0409), "0xC0000409, fail-fast abort");
+        assert_eq!(text(0xC000_0094), "0xC0000094");
+        assert_eq!(exit_code_text(101), "101");
+        assert_eq!(
+            ending(Some(-1_073_741_819), None).describe(),
+            "exit code 0xC0000005, access violation"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_named_crash_codes_are_the_systems() {
+        use windows_sys::Win32::Foundation as system;
+        for (code, name) in [
+            (system::STATUS_ACCESS_VIOLATION, "access violation"),
+            (system::STATUS_STACK_OVERFLOW, "stack overflow"),
+            (system::STATUS_CONTROL_C_EXIT, "Ctrl+C or Ctrl+Break"),
+            (system::STATUS_DLL_INIT_FAILED, "DLL initialization failure"),
+            (system::STATUS_HEAP_CORRUPTION, "heap corruption"),
+            (system::STATUS_STACK_BUFFER_OVERRUN, "fail-fast abort"),
+        ] {
+            assert!(exit_code_text(code).ends_with(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_note_tells_the_ending_at_the_local_time() {
+        let path = std::env::temp_dir().join(format!(
+            "openac-exit-note-{}.txt",
+            crate::ids::unique_hex32()
+        ));
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let zone = LocalZone::fixed(2 * 60 * 60);
+        write_note(&path, &ending(Some(6), None), None, at, &zone).unwrap();
+        // 08:00 UTC.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "2027-01-15 10:00:00 The client's process ended: exit code 6.\n"
+        );
+        let mut crash = ending(Some(-1_073_741_819), None);
+        crash.hints.push("A hint.".into());
+        write_note(&path, &crash, Some(7), at, &zone).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "2027-01-15 10:00:00 The client's process ended: exit code 0xC0000005, access \
+             violation.\nProcess id: 7\nA hint.\n"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_hints_come_off_an_error_again() {
+        let mut crash = ending(Some(101), None);
+        assert_eq!(crash.without_hints("It failed."), "It failed.");
+        crash.hints = vec!["One.".into(), "Two.".into()];
+        let error = crash.with_hints("It failed.".into());
+        assert_eq!(error, "It failed. One. Two.");
+        assert_eq!(crash.without_hints(&error), "It failed.");
+        assert_eq!(crash.without_hints("Another error."), "Another error.");
     }
 
     #[test]

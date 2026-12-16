@@ -15,7 +15,10 @@ use std::time::SystemTime;
 use ac_host_core::PathSet;
 use ac_host_core::local_time::LocalZone;
 
-use crate::orchestration::{LauncherSessionSnapshot, LauncherStateSnapshot};
+use crate::orchestration::{
+    ClientExit, LauncherSessionEnding, LauncherSessionSnapshot, LauncherStateSnapshot,
+    describe_client_exit,
+};
 
 /// The size at which the log starts over.
 pub const ROLL_AT_BYTES: u64 = 4 * 1024 * 1024;
@@ -133,7 +136,7 @@ fn write_line(state: &mut State, line: &[u8]) -> std::io::Result<()> {
 }
 
 /// `yyyy-MM-dd HH:mm:ss` on the local clock.
-fn local_time_text(at: SystemTime, zone: &LocalZone) -> String {
+pub(crate) fn local_time_text(at: SystemTime, zone: &LocalZone) -> String {
     let utc_ms = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| {
         i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
     });
@@ -149,12 +152,13 @@ fn local_time_text(at: SystemTime, zone: &LocalZone) -> String {
 struct Seen {
     state: Option<String>,
     ending: Option<String>,
+    hints: Vec<String>,
     error: Option<String>,
 }
 
 /// Words the sessions' changes for the log: a line when a session first
-/// appears, when its state changes, when its process ends, and when its
-/// error changes.
+/// appears, when its state changes, when its process ends, when a cause of
+/// that is seen, and when its error changes.
 #[derive(Debug, Default)]
 pub struct SessionChanges {
     seen: HashMap<String, Seen>,
@@ -166,11 +170,9 @@ impl SessionChanges {
         let mut lines = Vec::new();
         for session in &snapshot.sessions {
             let state = format!("{:?}", session.state);
-            let error = session
-                .error
-                .clone()
-                .filter(|error| !error.trim().is_empty());
+            let error = own_error(session).map(str::to_owned);
             let ending = session.ending.as_ref().map(|ending| ending.describe());
+            let hints = session.ending.as_ref().map(|ending| &ending.hints);
             let seen = self.seen.entry(session.session_id.clone()).or_default();
             if seen.state.as_ref() != Some(&state) {
                 lines.push(format!("{}: {state}", describe(session)));
@@ -184,6 +186,13 @@ impl SessionChanges {
                     ));
                 }
                 seen.ending = ending;
+            }
+            // The cause is often found only after the ending was told.
+            for hint in hints.into_iter().flatten() {
+                if !seen.hints.contains(hint) {
+                    lines.push(format!("{}: {hint}", describe(session)));
+                    seen.hints.push(hint.clone());
+                }
             }
             if seen.error != error {
                 if let Some(error) = &error {
@@ -230,6 +239,32 @@ pub fn follow_sessions(
             .send(());
     }));
     Ok(())
+}
+
+/// The session's error without what the lines of its ending already say: the
+/// hints after it, or all of it when it only tells how the process ended.
+fn own_error(session: &LauncherSessionSnapshot) -> Option<&str> {
+    let error = session.error.as_deref()?;
+    let error = match &session.ending {
+        Some(ending) => {
+            let error = ending.without_hints(error);
+            if error == ending_sentence(ending) {
+                return None;
+            }
+            error
+        }
+        None => error,
+    };
+    Some(error).filter(|error| !error.trim().is_empty())
+}
+
+/// The error of a client that ended without giving a reason.
+fn ending_sentence(ending: &LauncherSessionEnding) -> String {
+    describe_client_exit(ClientExit {
+        code: ending.code,
+        signal: ending.signal,
+        ..ClientExit::default()
+    })
 }
 
 /// `server / account / character (session id)`.

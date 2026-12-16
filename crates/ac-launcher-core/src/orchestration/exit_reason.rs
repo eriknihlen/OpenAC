@@ -5,7 +5,7 @@
 
 use ac_host_core::ExitCode;
 
-use super::ending::signal_text;
+use super::ending::{exit_code_text, signal_text};
 
 /// What the launcher knows about how a client ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub fn describe_client_exit(exit: ClientExit<'_>) -> String {
     }
     let mut text = exit_sentence(exit);
     if let Some(code) = exit.code {
-        text.push_str(&format!(" (exit code {code})"));
+        text.push_str(&format!(" (exit code {})", exit_code_text(code)));
     }
     if let Some(signal) = killed {
         text.push_str(&format!(" It was then killed by {signal}."));
@@ -130,8 +130,12 @@ mod tests {
     #[test]
     fn a_crash_and_a_kill_read_as_an_unexpected_close() {
         assert_eq!(
-            exit(Some(-1), None, None),
-            "The client closed unexpectedly. (exit code -1)"
+            exit(Some(101), None, None),
+            "The client closed unexpectedly. (exit code 101)"
+        );
+        assert_eq!(
+            exit(Some(-1_073_741_819), None, None),
+            "The client closed unexpectedly. (exit code 0xC0000005, access violation)"
         );
         assert_eq!(exit(None, None, None), "The client closed unexpectedly.");
     }

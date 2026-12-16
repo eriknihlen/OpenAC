@@ -176,7 +176,8 @@ pub struct LauncherSessionSnapshot {
     pub state: LauncherActivityState,
     /// A line for the player.
     pub status: String,
-    /// The exit code, once known.
+    /// The exit code, once known: the client's own report of it, or the
+    /// process's while there is none.
     pub exit_code: Option<i32>,
     /// How its process ended, once it was seen to end.
     pub ending: Option<LauncherSessionEnding>,
