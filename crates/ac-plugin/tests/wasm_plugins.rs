@@ -3938,11 +3938,11 @@ fn a_service_stuck_on_the_clients_call_is_stopped_at_its_deadline() {
         p.call_service("test.caller", "openac.suite/echo", b"loop".to_vec(), a),
         Err(ac_plugin::abi::services::ServiceError::TimedOut)
     );
-    // The watchdog counts in ticks, and one that woke late also counts time
-    // from before the call: a few milliseconds early is on time.
+    // On a busy machine the watchdog's clock moves on by up to one step at
+    // once, part of which may lie before the call.
     let took = started.elapsed();
     assert!(
-        took + std::time::Duration::from_millis(50) >= TEST_DEADLINE,
+        took + ac_plugin::watchdog::EPOCH_STEP_MAX >= TEST_DEADLINE,
         "{took:?}"
     );
     assert_eq!(p.loaded_ids(), ["openac.asker"]);

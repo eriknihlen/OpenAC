@@ -109,22 +109,7 @@ pub(crate) struct UserOnly(PSECURITY_DESCRIPTOR);
 
 impl UserOnly {
     pub(crate) fn new() -> io::Result<Self> {
-        let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
-        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: `sddl` is NUL-terminated; `descriptor` receives a
-        // LocalAlloc'd descriptor on success, freed on drop.
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                std::ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self(descriptor))
+        descriptor_of(&format!("D:P(A;;GA;;;{})", current_user_sid()?))
     }
 
     /// For a create call; valid while `self` lives.
@@ -145,6 +130,26 @@ impl Drop for UserOnly {
             LocalFree(self.0.cast());
         }
     }
+}
+
+/// The descriptor an access list written as text (SDDL) describes.
+fn descriptor_of(sddl: &str) -> io::Result<UserOnly> {
+    let sddl = wide(sddl);
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated; `descriptor` receives a LocalAlloc'd
+    // descriptor on success, freed on drop.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(UserOnly(descriptor))
 }
 
 /// Creates a new file (failing when it exists) that only the current user
@@ -190,9 +195,7 @@ pub(crate) fn is_on_network_drive(path: &Path) -> bool {
 /// The access list of `path` as text (SDDL).
 #[cfg(test)]
 pub(crate) fn access_list_of(path: &Path) -> io::Result<String> {
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
     let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -213,7 +216,14 @@ pub(crate) fn access_list_of(path: &Path) -> io::Result<String> {
     if error != 0 {
         return Err(io::Error::from_raw_os_error(error.cast_signed()));
     }
-    let descriptor = UserOnly(descriptor);
+    access_list_text(&UserOnly(descriptor))
+}
+
+/// A descriptor's access list as the system writes it (SDDL).
+#[cfg(test)]
+fn access_list_text(descriptor: &UserOnly) -> io::Result<String> {
+    use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
     let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
     let mut length = 0u32;
     // SAFETY: the descriptor is valid (above); `text` receives a LocalAlloc'd
@@ -254,10 +264,14 @@ mod tests {
         std::fs::write(&file, "old").unwrap();
         crate::fsutil::write_secret(&file, b"new").unwrap();
         let sid = current_user_sid().unwrap();
-        let list = access_list_of(&file).unwrap();
-        assert!(list.starts_with("D:P"), "nothing is handed down: {list}");
-        assert_eq!(list.matches("(A;").count(), 1, "{list}");
-        assert!(list.contains(&sid), "{list}");
+        // This user, with full access, and nobody else; nothing handed down
+        // by the folder. Written as the system writes it: some users have a
+        // short name there instead of their SID.
+        let expected = descriptor_of(&format!("D:P(A;;FA;;;{sid})")).unwrap();
+        assert_eq!(
+            access_list_of(&file).unwrap(),
+            access_list_text(&expected).unwrap()
+        );
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         crate::fsutil::write_secret(&file, b"again").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"again");
