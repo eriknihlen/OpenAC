@@ -37,8 +37,6 @@ pub struct Weights {
     /// The longest walk outdoors between two places the planner takes on
     /// its own (without a link naming it), metres.
     pub max_walk_meters: f64,
-    /// The longest step of a walk handed to the local planner, metres.
-    pub walk_step_meters: f64,
     /// What a link without its own seconds costs.
     pub link_seconds: f64,
     /// What a recall costs.
@@ -50,7 +48,6 @@ impl Default for Weights {
         Self {
             walk_meters_per_second: 4.0,
             max_walk_meters: 2500.0,
-            walk_step_meters: 120.0,
             link_seconds: 10.0,
             recall_seconds: 30.0,
         }
@@ -250,7 +247,6 @@ impl WorldGraph {
                     &mut weights.walk_meters_per_second,
                 ),
                 ("max_walk_meters", &mut weights.max_walk_meters),
-                ("walk_step_meters", &mut weights.walk_step_meters),
                 ("link_seconds", &mut weights.link_seconds),
                 ("recall_seconds", &mut weights.recall_seconds),
             ] {
@@ -603,68 +599,6 @@ impl WorldGraph {
             seconds: best[goal_node],
         })
     }
-}
-
-/// The points a walk is handed to the local planner in: straight-line steps
-/// of at most `step` metres outdoors (the last is the goal); one step
-/// indoors or within a landblock.
-#[must_use]
-pub fn walk_steps(from: &Position, to: &Position, step: f64) -> Vec<Position> {
-    let distance = from.horizontal_distance_metres(to);
-    if !(from.is_outdoor && to.is_outdoor) || distance <= step || step.is_nan() || step <= 0.0 {
-        return vec![to.clone()];
-    }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    let count = (distance / step).ceil() as usize;
-    (1..=count)
-        .map(|k| {
-            #[allow(clippy::cast_precision_loss)]
-            let f = k as f64 / count as f64;
-            if k == count {
-                return to.clone();
-            }
-            let east_west = from.east_west + (to.east_west - from.east_west) * f;
-            let north_south = from.north_south + (to.north_south - from.north_south) * f;
-            Position {
-                // The cell is found again by the planner from the map
-                // coordinates; the landblock is the one under the point.
-                cell_id: outdoor_cell(east_west, north_south).unwrap_or(to.cell_id),
-                east_west,
-                north_south,
-                elevation: from.elevation + (to.elevation - from.elevation) * f,
-                heading_degrees: 0.0,
-                is_outdoor: true,
-            }
-        })
-        .collect()
-}
-
-/// The landscape cell under map coordinates: the inverse of
-/// [`Position::landblock_local`] (the landblock whose square holds the
-/// point, then the outdoor cell of that square), none off the map.
-fn outdoor_cell(east_west: f64, north_south: f64) -> Option<u32> {
-    use ac_core::physics::{BLOCK_LENGTH, compute_outdoor_cell_id};
-    let block = f64::from(BLOCK_LENGTH);
-    // Map coordinate 0 lies this far into landblock 127 (see
-    // `Position::from_cell`).
-    let along = |map: f64| {
-        let metres = map * ac_plugin_abi::world::METRES_PER_MAP_UNIT + 84.0;
-        let index = 127.0 + (metres / block).floor();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        ((0.0..=255.0).contains(&index))
-            .then_some((index as u32, (metres - (index - 127.0) * block) as f32))
-    };
-    let (x, local_x) = along(east_west)?;
-    let (y, local_y) = along(north_south)?;
-    Some(compute_outdoor_cell_id(
-        (x << 24) | (y << 16),
-        local_x,
-        local_y,
-    ))
 }
 
 /// A leg as answers write it.
