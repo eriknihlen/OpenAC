@@ -139,7 +139,7 @@ struct ExitState {
 pub struct SystemChildProcess {
     spec: LauncherProcessSpec,
     child: Arc<Mutex<Option<Child>>>,
-    stdin: Mutex<Option<ChildStdin>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     pid: Mutex<Option<u32>>,
     exit: Arc<(Mutex<ExitState>, Condvar)>,
 }
@@ -167,7 +167,7 @@ impl SystemChildProcess {
         Self {
             spec,
             child: Arc::new(Mutex::new(None)),
-            stdin: Mutex::new(None),
+            stdin: Arc::new(Mutex::new(None)),
             pid: Mutex::new(None),
             exit: Arc::new((Mutex::new(ExitState::default()), Condvar::new())),
         }
@@ -308,6 +308,7 @@ impl ChildProcess for SystemChildProcess {
 
         // The exit watcher: polls so `kill` can still reach the child.
         let exit = Arc::clone(&self.exit);
+        let stdin = Arc::clone(&self.stdin);
         let child_slot = ChildSlot(Arc::clone(&self.child));
         std::thread::Builder::new()
             .name("launcher-exit-watcher".into())
@@ -328,6 +329,10 @@ impl ChildProcess for SystemChildProcess {
                     signal.notify_all();
                 }
                 on_exit(code);
+                // An ended session stays listed, and this process with it:
+                // without this every client that ended would keep a pipe
+                // open. Last, so a write under way cannot delay the exit.
+                lock(&stdin).take();
             })?;
         Ok(())
     }
@@ -533,6 +538,27 @@ mod tests {
             output.status.success() && said.contains("1 passed"),
             "{said}"
         );
+    }
+
+    /// The launcher keeps an ended session listed, and its process with it,
+    /// so an input left open would hold one pipe for every client that ended.
+    #[test]
+    fn an_ended_child_holds_no_input_open() {
+        // This test program, asked for a test it does not have, ends at once.
+        let process = SystemChildProcess::new(LauncherProcessSpec {
+            keep_standard_input_open: true,
+            ..LauncherProcessSpec::new(
+                std::env::current_exe().unwrap(),
+                vec!["--exact".into(), "no-such-test".into()],
+            )
+        });
+        process.start(Box::new(|_| {})).unwrap();
+        assert!(process.wait_for_exit(Some(Duration::from_secs(30))));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&process.stdin).is_some() {
+            assert!(Instant::now() < deadline, "the input is still open");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
