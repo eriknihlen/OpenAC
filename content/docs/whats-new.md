@@ -12,6 +12,14 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.27 (2026-12-17)
+
+- A launcher that runs for days keeps starting clients. Every client that
+  ended left one connection to it open in the launcher, and on Linux the
+  launcher in the end could start no more ("too many open files"),
+  soonest after a long server outage, when every client is started again
+  and again ([#384](https://github.com/eriknihlen/OpenAC/issues/384)).
+
 ## OpenAC (Rust) 0.2.26 (2026-12-16)
 
 - Let an AI play: an AI on your computer, such as Claude Code, can start
