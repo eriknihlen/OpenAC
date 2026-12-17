@@ -13,7 +13,7 @@ thiserror.workspace = true
 
 # The local time zone on Windows (`SystemTimeToTzSpecificLocalTime`); no C.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Time"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Time"] }
 
 [lints]
 workspace = true

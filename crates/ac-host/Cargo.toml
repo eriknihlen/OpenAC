@@ -16,7 +16,7 @@ ac-host-core.workspace = true
 
 # The process's own numbers (`K32GetProcessMemoryInfo`, `GetProcessTimes`); no C.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [lints]
 workspace = true
