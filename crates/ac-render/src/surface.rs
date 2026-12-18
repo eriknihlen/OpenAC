@@ -3,7 +3,7 @@
 //! Everything here is rebuilt on attach and dropped on detach: the window, its surface, the
 //! adapter, the device, the queue and the world renderer (with its loader thread). Only the
 //! `wgpu::Instance` (no GPU state, just the loaded backends) and the process's content outlive a
-//! window.
+//! window, and with some drivers the bare device and queue ([`crate::kept_device`]).
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -31,6 +31,7 @@ use crate::gameplay_input::{DeviceState, GameplayOutput};
 use crate::gpu::{self, AdapterCandidate, GpuFault};
 use crate::gpu_timer::GpuTimer;
 use crate::input::InputState;
+use crate::kept_device::{DeviceKind, KeptDevices};
 use crate::lifetime::OrderedTeardown;
 use crate::pacing::DisplayPacing;
 use crate::platform::HostOs;
@@ -382,6 +383,37 @@ pub(crate) struct FrameReport {
     pub(crate) revealed_after: Option<std::time::Duration>,
 }
 
+/// A window's GPU device without the window.
+#[derive(Debug)]
+pub(crate) struct WindowGpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    health: Arc<DeviceHealth>,
+}
+
+impl WindowGpu {
+    pub(crate) fn kind(&self) -> DeviceKind {
+        DeviceKind::of(&self.device)
+    }
+
+    /// Let go of what the closed window left queued; whether the device can
+    /// serve another window.
+    pub(crate) fn settle(&self) -> bool {
+        if self.health.lost().is_some() {
+            return false;
+        }
+        self.queue.submit([]);
+        self.health
+            .poll(&self.device, wgpu::PollType::wait_indefinitely())
+            .is_ok()
+    }
+
+    /// Whether the device still works.
+    pub(crate) fn works(&self) -> bool {
+        self.health.poll(&self.device, wgpu::PollType::Poll).is_ok() && self.health.lost().is_none()
+    }
+}
+
 impl AttachedWindow {
     /// Opens the window and builds a surface, adapter and device that can present to it, and the
     /// world renderer when `world` says where the dats are.
@@ -392,6 +424,7 @@ impl AttachedWindow {
         world: Option<&WorldSettings>,
         options: &GraphicsOptions,
         settings: &ac_host::settings::PlayerSettings,
+        kept_devices: &mut KeptDevices<WindowGpu>,
     ) -> Result<Self, RenderError> {
         // The size picked is in points on macOS (the UI's unit there), in
         // pixels elsewhere; the drawing surface follows in pixels.
@@ -476,10 +509,6 @@ impl AttachedWindow {
         {
             features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
         }
-        let (device, queue) =
-            block_on(adapter.request_device(&device_descriptor("ac-render device", features)))?;
-        let health = DeviceHealth::watch(&device);
-
         let mut pacing = DisplayPacing::new(options.vsync, options.uncapped);
         pacing.set_monitor_refresh(monitor_refresh_hz(&window));
 
@@ -487,6 +516,18 @@ impl AttachedWindow {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or(RenderError::SurfaceUnsupported)?;
+        // Nothing after this fails the opening: a device is not dropped here.
+        let kind = DeviceKind {
+            adapter: adapter.get_info(),
+            features,
+        };
+        let (device, queue) = if let Some(kept) = kept_devices.take(&kind) {
+            display_lines.push("uses the GPU device kept from an earlier window".into());
+            (kept.device, kept.queue)
+        } else {
+            block_on(adapter.request_device(&device_descriptor("ac-render device", features)))?
+        };
+        let health = DeviceHealth::watch(&device);
         // Colors are written as stored, like the game's own frame buffer: a non-sRGB format, so
         // the hardware does not re-encode them.
         let capabilities = surface.get_capabilities(&adapter);
@@ -1994,9 +2035,13 @@ impl AttachedWindow {
     /// any stage failure, for the report, and the device's last handles:
     /// dropping them can block in the driver, so the caller does it off the
     /// event loop's thread ([`crate::device_release`]).
-    pub(crate) fn close(self) -> (u64, Option<String>, (wgpu::Device, wgpu::Queue)) {
+    pub(crate) fn close(self) -> (u64, Option<String>, WindowGpu) {
         let frames = self.frames_presented;
-        let gpu = (self.device.clone(), self.queue.clone());
+        let gpu = WindowGpu {
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            health: Arc::clone(&self.health),
+        };
         let window = std::cell::RefCell::new(Some(self));
         let with = |f: &mut dyn FnMut(&mut Self) -> Result<(), String>| -> Result<(), String> {
             window.borrow_mut().as_mut().map_or(Ok(()), f)
