@@ -103,7 +103,7 @@ roxmltree = { version = "0.21.1", default-features = false, features = ["std"] }
 nix = { version = "0.32.0", default-features = false, features = ["signal", "process"] }
 # Console control events to a supervised child on Windows (already in the graph); bindings
 # only, linked through windows-link.
-windows-sys = { version = "0.61.2", default-features = false }
+windows-sys = { version = "0.101.0", default-features = false }
 # The launcher's HTTPS (ac-launcher-net) and plugins' HTTPS and sockets (ac-plugin-net) over the
 # operating system's TLS: SChannel on Windows
 # (`schannel`, bindings over windows-sys), the Security framework on macOS
