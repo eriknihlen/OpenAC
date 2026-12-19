@@ -20,7 +20,7 @@ use crate::camera::OrbitOverrides;
 use crate::content::ContentSlot;
 use crate::device_release::{self, DeviceReleases};
 use crate::kept_device::KeptDevices;
-use crate::platform::DisplayProtocol;
+use crate::platform::{DisplayProtocol, HostOs};
 use crate::renderer::{WorldSettings, WorldStats};
 use crate::scene::SceneSource;
 use crate::surface::{AdapterSummary, AttachedWindow, GraphicsOptions, WindowGpu};
@@ -693,7 +693,7 @@ impl HostApp {
             self.game_window.closed();
             let (frames_presented, failure, gpu) = window.close();
             let kind = gpu.kind();
-            if kind.may_hang_when_destroyed() && gpu.settle() {
+            if kind.may_hang_when_destroyed(HostOs::current()) && gpu.works() {
                 self.kept_devices.keep(kind, gpu);
             } else {
                 self.device_releases.start(gpu, Instant::now());

@@ -6,7 +6,10 @@
 //! holds one lock for the whole process while a device is destroyed, and
 //! asking for adapters or a new device waits for the same lock. So on that
 //! driver a device is not destroyed at all: it stays, without the window's
-//! resources, and the next window on the same adapter takes it.
+//! resources, and the next window on the same adapter takes it. The hang has
+//! been met on Linux only; elsewhere a closed window gives its device back.
+
+use crate::platform::HostOs;
 
 /// What a device was made for; a window takes one made for just the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,10 +26,12 @@ impl DeviceKind {
         }
     }
 
-    /// Whether this adapter's driver may hang destroying a device.
-    pub(crate) fn may_hang_when_destroyed(&self) -> bool {
+    /// Whether this adapter's driver on `os` may hang destroying a device.
+    pub(crate) fn may_hang_when_destroyed(&self, os: HostOs) -> bool {
         const NVIDIA: u32 = 0x10DE;
-        self.adapter.backend == wgpu::Backend::Vulkan && self.adapter.vendor == NVIDIA
+        os == HostOs::Linux
+            && self.adapter.backend == wgpu::Backend::Vulkan
+            && self.adapter.vendor == NVIDIA
     }
 }
 
@@ -94,11 +99,18 @@ mod tests {
     }
 
     #[test]
-    fn only_nvidias_vulkan_devices_are_kept() {
+    fn only_nvidias_vulkan_devices_on_linux_are_kept() {
         let none = wgpu::Features::empty();
-        assert!(kind(0x10DE, wgpu::Backend::Vulkan, none).may_hang_when_destroyed());
-        assert!(!kind(0x10DE, wgpu::Backend::Dx12, none).may_hang_when_destroyed());
-        assert!(!kind(0x1002, wgpu::Backend::Vulkan, none).may_hang_when_destroyed());
+        let nvidia = kind(0x10DE, wgpu::Backend::Vulkan, none);
+        assert!(nvidia.may_hang_when_destroyed(HostOs::Linux));
+        assert!(!nvidia.may_hang_when_destroyed(HostOs::Windows));
+        assert!(!nvidia.may_hang_when_destroyed(HostOs::MacOs));
+        for other in [
+            kind(0x10DE, wgpu::Backend::Dx12, none),
+            kind(0x1002, wgpu::Backend::Vulkan, none),
+        ] {
+            assert!(!other.may_hang_when_destroyed(HostOs::Linux));
+        }
     }
 
     #[test]

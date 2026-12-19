@@ -383,6 +383,10 @@ pub(crate) struct FrameReport {
     pub(crate) revealed_after: Option<std::time::Duration>,
 }
 
+/// How long a device without a window may take over an empty job. The event
+/// loop waits for it, so a driver that is stuck must not hold it for good.
+const ANSWER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A window's GPU device without the window.
 #[derive(Debug)]
 pub(crate) struct WindowGpu {
@@ -396,21 +400,24 @@ impl WindowGpu {
         DeviceKind::of(&self.device)
     }
 
-    /// Let go of what the closed window left queued; whether the device can
-    /// serve another window.
-    pub(crate) fn settle(&self) -> bool {
+    /// Whether the device can serve another window: it is given an empty job,
+    /// and must say within [`ANSWER_PATIENCE`] that it is done. Only looking
+    /// at the device would miss one that was lost while nothing used it. Doing
+    /// the job also lets go of what a closed window left queued.
+    pub(crate) fn works(&self) -> bool {
         if self.health.lost().is_some() {
             return false;
         }
         self.queue.submit([]);
         self.health
-            .poll(&self.device, wgpu::PollType::wait_indefinitely())
+            .poll(
+                &self.device,
+                wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(ANSWER_PATIENCE),
+                },
+            )
             .is_ok()
-    }
-
-    /// Whether the device still works.
-    pub(crate) fn works(&self) -> bool {
-        self.health.poll(&self.device, wgpu::PollType::Poll).is_ok() && self.health.lost().is_none()
     }
 }
 
@@ -3588,6 +3595,22 @@ mod tests {
             fresh.observe(SURFACE_TIMED_OUT).as_deref(),
             Some("surface timed out")
         );
+    }
+
+    #[test]
+    fn a_closed_windows_device_serves_again_until_it_is_lost() {
+        let Some((device, queue)) = crate::test_gpu::own_device() else {
+            return;
+        };
+        let gpu = super::WindowGpu {
+            health: super::DeviceHealth::watch(&device),
+            device,
+            queue,
+        };
+        assert!(gpu.works());
+        assert!(gpu.works(), "asking does not use it up");
+        gpu.device.destroy();
+        assert!(!gpu.works());
     }
 
     #[test]
