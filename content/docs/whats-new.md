@@ -12,6 +12,28 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.28 (2026-12-19)
+
+- A monster that died and went out of range no longer leaves an invisible
+  obstacle behind, which a character or a bot could get stuck on until it
+  logged in again ([#379](https://github.com/eriknihlen/OpenAC/issues/379)).
+  Code and report by Kolossos.
+- A walk no longer waits for, or goes around, other players the character
+  passes through anyway, so a group in a narrow corridor does not use up its
+  tries ([#362](https://github.com/eriknihlen/OpenAC/issues/362)). Code and
+  report by Kolossos.
+- When your character's player killer status changes while you play, it
+  bumps into, or passes through, other players by the new status at once,
+  not only after the next login
+  ([#373](https://github.com/eriknihlen/OpenAC/issues/373)). Code and report
+  by Kolossos.
+- Linux with an NVIDIA card: a game window opens again on a client that had
+  one closed, where a hang in the graphics driver could make that need a
+  restart of the client. The client keeps some GPU memory for it after a
+  window closes ([#347](https://github.com/eriknihlen/OpenAC/issues/347),
+  which stays open until it has run on the affected driver). Code and report
+  by Kolossos.
+
 ## OpenAC (Rust) 0.2.27 (2026-12-17)
 
 - A launcher that runs for days keeps starting clients. Every client that
