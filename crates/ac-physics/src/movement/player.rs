@@ -1756,6 +1756,15 @@ impl PlayerMovementController {
         delta.max(0.0)
     }
 
+    /// The mover state the character's sweep runs with, which decides what it
+    /// passes through ([`crate::collision_flags::should_skip`]).
+    #[must_use]
+    pub fn mover_flags(&self) -> ObjectInfoState {
+        ObjectInfoState(
+            ObjectInfoState::IS_PLAYER | ObjectInfoState::EDGE_SLIDE | self.own_pvp_flags,
+        )
+    }
+
     fn resolve_request(&self, current: Vec3, target: Vec3, is_on_ground: bool) -> ResolveRequest {
         ResolveRequest {
             current_pos: current,
@@ -1766,9 +1775,7 @@ impl PlayerMovementController {
             step_up_height: self.step_up_height,
             step_down_height: self.step_down_height,
             is_on_ground,
-            mover_flags: ObjectInfoState(
-                ObjectInfoState::IS_PLAYER | ObjectInfoState::EDGE_SLIDE | self.own_pvp_flags,
-            ),
+            mover_flags: self.mover_flags(),
             moving_entity_id: self.local_entity_id,
             sphere_list: self.sphere_list.clone(),
             sphere_scale: self.object_scale,

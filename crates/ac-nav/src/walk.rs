@@ -11,7 +11,8 @@
 //! that spot. A closed door on the way is opened (appraised first when the
 //! client never has), a locked one is walked around. Creatures and players
 //! are passed around where there is room and through where going around
-//! would scrape walls. A walk waits while something else needs the
+//! would scrape walls; players the character's body passes through are left
+//! out of account. A walk waits while something else needs the
 //! character. A follow keeps with a player until stopped, through portals.
 //!
 //! The host owns the physics world, the body, the objects and the doors; it
@@ -235,7 +236,7 @@ pub trait NavGoalSource {
     /// Where an object stands.
     fn try_locate(&self, object_id: u32) -> Option<Vec3>;
     /// The server object whose edge comes nearest `position` within
-    /// `radius`.
+    /// `radius`, those the character's body passes through left out.
     fn try_find_blocker(&self, _position: Vec3, _radius: f32) -> Option<NavBlocker> {
         None
     }
@@ -266,7 +267,8 @@ pub trait NavGoalSource {
     fn stands_still(&self, _entity_id: u32) -> bool {
         false
     }
-    /// The players, and creatures that move, within `radius` of `around`.
+    /// The players, and creatures that move, within `radius` of `around`,
+    /// those the character's body passes through left out.
     fn find_crowd(&self, _around: Vec3, _radius: f32, _goal_object_id: u32) -> Vec<NavAvoidance> {
         Vec::new()
     }

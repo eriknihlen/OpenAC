@@ -23,6 +23,7 @@ use ac_nav::walk::{
     NavBlocker, NavDoor, NavDoors, NavGoalSource, NavStruck, SAFE_DROP_METERS, WalkBody,
     WalkBodySample,
 };
+use ac_physics::collision_flags::should_skip;
 use ac_physics::movement::PlayerMovementController;
 use ac_physics::{PhysicsEngine, ShadowEntry};
 use glam::{Vec2, Vec3};
@@ -221,6 +222,13 @@ impl Goals<'_> {
         }
     }
 
+    /// Whether the character's own movement passes through an entry without
+    /// meeting it, as it does through most other players.
+    fn passes_through(&self, entry: &ShadowEntry) -> bool {
+        self.controller
+            .is_some_and(|c| should_skip(entry.state, entry.flags, c.mover_flags()))
+    }
+
     fn here(&self) -> Option<(Vec3, u32, Vec3)> {
         let controller = self.controller?;
         let cell = controller.current_cell_position();
@@ -245,6 +253,9 @@ impl NavGoalSource for Goals<'_> {
         let mut nearest = radius;
         let mut found: Option<(&WorldObject, NavAvoidance)> = None;
         for entry in self.engine.shadows.capture_entries() {
+            if self.passes_through(&entry) {
+                continue;
+            }
             let Some(object) = self.object_of(&entry) else {
                 continue;
             };
@@ -339,7 +350,7 @@ impl NavGoalSource for Goals<'_> {
             .shadows
             .capture_entries_near(around.truncate(), radius)
         {
-            if is_ethereal(entry.state) {
+            if is_ethereal(entry.state) || self.passes_through(&entry) {
                 continue;
             }
             let Some(object) = self.object_of(&entry) else {
