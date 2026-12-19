@@ -879,8 +879,14 @@ impl Movement {
     }
 
     /// Objects the world forgot on its own (their time out of range ran
-    /// out, recorded after `mark`) lose their bodies.
+    /// out, recorded after `mark`) leave as deleted ones do: their bodies
+    /// and their collision go with them. The landblock they stood in can
+    /// stay resident (a dungeon is one landblock), so nothing else would
+    /// take their collision away.
     pub fn observe_expiry(&mut self, world: &mut World, mark: usize) {
+        if self.content.is_none() {
+            return;
+        }
         let removed: Vec<ObjectKey> = world
             .changes_since(mark)
             .iter()
@@ -889,8 +895,12 @@ impl Movement {
                 _ => None,
             })
             .collect();
+        if removed.is_empty() {
+            return;
+        }
+        self.engine.set_objects(Some(restrictions::build(world)));
         for key in removed {
-            self.remotes.remove(&key.local_id);
+            self.on_leave(world, key);
         }
     }
 
