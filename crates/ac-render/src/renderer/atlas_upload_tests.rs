@@ -12,18 +12,12 @@ use crate::camera::FlyInput;
 use crate::content::ContentSlot;
 use ac_core::terrain::TERRAIN_LAYER_CAPACITY;
 
-fn dat_dir() -> PathBuf {
-    std::env::var_os("OPENAC_DAT_DIR")
-        .map(PathBuf::from)
-        .or_else(ac_dat::default_dat_dir)
-        .expect("no dat directory: set OPENAC_DAT_DIR")
-}
-
+/// A renderer with no dats: its loader would send the region's own atlas,
+/// and one that arrives as the test's is finished starts another upload in
+/// the same frame.
 fn renderer(device: &wgpu::Device, queue: &wgpu::Queue) -> WorldRenderer {
-    let content = Arc::new(ContentSlot::new(dat_dir()));
-    content.get().expect("open the retail dats");
     let settings = WorldSettings {
-        content,
+        content: Arc::new(ContentSlot::new(PathBuf::from("no-dats-for-this-test"))),
         quality_overrides: crate::quality::QualityOverrides {
             near_radius: Some(0),
             far_radius: Some(0),
@@ -71,7 +65,7 @@ fn region_sized_atlas() -> TerrainAtlasData {
 }
 
 #[test]
-#[ignore = "needs the retail dat files"]
+#[ignore = "needs a GPU"]
 fn a_regions_atlas_goes_up_over_several_frames() {
     let Some((device, queue)) = crate::test_gpu::device() else {
         eprintln!("no GPU adapter on this machine");

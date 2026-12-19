@@ -341,6 +341,7 @@ impl WorldRenderer {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::camera::FlyInput;
@@ -418,6 +419,15 @@ mod tests {
     const SIZE: (u32, u32) = (640, 360);
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+    /// Whether an answer was asked for and its callback has not run yet.
+    fn is_waiting(world: &WorldRenderer) -> bool {
+        world.icon_probes.gpu.as_ref().is_some_and(|gpu| {
+            gpu.slots
+                .iter()
+                .any(|s| s.state.load(Ordering::Acquire) == WAITING)
+        })
+    }
+
     /// What a probe `distance` metres ahead answers, after a frame with a
     /// solid bar `wall` metres ahead, if any.
     fn answer(
@@ -470,6 +480,17 @@ mod tests {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the GPU finishes");
+        // The tests share one device, and a poll on any thread takes every
+        // finished callback and runs it a moment later. Another test's poll
+        // may have taken this read-back's, so it can still be on its way.
+        let asked = Instant::now();
+        while is_waiting(world) {
+            assert!(
+                asked.elapsed() < Duration::from_secs(10),
+                "the read-back's callback never ran"
+            );
+            std::thread::yield_now();
+        }
         world.icon_probes.collect();
         world.icon_probe_visible(key)
     }
