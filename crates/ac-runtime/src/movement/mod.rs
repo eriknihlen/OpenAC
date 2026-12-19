@@ -2124,7 +2124,7 @@ impl Movement {
 
     /// An item record changed: a registered object's collision takes its
     /// public bitfield (a player-killer status update changes who passes
-    /// through whom).
+    /// through whom). The character's own movement takes it too.
     fn on_item_updated(&mut self, world: &World, guid: u32) {
         let Some(bits) = world
             .item(guid)
@@ -2133,6 +2133,9 @@ impl Movement {
         else {
             return;
         };
+        if let Some(player) = self.player.as_mut().filter(|p| p.guid == guid) {
+            player.controller.own_pvp_flags = resolve_mover_pvp_state(Some(bits)).0;
+        }
         let Some(local_id) = world.object(guid).map(|o| o.key().local_id) else {
             return;
         };

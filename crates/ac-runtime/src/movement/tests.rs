@@ -1718,6 +1718,34 @@ fn a_player_killer_status_update_refreshes_the_registered_collision_flags() {
 
 #[test]
 #[ignore = "needs the retail dat files"]
+fn a_player_killer_status_update_refreshes_the_characters_own_mover_flags() {
+    // The character's status can change while it is in the world: its own
+    // movement follows each change, also back to no status.
+    use ac_core::items::pk_status;
+    use ac_physics::ObjectInfoState;
+    let mut rig = Rig::entered();
+    let flags = |rig: &Rig| rig.movement.controller().unwrap().own_pvp_flags;
+    assert_eq!(flags(&rig), ObjectInfoState::NONE);
+    for (status, expected) in [
+        (pk_status::PK, ObjectInfoState::IS_PK),
+        (pk_status::PK_LITE, ObjectInfoState::IS_PK_LITE),
+        (0x02, ObjectInfoState::NONE), // not a player killer
+    ] {
+        let update = Inbound::PrivateUpdatePropertyInt(ac_proto::PrivateUpdatePropertyInt {
+            sequence: 1,
+            property: ac_core::properties::PropertyInt::PLAYER_KILLER_STATUS.0,
+            value: status,
+        });
+        let mark = rig.world.change_count();
+        rig.world.apply(&update);
+        rig.movement
+            .observe(&mut rig.world, &update, mark, &mut rig.outbox, rig.now);
+        assert_eq!(flags(&rig), expected, "status {status}");
+    }
+}
+
+#[test]
+#[ignore = "needs the retail dat files"]
 fn the_characters_own_rows_follow_it_so_other_bodies_meet_it() {
     // OpenAC `LocalPlayerShadowSynchronizer.SyncPose`: the player is
     // registered like any object and its rows follow the body once it moved
