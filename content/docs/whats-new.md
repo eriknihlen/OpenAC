@@ -12,6 +12,16 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.29 (2026-12-21)
+
+- Plugin API 1.20: a plugin's text box can keep the cursor after Enter, so
+  you can type line after line without clicking back into it. MossTank's
+  Monster Rules window uses it. Plugins built for older API versions behave
+  as before. Code by eriknihlen and Claude.
+- Right-clicking a row in a plugin's list now selects that row and tells the
+  plugin which row it was, so its context menu acts on the row you clicked.
+  Code by eriknihlen and Claude.
+
 ## OpenAC (Rust) 0.2.28 (2026-12-19)
 
 - A monster that died and went out of range no longer leaves an invisible
