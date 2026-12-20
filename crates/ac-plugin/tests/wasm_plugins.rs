@@ -2809,6 +2809,61 @@ fn uidemo_keeps_its_ui_in_the_session_with_or_without_a_window() {
     assert_eq!(api.ui.image_count("openac.uidemo"), 0);
 }
 
+/// What a window's text field tells reaches the plugin as an action, and
+/// the values the plugin sets while it answers say it knew that text; those
+/// it set before do not, although both were waiting together.
+#[test]
+fn a_plugins_values_say_which_field_text_it_had_heard() {
+    use ac_plugin_ui::{ActionValue, UiChange, UiInput, UiValue};
+    let root = Root::new("uidemo-field-text");
+    install(&root.0, "uidemo");
+    let mut api = FakeSession::default();
+    let mut plugins = session(&[&root.0], None);
+    plugins.start(&mut api);
+    let panel = api.ui.panels().next().unwrap().id;
+    api.ui.take_changes();
+    let volume = |value| UiInput::Action {
+        panel,
+        handler: "SetVolume".into(),
+        value: ActionValue::Float(value),
+    };
+    api.ui.input(volume(30.0));
+    api.ui.input(UiInput::FieldText {
+        panel,
+        handler: "Submit".into(),
+        text: "hi".into(),
+        number: 7,
+    });
+    api.ui.input(volume(80.0));
+    plugins.pump(0.0, Some(1), &mut api);
+    let messages = api.messages("openac.uidemo");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.starts_with("uidemo ui Submit:") && m.ends_with(r#"submitted=["hi"]"#)),
+        "{messages:?}"
+    );
+    let volumes: Vec<(UiValue, u32)> = api
+        .ui
+        .take_changes()
+        .into_iter()
+        .filter_map(|change| match change {
+            UiChange::PanelValues { values, heard, .. } => Some((values, heard)),
+            _ => None,
+        })
+        .flat_map(|(values, heard)| {
+            values
+                .into_iter()
+                .filter(|(name, _)| name == "Volume")
+                .map(move |(_, value)| (value, heard))
+        })
+        .collect();
+    assert_eq!(
+        volumes,
+        [(UiValue::Float(30.0), 0), (UiValue::Float(80.0), 7)]
+    );
+}
+
 /// A held pointer's release reaches the plugin through the session measured
 /// from where the canvas is now, not from where the window still had it:
 /// the window follows the plugin's moves a moment late. `uidemo`'s canvas

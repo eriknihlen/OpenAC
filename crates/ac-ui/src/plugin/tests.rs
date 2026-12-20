@@ -1472,11 +1472,12 @@ fn handed(outbox: &PluginOutbox, name: &str) -> Vec<String> {
         .borrow()
         .iter()
         .filter_map(|i| match i {
-            UiInput::Action {
+            UiInput::FieldText { handler, text, .. }
+            | UiInput::Action {
                 handler,
-                value: ActionValue::Text(t),
+                value: ActionValue::Text(text),
                 ..
-            } if handler == name => Some(t.clone()),
+            } if handler == name => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -1946,4 +1947,461 @@ fn a_list_button_reports_its_row_to_the_plugin_and_selects_nothing() {
             value: ActionValue::Int(2)
         }]
     );
+}
+
+// ── A field the player is in and the values its plugin pushes ────────────
+
+/// A window and its session with the link between them held open, as on a
+/// slow connection: what the player does waits until [`Self::hear`], what
+/// the plugin pushes until [`Self::show`].
+struct FieldLink {
+    host: UiHost,
+    outbox: PluginOutbox,
+    session: PluginUi,
+    copy: ac_plugin_ui::PluginUiView,
+    panel: u32,
+    field: ElementId,
+    revision: u64,
+}
+
+impl FieldLink {
+    /// A window with a field the player is in, showing `{Draft}`, with
+    /// `attributes`; the field keeps the cursor after Enter, and so takes
+    /// its plugin's changes while the player is in it.
+    fn new(attributes: &str) -> Self {
+        Self::plain(&format!(r#"keepfocusonsubmit="true" {attributes}"#))
+    }
+
+    /// The same without the attribute: a field as every plugin written
+    /// before it has.
+    fn plain(attributes: &str) -> Self {
+        let mut session = PluginUi::new();
+        let panel = session
+            .register_panel(
+                &UiOwner::new("test.link", "Link"),
+                PanelDescriptor::new("main", "Link"),
+                &format!(
+                    r#"<panel x="0" y="0" w="240" h="120">
+  <field x="4" y="4" w="120" h="20" text="{{Draft}}" {attributes}/>
+  <label x="4" y="40" text="{{Status}}"/>
+</panel>"#
+                ),
+                BindingSchema::new("LinkBinding")
+                    .with("Draft", K::Text)
+                    .with("Status", K::Text)
+                    .with("Change", K::TextAction)
+                    .with("Submit", K::TextAction)
+                    .with("Down", K::Action),
+            )
+            .unwrap();
+        session
+            .set_values(
+                "test.link",
+                panel,
+                vec![("Draft".into(), UiValue::Text(String::new()))],
+            )
+            .unwrap();
+        session.take_changes();
+        let mut copy = ac_plugin_ui::PluginUiView::new();
+        copy.apply_all(session.snapshot());
+        let (mut host, outbox, frame) = mounted(&copy.panels[0]);
+        let (x, y) = host.root.screen_position(frame);
+        click(&mut host, x as i32 + 20, y as i32 + 10);
+        let field = host.root.keyboard_focus().unwrap();
+        Self {
+            host,
+            outbox,
+            session,
+            copy,
+            panel,
+            field,
+            revision: 1,
+        }
+    }
+
+    /// The plugin hears the oldest thing the player did that it has not
+    /// heard yet: the handler and its text.
+    fn hear(&mut self) -> Option<(String, String)> {
+        let input = {
+            let mut waiting = self.outbox.borrow_mut();
+            if waiting.is_empty() {
+                return None;
+            }
+            waiting.remove(0)
+        };
+        self.session.input(input);
+        let (_, event) = self.session.take_events().pop()?;
+        self.session.delivering(&event);
+        match event {
+            ac_plugin_ui::UiEvent::FieldText { handler, text, .. } => Some((handler, text)),
+            ac_plugin_ui::UiEvent::Action { handler, value, .. } => Some((
+                handler,
+                match value {
+                    ActionValue::Text(text) => text,
+                    _ => String::new(),
+                },
+            )),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The plugin hears everything, storing each text it is told in
+    /// `{Draft}` as plugins do.
+    fn hear_and_echo(&mut self) {
+        while let Some((handler, text)) = self.hear() {
+            if handler == "Change" {
+                self.push("Draft", &text);
+            }
+        }
+    }
+
+    fn push(&mut self, name: &str, text: &str) {
+        self.session
+            .set_values(
+                "test.link",
+                self.panel,
+                vec![(name.to_owned(), UiValue::Text(text.to_owned()))],
+            )
+            .unwrap();
+    }
+
+    /// What the plugin pushed arrives, all at once, and is shown.
+    fn show(&mut self) {
+        self.copy.apply_all(self.session.take_changes());
+        self.revision += 1;
+        let (view, revision) = (&self.copy.panels[0], self.revision);
+        self.host
+            .with_controller::<PluginPanelController, _>(&view.window_name(), |c, ui| {
+                c.sync(ui, view, revision, &mut NoIcons, PluginTheme::Classic);
+            });
+    }
+
+    fn text(&self) -> String {
+        let field = self.host.root.widget::<MarkupField>(self.field).unwrap();
+        field.inner.text()
+    }
+
+    fn typed(&mut self, text: &str) {
+        typed(&mut self.host, text);
+    }
+
+    fn enter(&mut self) {
+        press(&mut self.host, crate::event::Key::Enter);
+    }
+}
+
+#[test]
+fn a_late_echo_never_replaces_newer_typing() {
+    let mut l = FieldLink::new(r#"onchange="{Change}""#);
+    l.typed("abc");
+    for _ in 0..2 {
+        // The plugin has heard "a", then "ab", and stored it.
+        let (_, text) = l.hear().unwrap();
+        l.push("Draft", &text);
+        l.show();
+        assert_eq!(l.text(), "abc");
+    }
+    l.hear_and_echo();
+    l.show();
+    assert_eq!(l.text(), "abc");
+    // An echo of the text shown leaves the caret where the player put it.
+    press(&mut l.host, crate::event::Key::Home);
+    l.typed("x");
+    l.hear_and_echo();
+    l.show();
+    l.typed("y");
+    assert_eq!(l.text(), "xyabc");
+}
+
+#[test]
+fn an_echo_that_reads_like_the_newest_text_is_still_known_as_old() {
+    // "a", "ab", then back to "a": the first echo looks up to date, the
+    // second like a change the plugin made.
+    let mut l = FieldLink::new(r#"onchange="{Change}""#);
+    l.typed("ab");
+    press(&mut l.host, crate::event::Key::Backspace);
+    for _ in 0..3 {
+        let (_, text) = l.hear().unwrap();
+        l.push("Draft", &text);
+        l.show();
+        assert_eq!(l.text(), "a");
+    }
+}
+
+#[test]
+fn a_plugin_clears_and_completes_the_field_the_player_is_in() {
+    let mut l = FieldLink::new(r#"onchange="{Change}" onsubmit="{Submit}""#);
+    l.typed("dru");
+    l.hear_and_echo();
+    l.push("Draft", "Drudge");
+    l.show();
+    assert_eq!(l.text(), "Drudge");
+    assert_eq!(l.host.root.keyboard_focus(), Some(l.field));
+    // The player goes on at the end of it.
+    l.typed("s");
+    assert_eq!(l.text(), "Drudges");
+    l.enter();
+    l.hear_and_echo();
+    l.push("Draft", "");
+    l.show();
+    assert_eq!(l.text(), "");
+    assert_eq!(l.host.root.keyboard_focus(), Some(l.field));
+}
+
+#[test]
+fn a_late_clear_never_replaces_the_next_line() {
+    let mut l = FieldLink::new(r#"onchange="{Change}" onsubmit="{Submit}""#);
+    l.typed("one");
+    l.enter();
+    l.hear_and_echo();
+    l.push("Draft", "");
+    // The player types on before the clear arrives.
+    l.typed("t");
+    l.show();
+    assert_eq!(l.text(), "onet");
+}
+
+#[test]
+fn a_clear_arriving_with_the_echoes_before_it_still_clears() {
+    // Every echo and the clear come at once: the value is what the window
+    // last showed, and has changed all the same.
+    let mut l = FieldLink::new(r#"onchange="{Change}" onsubmit="{Submit}""#);
+    l.typed("one");
+    l.enter();
+    l.hear_and_echo();
+    l.push("Draft", "");
+    l.show();
+    assert_eq!(l.text(), "");
+}
+
+#[test]
+fn a_late_echo_does_not_bring_back_a_line_enter_cleared() {
+    let mut l = FieldLink::new(r#"onchange="{Change}" onsubmit="{Submit}" clearonsubmit="true""#);
+    l.typed("ab");
+    l.enter();
+    assert_eq!(l.text(), "");
+    // "a", "ab", the submitted line and the emptied field, each shown.
+    while let Some((handler, text)) = l.hear() {
+        if handler == "Change" {
+            l.push("Draft", &text);
+        }
+        l.show();
+        assert_eq!(l.text(), "", "after {handler} {text:?}");
+    }
+}
+
+#[test]
+fn an_old_value_stays_old_when_another_value_follows_it() {
+    // The plugin stored "a", then heard the rest and only changed its
+    // status: the field's value is still the one set before it knew.
+    let mut l = FieldLink::new(r#"onchange="{Change}""#);
+    l.typed("abc");
+    l.hear();
+    l.push("Draft", "a");
+    while l.hear().is_some() {}
+    l.push("Status", "not valid");
+    l.show();
+    assert_eq!(l.text(), "abc");
+}
+
+#[test]
+fn a_field_its_plugin_is_not_told_about_keeps_what_is_typed() {
+    // No `onchange`: the plugin learns of the text at Enter, and may change
+    // it from then on.
+    let mut l = FieldLink::new(r#"onsubmit="{Submit}" ondown="{Down}""#);
+    l.push("Draft", "before");
+    l.show();
+    assert_eq!(l.text(), "before");
+    l.typed("!");
+    l.push("Draft", "other");
+    l.show();
+    assert_eq!(l.text(), "before!");
+    // An arrow key tells it nothing of the text.
+    press(&mut l.host, crate::event::Key::Down);
+    assert_eq!(l.hear().unwrap().0, "Down");
+    l.push("Draft", "down");
+    l.show();
+    assert_eq!(l.text(), "before!");
+    l.enter();
+    assert_eq!(l.hear(), Some(("Submit".into(), "before!".into())));
+    l.push("Draft", "");
+    l.show();
+    assert_eq!(l.text(), "");
+}
+
+#[test]
+fn pasted_text_is_typing_too() {
+    let mut l = FieldLink::new(r#"onsubmit="{Submit}""#);
+    let field = l.field;
+    l.host.root.paste(field, "pasted");
+    l.host.pump();
+    l.push("Draft", "other");
+    l.show();
+    assert_eq!(l.text(), "pasted");
+}
+
+#[test]
+fn a_window_that_attaches_later_does_not_inherit_what_the_last_one_told() {
+    let mut l = FieldLink::new(r#"onchange="{Change}""#);
+    l.typed("abcdef");
+    l.hear_and_echo();
+    // A new window, whose player types before the plugin hears of it.
+    let mut session = std::mem::take(&mut l.session);
+    session.take_changes();
+    let mut copy = ac_plugin_ui::PluginUiView::new();
+    copy.apply_all(session.snapshot());
+    let (mut host, outbox, frame) = mounted(&copy.panels[0]);
+    let (x, y) = host.root.screen_position(frame);
+    click(&mut host, x as i32 + 20, y as i32 + 10);
+    let field = host.root.keyboard_focus().unwrap();
+    let mut l = FieldLink {
+        host,
+        outbox,
+        session,
+        copy,
+        panel: l.panel,
+        field,
+        revision: 1,
+    };
+    press(&mut l.host, crate::event::Key::End);
+    l.typed("g");
+    l.push("Draft", "other");
+    l.show();
+    assert_eq!(l.text(), "abcdefg");
+}
+
+/// How a plugin's `onchange` may store what it is told.
+type Rewrite = fn(&str) -> String;
+
+/// One decimal, as a setting kept as a number reads back.
+fn one_decimal(text: &str) -> String {
+    format!("{:.1}", text.trim().parse::<f32>().unwrap_or(0.0))
+}
+
+/// A whole number kept within limits.
+fn within_limits(text: &str) -> String {
+    text.trim()
+        .parse::<i32>()
+        .unwrap_or(5)
+        .clamp(5, 75)
+        .to_string()
+}
+
+fn trimmed(text: &str) -> String {
+    text.trim().to_owned()
+}
+
+/// Types `keys` in a field without the attribute, its plugin storing
+/// `rewrite` of the text at each key: what was typed stands, and leaving the
+/// field shows what is `stored`.
+fn typed_while_rewritten(keys: &str, rewrite: Rewrite, stored: &str) {
+    let mut l = FieldLink::plain(r#"onchange="{Change}""#);
+    for (i, c) in keys.char_indices() {
+        l.typed(&c.to_string());
+        let (_, text) = l.hear().unwrap();
+        l.push("Draft", &rewrite(&text));
+        l.show();
+        assert_eq!(l.text(), keys[..=i]);
+    }
+    press(&mut l.host, crate::event::Key::Escape);
+    l.show();
+    assert_eq!(l.text(), stored);
+}
+
+#[test]
+fn a_plugin_that_formats_each_edit_does_not_stop_the_player_typing() {
+    typed_while_rewritten("12", one_decimal, "12.0");
+}
+
+#[test]
+fn a_plugin_that_limits_each_edit_does_not_stop_the_player_typing() {
+    typed_while_rewritten("12", within_limits, "12");
+}
+
+#[test]
+fn a_plugin_that_trims_each_edit_does_not_stop_the_player_typing() {
+    typed_while_rewritten(" a b ", trimmed, "a b");
+}
+
+#[test]
+fn a_field_without_the_attribute_follows_its_value_only_out_of_focus() {
+    use crate::event::Key;
+    let mut l = FieldLink::plain(r#"onchange="{Change}" onsubmit="{Submit}""#);
+    l.typed("1");
+    l.hear();
+    l.push("Draft", "1.0");
+    l.show();
+    assert_eq!(l.text(), "1");
+    // Enter ends the edit, and the value is shown.
+    l.enter();
+    assert_eq!(l.host.root.keyboard_focus(), None);
+    assert_eq!(l.text(), "1");
+    l.show();
+    assert_eq!(l.text(), "1.0");
+    assert_eq!(l.hear(), Some(("Submit".into(), "1".into())));
+    // The focus returns: the player has the text again, even before typing.
+    l.host.root.set_keyboard_focus(Some(l.field));
+    l.push("Draft", "7.0");
+    l.show();
+    assert_eq!(l.text(), "1.0");
+    press(&mut l.host, Key::End);
+    l.typed("5");
+    l.hear();
+    l.push("Draft", "1.1");
+    l.show();
+    assert_eq!(l.text(), "1.05");
+    press(&mut l.host, Key::Escape);
+    l.show();
+    assert_eq!(l.text(), "1.1");
+}
+
+#[test]
+fn a_field_without_the_attribute_goes_by_how_its_value_reads() {
+    // Set to something else and back before the window looked: no change.
+    let mut l = FieldLink::plain(r#"onchange="{Change}" onsubmit="{Submit}""#);
+    l.typed("one");
+    l.enter();
+    l.hear_and_echo();
+    l.push("Draft", "");
+    l.show();
+    assert_eq!(l.text(), "one");
+}
+
+#[test]
+fn a_field_without_the_attribute_that_clears_on_enter_follows_as_it_did() {
+    let mut l = FieldLink::plain(r#"onchange="{Change}" onsubmit="{Submit}" clearonsubmit="true""#);
+    l.typed("ab");
+    l.enter();
+    assert_eq!(l.host.root.keyboard_focus(), None);
+    let mut shown = vec![l.text()];
+    while let Some((handler, text)) = l.hear() {
+        if handler == "Change" {
+            l.push("Draft", &text);
+        }
+        l.show();
+        shown.push(l.text());
+    }
+    // Nobody is in it: each value as it comes ("a", "ab", the line
+    // submitted, the emptied field).
+    assert_eq!(shown, ["", "a", "ab", "ab", ""]);
+}
+
+#[test]
+fn only_a_field_with_the_attribute_numbers_what_it_tells() {
+    let told = |mut l: FieldLink| {
+        l.typed("a");
+        l.enter();
+        let outbox = l.outbox.borrow();
+        outbox
+            .iter()
+            .map(|input| match input {
+                UiInput::FieldText { number, .. } => *number,
+                UiInput::Action { .. } => 0,
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let handlers = r#"onchange="{Change}" onsubmit="{Submit}""#;
+    assert_eq!(told(FieldLink::new(handlers)), [1, 2]);
+    assert_eq!(told(FieldLink::plain(handlers)), [0, 0]);
 }

@@ -632,7 +632,8 @@ pub enum Element {
     },
     /// A text entry.
     Field {
-        /// The text shown while nobody types in it.
+        /// The text shown while nobody types in it (see
+        /// `keep_focus_on_submit`).
         text: TextSource,
         /// Every change typed (`Action<string>`).
         onchange: Option<String>,
@@ -663,7 +664,8 @@ pub enum Element {
         /// Empty after Enter.
         clear_on_submit: bool,
         /// Enter keeps the keyboard focus in the field
-        /// (`keepfocusonsubmit`) instead of ending the edit.
+        /// (`keepfocusonsubmit`) instead of ending the edit, and the plugin
+        /// may change the text while the player is in it.
         keep_focus_on_submit: bool,
     },
     /// A drop-down menu.

@@ -391,6 +391,7 @@ impl FakeHost {
         self.ui.input(input);
         for (owner, event) in self.ui.take_events() {
             if owner == self.plugin_id {
+                self.ui.delivering(&event);
                 let event = self.ui.pointer_as_placed_now(event);
                 let event = ac_plugin_abi::ui_host::event(event);
                 self.send(plugin, &event);

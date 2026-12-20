@@ -254,7 +254,7 @@ fn the_docks_gear_opens_and_closes_the_appearance_window() {
     use ac_ui::plugin::dock::{PluginDock, WINDOW};
     const APPEARANCE: &str = "plugin:openac:appearance";
     let size = (1280, 720);
-    let (state, _) = session();
+    let (mut state, _) = session();
     let mut ui = WindowUi::build(dats(), size).expect("the UI builds");
     let mut scene = Scene::default();
     scene.apply(PresentationEvent::Interface(InterfaceEvent::PluginUi(
@@ -300,7 +300,7 @@ fn the_dock_takes_its_saved_place_and_a_drag_is_saved_when_it_ends() {
     use ac_ui::event::MouseButton;
     use ac_ui::plugin::dock::{DockMode, PluginDock, WINDOW};
     let size = (1280, 720);
-    let (state, _) = session();
+    let (mut state, _) = session();
     let mut ui = WindowUi::build(dats(), size).expect("the UI builds");
     let mut scene = Scene::default();
     scene.apply(PresentationEvent::Interface(InterfaceEvent::PluginUi(
@@ -413,7 +413,7 @@ fn the_docks_dragged_place_survives_an_options_window_change() {
     use ac_ui::panels::options::Section;
     use ac_ui::plugin::dock::{DockMode, PluginDock, WINDOW};
     let size = (1280, 720);
-    let (state, _) = session();
+    let (mut state, _) = session();
     let mut saved = PlayerSettings::default();
     saved.plugin_ui.dock = "top".to_owned();
     let mut ui = WindowUi::build_with(dats(), size, &saved, vec!["1280x720".into()], None)
@@ -468,7 +468,7 @@ fn the_picked_plugin_theme_survives_an_options_window_change() {
     use ac_ui::widgets::Menu;
     const APPEARANCE: &str = "plugin:openac:appearance";
     let size = (1280, 720);
-    let (state, _) = session();
+    let (mut state, _) = session();
     let mut ui = WindowUi::build(dats(), size).expect("the UI builds");
     let mut scene = Scene::default();
     scene.apply(PresentationEvent::Interface(InterfaceEvent::PluginUi(

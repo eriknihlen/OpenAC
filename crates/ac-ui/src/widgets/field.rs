@@ -424,7 +424,15 @@ impl Field {
     /// Follow a value the owner keeps: while nobody is typing in the field,
     /// a value that changed behind it is shown.
     pub fn follow_bound_text(&mut self, bound: &str) {
-        if self.focused || self.last_bound_text.as_deref() == Some(bound) {
+        if !self.focused {
+            self.take_bound_text(bound, false);
+        }
+    }
+
+    /// Show the owner's value when it changed since the last one taken (or
+    /// was `set_again`, reading the same), whoever is in the field.
+    pub(crate) fn take_bound_text(&mut self, bound: &str, set_again: bool) {
+        if !set_again && self.last_bound_text.as_deref() == Some(bound) {
             return;
         }
         self.last_bound_text = Some(bound.to_owned());

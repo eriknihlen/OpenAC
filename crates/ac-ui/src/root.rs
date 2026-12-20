@@ -855,7 +855,7 @@ impl UiRoot {
     /// ([`UiOutput::PasteRequest`]).
     pub fn paste(&mut self, id: ElementId, text: &str) {
         if self.widget::<crate::plugin::MarkupField>(id).is_some() {
-            self.with::<crate::plugin::MarkupField, _>(id, |f, ui| f.inner.paste(ui, id, text));
+            self.with::<crate::plugin::MarkupField, _>(id, |f, ui| f.paste(ui, id, text));
             return;
         }
         if self.widget::<crate::widgets::Menu>(id).is_some() {

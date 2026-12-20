@@ -925,6 +925,16 @@ pub fn event(event: ui::UiEvent) -> Event {
         });
     }
     Event::Ui(match event {
+        ui::UiEvent::FieldText {
+            panel,
+            handler,
+            text,
+            ..
+        } => abi::UiEvent::Action(UiAction {
+            panel,
+            handler,
+            value: ActionValue::Text(text),
+        }),
         ui::UiEvent::Action {
             panel,
             handler,

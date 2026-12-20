@@ -338,6 +338,7 @@ pub(super) fn build_set(
                 text,
                 onup,
                 ondown,
+                onchange,
                 onsubmit,
                 onblur,
                 ..
@@ -359,12 +360,13 @@ pub(super) fn build_set(
                 ui.add(
                     parent,
                     e,
-                    MarkupField {
-                        inner: field,
-                        emit: b.emit.clone(),
-                        onup: onup.clone(),
-                        ondown: ondown.clone(),
-                    },
+                    MarkupField::new(
+                        field,
+                        b.emit.clone(),
+                        onup.clone(),
+                        ondown.clone(),
+                        onchange.is_some(),
+                    ),
                 )
             }
             Markup::Menu {

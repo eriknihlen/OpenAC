@@ -112,6 +112,10 @@ pub struct PanelView {
     pub document: Arc<MarkupDocument>,
     /// The bindings' values, by name.
     pub values: BTreeMap<String, UiValue>,
+    /// How much of what the attached window's text fields told it the
+    /// plugin had heard when it last changed each value: the number of the
+    /// last [`UiInput::FieldText`] delivered to it. Absent: none.
+    pub heard: BTreeMap<String, u32>,
     /// Text set on controls (`SetControlLabel`), by element index; it
     /// replaces the markup's text and binding.
     pub label_overrides: BTreeMap<usize, String>,
@@ -141,6 +145,17 @@ impl PanelView {
             None => true,
             Some(name) => BoolSource::Bound(name.clone()).read(&self.values, true),
         }
+    }
+
+    /// Sets a binding's value, changed by its plugin after it had heard
+    /// field text number `heard` (0: none).
+    pub fn set_value(&mut self, name: String, value: UiValue, heard: u32) {
+        if heard == 0 {
+            self.heard.remove(&name);
+        } else {
+            self.heard.insert(name.clone(), heard);
+        }
+        self.values.insert(name, value);
     }
 
     /// On screen: requested, and the bound visibility allows it (OpenAC
@@ -981,6 +996,9 @@ pub enum UiChange {
         panel: u32,
         /// The new values.
         values: Vec<(String, UiValue)>,
+        /// The number of the last [`UiInput::FieldText`] the plugin had
+        /// heard when it set them (0: none).
+        heard: u32,
     },
     /// The show or close request changed.
     PanelRequestedVisible {
@@ -1175,6 +1193,22 @@ pub enum UiInput {
         /// Its argument.
         value: ActionValue,
     },
+    /// The handler of a text field that takes its plugin's changes while the
+    /// player is in it (`keepfocusonsubmit`) fired with the field's text;
+    /// any other field's is an [`Self::Action`]. The plugin hears it as any
+    /// action; the values it sets from then on carry the number
+    /// back, so the window can tell a value set with this text known from
+    /// one set before.
+    FieldText {
+        /// The panel.
+        panel: u32,
+        /// The handler's binding name.
+        handler: String,
+        /// The text.
+        text: String,
+        /// The window's number for it, counted up from 1 for each panel.
+        number: u32,
+    },
     /// The player opened (`true`) or closed (`false`) a plugin window
     /// (dock slot, close or minimize button).
     PanelShown {
@@ -1275,6 +1309,18 @@ pub enum UiInput {
 /// Something a plugin hears from its UI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiEvent {
+    /// The handler of a text field that numbers its text fired: to the
+    /// plugin an action like any other (see [`UiInput::FieldText`]).
+    FieldText {
+        /// The panel.
+        panel: u32,
+        /// The handler's binding name.
+        handler: String,
+        /// The text.
+        text: String,
+        /// The window's number for it.
+        number: u32,
+    },
     /// A handler of one of its panels fired.
     Action {
         /// The panel.

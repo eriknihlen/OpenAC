@@ -395,16 +395,43 @@ and draws the column left-aligned.
 
 **Text fields.** A `<field>` hands its text back through `onchange` (every
 edit), `onsubmit` (Enter, with text that is not blank) and `onblur` (the field
-loses the keyboard). Enter ends the edit of a one-line field: the keyboard goes
-back to the game, and the next line takes another click. With
-`keepfocusonsubmit="true"` (API 1.20) the cursor stays in the field after Enter,
-blank or not, so the player can type one line after another; Escape, Tab or a
-click elsewhere still leaves it. It is off by default and goes well with
-`clearonsubmit="true"`, which empties the field on Enter. `onblur` then fires
-when the player leaves the field, not at Enter, so a field with both handlers
-hears a line it submitted and kept again as it is left. A client older than
-1.20 ignores the attribute, as it ignores any it does not know: the window opens
-as usual and Enter ends the edit. `StartInfo::api_version` is the client's
+loses the keyboard). It shows the value of its `text` binding and follows it
+while nobody is in the field. While the player is in it, what they type stands,
+whatever the plugin sets: the value is shown once they leave. So `onchange` may
+store the text in another form, such as a number with one decimal. Enter ends
+the edit of a one-line field: the keyboard goes back to the game, and the next
+line takes another click.
+
+`keepfocusonsubmit="true"` (API 1.20) is for a field the player enters one line
+after another in. It is off by default, and does two things together:
+
+- **The cursor stays in the field after Enter,** blank or not. Escape, Tab or a
+  click elsewhere still leaves it. `onblur` then fires when the player leaves
+  the field, not at Enter, so a field with both handlers hears a line it
+  submitted and kept again as it is left.
+- **The plugin can change the text while the player is in the field,** to
+  complete a name or clear the line. A change is shown only when the plugin made
+  it knowing everything typed there: after it heard the last edit through
+  `onchange`, or the line through `onsubmit`. A value set before that, such as an
+  earlier edit stored and shown a moment late, is passed over, so it never takes
+  newer typing away.
+
+The binding of such a field must therefore read back exactly what `onchange` was
+told, unless the plugin means to change the text. One that formats, limits or
+trims it changes it under the cursor at every key: typing `1` and getting `1.0`,
+the player can never type `12`. Do that in `onsubmit` or `onblur`. And:
+
+- Without `onchange`, the plugin cannot change the field from the first key
+  typed until Enter hands it the line.
+- Setting a binding to the value it already has is no change. A plugin that
+  clears the line by setting an empty text must have stored what was typed
+  first; `clearonsubmit="true"` empties the field on Enter without that.
+- In a `<repeat>` row only the cursor stays; the text follows the row's item
+  once the player leaves the field, as without the attribute.
+
+A client older than 1.20 ignores the attribute, as it ignores any it does not
+know: the window opens as usual, Enter ends the edit, and the field follows its
+binding once the player has left it. `StartInfo::api_version` is the client's
 version, for a plugin that wants to tell the two apart.
 
 **Context menus.** A `<contextmenu items="{Menu}" onselect="{Pick}"

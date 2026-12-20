@@ -1127,3 +1127,25 @@ fn a_150_row_repeat_keeps_every_row_through_a_shuffle() {
     let tops: Vec<f32> = after.iter().map(|r| m.top(r[0])).collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
 }
+
+#[test]
+fn a_focused_field_in_a_row_keeps_its_text_whatever_its_item_says() {
+    // A list is pushed whole, so a row's text cannot be told to be newer
+    // than the typing: a row's field follows its item while nobody is in it.
+    let mut m = Rig::new(
+        "<repeat items=\"{Rows}\" key=\"{Id}\"><field w=\"120\" h=\"20\" text=\"{Label}\"/></repeat>",
+        vec![("Rows", list(vec![row("a", "one")]))],
+    );
+    let field = m.copies()[0];
+    let text = |m: &Rig| {
+        let field = m.host.root.widget::<MarkupField>(field).unwrap();
+        field.inner.text()
+    };
+    m.click(field, MouseButton::Left);
+    m.set("Rows", list(vec![row("a", "two")]));
+    m.frame();
+    assert_eq!(text(&m), "one");
+    m.host.key_down(Key::Escape, Modifiers::default());
+    m.frame();
+    assert_eq!(text(&m), "two");
+}

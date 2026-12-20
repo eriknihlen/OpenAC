@@ -76,11 +76,11 @@ fn session(controlling: bool) -> Session {
 
 /// A page built over the dats with the plugin window streamed in.
 fn page_with_plugin_window(controlling: bool) -> Page {
-    page_with(&plugin_ui(), controlling)
+    page_with(&mut plugin_ui(), controlling)
 }
 
 /// A page built over the dats with `state`'s plugin windows streamed in.
-fn page_with(state: &PluginUi, controlling: bool) -> Page {
+fn page_with(state: &mut PluginUi, controlling: bool) -> Page {
     let mut page = Page::open();
     page.preload();
     page.panels().init(WIDTH, HEIGHT, 1.0, 0.0);
@@ -202,7 +202,7 @@ fn a_press_over_empty_space_sends_nothing() {
 #[ignore = "reads the installed dats"]
 fn a_press_on_a_plugin_windows_title_raises_it() {
     let other = "plugin:test.other:main";
-    let mut page = page_with(&two_windows(), true);
+    let mut page = page_with(&mut two_windows(), true);
     sent(&mut page);
     assert!(
         z_order(&mut page, other) > z_order(&mut page, MAIN),

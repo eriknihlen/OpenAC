@@ -33,7 +33,7 @@ use ac_plugin_ui::flex::{FlexMeasurement, FlexNode, FlexSize};
 use ac_plugin_ui::list::ColumnPress;
 use ac_plugin_ui::markup::{
     Anchors, ColorSource, ColumnKind, Element as Markup, IconKind, IconSource, ListBody,
-    MarkupDocument, Values, normalize_icon,
+    MarkupDocument, TextSource, Values, normalize_icon,
 };
 use ac_plugin_ui::{ActionValue, PanelView, Rgba, UiInput, UiValue};
 
@@ -328,6 +328,8 @@ pub struct PluginPanelController {
     /// The size the window had before its content grew it, and the size it
     /// grew to; cleared once the player sizes it otherwise.
     growth: Option<((f32, f32), (f32, f32))>,
+    /// The number of the last text a field told the plugin.
+    field_texts: u32,
 }
 
 /// Enters `id`, just built for markup element `index` under a flex
@@ -580,6 +582,7 @@ pub fn build_panel_with_state(
         content,
         chrome_h,
         growth: None,
+        field_texts: 0,
     };
     // Each `<repeat>`'s first rows, before the first measurement, so the
     // window opens at a size that holds them.
@@ -860,14 +863,50 @@ impl PluginPanelController {
         let Some(handler) = handler else {
             return false;
         };
-        let handler = match self.sets.get(&set) {
-            Some(s) => format!("{}{handler}", s.prefix.borrow()),
-            None => handler.clone(),
-        };
         self.push(UiInput::Action {
             panel: self.panel,
-            handler,
+            handler: self.handler_name(set, handler),
             value,
+        });
+        true
+    }
+
+    /// What `handler` of an element of set `set` reaches the plugin as.
+    fn handler_name(&self, set: u32, handler: &str) -> String {
+        match self.sets.get(&set) {
+            Some(s) => format!("{}{handler}", s.prefix.borrow()),
+            None => handler.to_owned(),
+        }
+    }
+
+    /// Fires `handler` of a field of set `set` with the field's text. One
+    /// that takes its plugin's changes while the player is in it (the
+    /// window's own, keeping the focus on submit: `keeps_focus`) numbers
+    /// what it tells, to know which values the plugin sets with this text
+    /// known ([`MarkupField::follow`]).
+    fn field_text(
+        &mut self,
+        ui: &mut UiRoot,
+        (set, field): (u32, ElementId),
+        keeps_focus: bool,
+        handler: &Option<String>,
+        text: &str,
+    ) -> bool {
+        if !keeps_focus || set != repeat::WINDOW_SET {
+            return self.action(set, handler, ActionValue::Text(text.to_owned()));
+        }
+        let Some(handler) = handler else {
+            return false;
+        };
+        self.field_texts += 1;
+        if let Some(f) = ui.widget_mut::<MarkupField>(field) {
+            f.told(self.field_texts);
+        }
+        self.push(UiInput::FieldText {
+            panel: self.panel,
+            handler: self.handler_name(set, handler),
+            text: text.to_owned(),
+            number: self.field_texts,
         });
         true
     }
@@ -1217,9 +1256,15 @@ impl PluginPanelController {
                     color: c,
                     default_background,
                     default_color,
+                    keep_focus_on_submit,
                     ..
                 } => {
                     let bound = text.read(values).unwrap_or_default();
+                    let takes = overrides.filter(|_| *keep_focus_on_submit);
+                    let heard = takes.map(|view| match text {
+                        TextSource::Bound(name) => view.heard.get(name).copied().unwrap_or(0),
+                        _ => 0,
+                    });
                     let bg = match (p, default_background) {
                         (Some(p), true) => p.field,
                         _ => read_color(background, values, p),
@@ -1229,7 +1274,7 @@ impl PluginPanelController {
                         _ => read_color(c, values, p),
                     };
                     if let Some(w) = ui.widget_mut::<MarkupField>(el) {
-                        w.inner.follow_bound_text(&bound);
+                        w.follow(&bound, heard);
                         w.inner.background_color = bg;
                         w.inner.text_color = col;
                         w.inner.theme_palette = palette;
@@ -1740,15 +1785,30 @@ impl PanelController for PluginPanelController {
                 onchange,
                 ActionValue::Float(min + position * (max - min)),
             ),
-            (Markup::Field { onchange, .. }, ElementMessage::TextChanged(text)) => {
-                self.action(set, onchange, ActionValue::Text(text.clone()))
-            }
-            (Markup::Field { onsubmit, .. }, ElementMessage::Submitted(text)) => {
-                self.action(set, onsubmit, ActionValue::Text(text.clone()))
-            }
-            (Markup::Field { onblur, .. }, ElementMessage::FocusLost(text)) => {
-                self.action(set, onblur, ActionValue::Text(text.clone()))
-            }
+            (
+                Markup::Field {
+                    onchange,
+                    keep_focus_on_submit,
+                    ..
+                },
+                ElementMessage::TextChanged(text),
+            ) => self.field_text(ui, (set, element), *keep_focus_on_submit, onchange, text),
+            (
+                Markup::Field {
+                    onsubmit,
+                    keep_focus_on_submit,
+                    ..
+                },
+                ElementMessage::Submitted(text),
+            ) => self.field_text(ui, (set, element), *keep_focus_on_submit, onsubmit, text),
+            (
+                Markup::Field {
+                    onblur,
+                    keep_focus_on_submit,
+                    ..
+                },
+                ElementMessage::FocusLost(text),
+            ) => self.field_text(ui, (set, element), *keep_focus_on_submit, onblur, text),
             (Markup::Menu { onchange, .. }, ElementMessage::MenuSelected(payload)) => {
                 let chosen = self
                     .sets
@@ -1839,6 +1899,76 @@ pub struct MarkupField {
     emit: controls::Emit,
     onup: Option<String>,
     ondown: Option<String>,
+    /// Every edit is told to the plugin (it has an `onchange`).
+    tells_edits: bool,
+    /// The player typed something the plugin was not told yet.
+    untold: bool,
+    /// The number of the last text the plugin was told (0: none).
+    last_told: u32,
+    /// How much the plugin had heard when it set the value last taken.
+    taken: u32,
+}
+
+impl MarkupField {
+    fn new(
+        inner: Field,
+        emit: controls::Emit,
+        onup: Option<String>,
+        ondown: Option<String>,
+        tells_edits: bool,
+    ) -> Self {
+        Self {
+            inner,
+            emit,
+            onup,
+            ondown,
+            tells_edits,
+            untold: false,
+            last_told: 0,
+            taken: 0,
+        }
+    }
+
+    /// The plugin was told the field's text, as the window's text `number`.
+    fn told(&mut self, number: u32) {
+        self.last_told = number;
+        self.untold = false;
+    }
+
+    /// Follow the value the plugin keeps for the text. While nobody is in
+    /// the field a changed value is shown.
+    ///
+    /// While the player is in it, only a field that keeps the focus on
+    /// submit takes one; `heard` is then the number of the last text the
+    /// plugin had heard when it changed the value. It is shown only when
+    /// that was everything typed here: a value set earlier, such as a late
+    /// echo of older text, would take newer typing away, so it is passed
+    /// over. For every other field (`None`) the player's text stands until
+    /// they leave it: its plugin may keep the value in another form (a
+    /// number with one decimal, within limits, trimmed), which would change
+    /// the text under their fingers at each key. So it is for a field in a
+    /// `<repeat>` row, whose list is pushed whole.
+    fn follow(&mut self, bound: &str, heard: Option<u32>) {
+        let Some(heard) = heard else {
+            self.inner.follow_bound_text(bound);
+            return;
+        };
+        if self.inner.is_focused() && (self.untold || heard < self.last_told) {
+            return;
+        }
+        // Set again since the one last taken, it is a change even when it
+        // reads the same: what came between may have been passed over.
+        let set_again = heard > self.taken;
+        self.taken = heard;
+        self.inner.take_bound_text(bound, set_again);
+    }
+
+    /// The clipboard text the field asked for.
+    pub fn paste(&mut self, ui: &mut UiRoot, me: ElementId, clip: &str) {
+        let before = self.inner.text_version();
+        self.inner.paste(ui, me, clip);
+        self.untold |= self.inner.text_version() != before;
+    }
 }
 
 impl crate::tree::Widget for MarkupField {
@@ -1854,7 +1984,21 @@ impl crate::tree::Widget for MarkupField {
                 return true;
             }
         }
-        self.inner.on_event(ui, me, e)
+        // Enter changes a one-line field only by emptying it, which is not
+        // typing: a plugin told of the line knows. One told of every edit
+        // is told of that one too, and until then its values are older.
+        let empties = self.inner.one_line
+            && e.kind == crate::event::kind::KEY_DOWN
+            && matches!(
+                e.key,
+                crate::event::Key::Enter | crate::event::Key::KeypadEnter
+            );
+        let before = self.inner.text_version();
+        let handled = self.inner.on_event(ui, me, e);
+        if self.inner.text_version() != before && (self.tells_edits || !empties) {
+            self.untold = true;
+        }
+        handled
     }
 
     fn draw(&mut self, ui: &mut UiRoot, me: ElementId, rc: &mut crate::draw::RenderContext<'_>) {

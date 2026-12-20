@@ -1450,7 +1450,10 @@ impl PluginSession {
                 continue;
             };
             let event = match api.plugin_ui() {
-                Some(state) => state.pointer_as_placed_now(event),
+                Some(state) => {
+                    state.delivering(&event);
+                    state.pointer_as_placed_now(event)
+                }
                 None => event,
             };
             let event = ac_plugin_abi::ui_host::event(event);
