@@ -398,19 +398,22 @@ edit), `onsubmit` (Enter, with text that is not blank) and `onblur` (the field
 loses the keyboard). It shows the value of its `text` binding and follows it
 while nobody is in the field. While the player is in it, what they type stands,
 whatever the plugin sets: the value is shown once they leave. So `onchange` may
-store the text in another form, such as a number with one decimal. Enter ends
-the edit of a one-line field: the keyboard goes back to the game, and the next
-line takes another click.
+store the text in another form, such as a number with one decimal. A player who
+leaves a field and comes back while the plugin's answers to their last keys are
+still on the way can find an earlier text in it, and lose the last letters. Enter
+ends the edit of a one-line field: the keyboard goes back to the game, and the
+next line takes another click.
 
 `keepfocusonsubmit="true"` (API 1.20) is for a field the player enters one line
-after another in. It is off by default, and does two things together:
+after another in. Use it with `clearonsubmit="true"`, which empties the field at
+Enter itself. It is off by default, and does two things together:
 
 - **The cursor stays in the field after Enter,** blank or not. Escape, Tab or a
   click elsewhere still leaves it. `onblur` then fires when the player leaves
   the field, not at Enter, so a field with both handlers hears a line it
   submitted and kept again as it is left.
 - **The plugin can change the text while the player is in the field,** to
-  complete a name or clear the line. A change is shown only when the plugin made
+  complete a name or put back a line it refused. A change is shown only when the plugin made
   it knowing everything typed there: after it heard the last edit through
   `onchange`, or the line through `onsubmit`. A value set before that, such as an
   earlier edit stored and shown a moment late, is passed over, so it never takes
@@ -423,9 +426,12 @@ the player can never type `12`. Do that in `onsubmit` or `onblur`. And:
 
 - Without `onchange`, the plugin cannot change the field from the first key
   typed until Enter hands it the line.
-- Setting a binding to the value it already has is no change. A plugin that
-  clears the line by setting an empty text must have stored what was typed
-  first; `clearonsubmit="true"` empties the field on Enter without that.
+- Clearing the line from the plugin, by setting an empty text in `onsubmit`,
+  comes a moment after Enter. A player who types `one`, Enter, `two`, Enter before
+  the first clear arrives sends `one` and then `onetwo`. For line after line, use
+  `clearonsubmit="true"` instead.
+- Setting a binding to the value it already has is no change: a plugin that
+  does clear the line must have stored what was typed first.
 - In a `<repeat>` row only the cursor stays; the text follows the row's item
   once the player leaves the field, as without the attribute.
 
