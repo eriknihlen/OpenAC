@@ -389,6 +389,20 @@ moves only text: check, icon and button cells draw as they do. A client
 older than 1.10 ignores the attribute, as it ignores any it does not know,
 and draws the column left-aligned.
 
+**Context menus.** A `<contextmenu items="{Menu}" onselect="{Pick}"
+onopen="{Opened}"/>` inside an element gives it a right-click menu. `onselect`
+hears the index of the item picked. `onopen` hears, as an int, what was
+clicked just before the menu opens, also when there are no items and nothing
+opens. On a `<list>` a right click first selects the row under the pointer,
+through the list's `onchange` as a left click would, and `onopen` then gets
+that row: the plugin's own row number, however the list is sorted, folded or
+scrolled. A row that is already selected is not selected again, and one that is
+part of a `selectmode="multi"` selection leaves the selection as it is. Over
+the header, the scrollbar or the empty space below the rows, and on any other
+element, `onopen` gets -1 and the selection stays. The menu shows the items the
+plugin had pushed before the click. Clients up to 0.2.28 always told a list's
+`onopen` -1 and selected nothing.
+
 ### Canvases in windows
 
 A canvas can sit inside one of the plugin's windows instead of on the screen

@@ -20,7 +20,7 @@ use super::controls::{
     UNLIT_INNER, UNLIT_OUTER,
 };
 use super::style;
-use super::widgets::MarkupLabel;
+use super::widgets::{MarkupLabel, MarkupList};
 use crate::draw::{Color, RenderContext};
 use crate::event::{Key, UiEvent, kind};
 use crate::font::UiFont;
@@ -1068,10 +1068,9 @@ pub struct MarkupContextMenu {
     pub onselect: String,
     /// The opening handler.
     pub onopen: Option<String>,
-    /// The list row a right click selects first, worked out by the owner
-    /// (a list) before the menu opens: the plugin row, and the selection
-    /// handler to call when it is not already selected.
-    pub list_row: Option<(i32, Option<(String, ActionValue)>)>,
+    /// On a list, its own `onchange`: a right click selects the row under
+    /// it through this before the menu opens.
+    pub list_onchange: Option<String>,
     open: bool,
     shown: Vec<String>,
     shown_enabled: Vec<bool>,
@@ -1098,7 +1097,7 @@ impl MarkupContextMenu {
             palette: None,
             onselect,
             onopen,
-            list_row: None,
+            list_onchange: None,
             open: false,
             shown: Vec::new(),
             shown_enabled: Vec::new(),
@@ -1134,15 +1133,14 @@ impl MarkupContextMenu {
         if !available(ui, owner) {
             return false;
         }
-        let row = match self.list_row.take() {
-            Some((row, select)) => {
-                if let Some((handler, value)) = select {
-                    self.emit.act(Some(&handler), value);
-                }
-                row
-            }
-            None => -1,
-        };
+        let (ox, oy) = ui.screen_position(owner);
+        let (x, y) = (sx as f32 - ox, sy as f32 - oy);
+        let (row, select) = ui
+            .with::<MarkupList, _>(owner, |list, ui| list.context_menu_row(ui, owner, x, y))
+            .unwrap_or((-1, None));
+        if let Some(value) = select {
+            self.emit.act(self.list_onchange.as_deref(), value);
+        }
         self.emit.act(self.onopen.as_deref(), ActionValue::Int(row));
         if self.items.is_empty() {
             return false;

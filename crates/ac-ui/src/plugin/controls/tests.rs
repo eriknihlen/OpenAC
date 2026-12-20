@@ -1076,3 +1076,176 @@ fn hiding_a_window_closes_a_popup_open_in_it() {
     m.host.root.hide_window("plugin:test.controls:main");
     assert!(m.host.root.active_popup().is_none());
 }
+
+// ── A list's context menu ────────────────────────────────────────────────
+
+/// The menu inside each list below: `Opened` hears the row, `Choose` the
+/// item.
+const ROW_MENU: &str =
+    r#"<contextmenu items="{RowMenu}" onselect="{Choose}" onopen="{Opened}"/></list>"#;
+
+/// A list window whose menu has no items, so a right click tells the row
+/// and leaves nothing open for the next one to close.
+fn list_with_menu(list: &str, mut values: Vec<(&'static str, UiValue)>) -> Mounted {
+    values.push(("RowMenu", UiValue::TextList(Vec::new())));
+    Mounted::new(
+        &format!("{list}{ROW_MENU}"),
+        list_schema()
+            .with("RowMenu", K::TextList)
+            .with("Choose", K::IntAction)
+            .with("Opened", K::IntAction),
+        values,
+    )
+}
+
+fn right_click(m: &mut Mounted, x: i32, y: i32) {
+    m.host.mouse_down(MouseButton::Right, x, y, 0);
+    m.host.mouse_up(MouseButton::Right, x, y, 0);
+}
+
+#[test]
+fn a_right_click_on_a_list_selects_the_row_then_opens_the_menu_on_it() {
+    let mut m = list_with_menu(
+        r#"<list x="10" y="20" w="200" h="108" items="{Names}" selected="{Selected}" onchange="{Pick}">"#,
+        list_values(),
+    );
+    m.set(
+        "RowMenu",
+        UiValue::TextList(vec!["Use".into(), "Drop".into()]),
+    );
+    let panel = m.panel;
+    right_click(&mut m, 60, 20 + 18 * 2 + 5);
+    // The second item, 18 pixels each from 3 in.
+    m.click(70, 20 + 18 * 2 + 5 + 3 + 18 + 5);
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Pick", ActionValue::Int(2)),
+            action(panel, "Opened", ActionValue::Int(2)),
+            action(panel, "Choose", ActionValue::Int(1)),
+        ]
+    );
+}
+
+#[test]
+fn a_right_click_on_the_selected_row_does_not_select_it_again() {
+    let mut m = list_with_menu(
+        r#"<list x="0" y="0" w="200" h="108" items="{Names}" selected="{Selected}" onchange="{Pick}">"#,
+        list_values(),
+    );
+    let panel = m.panel;
+    m.set("Selected", UiValue::Int(1));
+    right_click(&mut m, 60, 18 + 5);
+    assert_eq!(m.take(), [action(panel, "Opened", ActionValue::Int(1))]);
+}
+
+#[test]
+fn a_right_click_off_a_lists_rows_tells_no_row_and_keeps_the_selection() {
+    // Four rows of 18 in a list 108 high: below them is empty.
+    let mut m = list_with_menu(
+        r#"<list x="0" y="0" w="200" h="108" items="{Names}" selected="{Selected}" onchange="{Pick}">"#,
+        list_values(),
+    );
+    let panel = m.panel;
+    right_click(&mut m, 60, 18 * 4 + 5);
+    assert_eq!(m.take(), [action(panel, "Opened", ActionValue::Int(-1))]);
+}
+
+#[test]
+fn a_right_click_in_a_scrolled_list_tells_the_row_shown_there() {
+    // Two rows fit; the scrollbar takes the last 16 pixels.
+    let mut m = list_with_menu(
+        r#"<list x="0" y="0" w="200" h="36" items="{Names}" selected="{Selected}" onchange="{Pick}">"#,
+        list_values(),
+    );
+    let panel = m.panel;
+    m.host.mouse_move(60, 5);
+    m.host.scroll(-1);
+    right_click(&mut m, 60, 18 + 5);
+    right_click(&mut m, 195, 18 + 5);
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Pick", ActionValue::Int(2)),
+            action(panel, "Opened", ActionValue::Int(2)),
+            action(panel, "Opened", ActionValue::Int(-1)),
+        ]
+    );
+}
+
+#[test]
+fn a_right_click_in_a_sorted_column_list_tells_the_plugins_own_row() {
+    let mut m = list_with_menu(
+        &format!(
+            r#"<list x="0" y="0" w="300" h="108" header="true" selected="{{Selected}}" onchange="{{Pick}}">{LIST_COLUMNS}"#
+        ),
+        list_values(),
+    );
+    let panel = m.panel;
+    // By name: Banderling (3), Drudge (1), mosswart (0), rat (2).
+    m.click(60, 9);
+    m.tick(0.016);
+    m.take();
+    right_click(&mut m, 60, 18 + 5);
+    // A column that handles its own clicks is part of the row too.
+    right_click(&mut m, 220, 18 + 18 + 5);
+    // The header is no row.
+    right_click(&mut m, 60, 9);
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Pick", ActionValue::Int(3)),
+            action(panel, "Opened", ActionValue::Int(3)),
+            action(panel, "Pick", ActionValue::Int(1)),
+            action(panel, "Opened", ActionValue::Int(1)),
+            action(panel, "Opened", ActionValue::Int(-1)),
+        ]
+    );
+}
+
+#[test]
+fn a_right_click_in_a_multi_select_list_keeps_a_selection_it_is_part_of() {
+    let mut m = list_with_menu(
+        r#"<list x="0" y="0" w="300" h="108" selectmode="multi" selected="{Selection}" onchange="{SetRows}">
+             <column type="text" width="120" items="{Names}"/><column type="text" items="{Dists}"/>"#,
+        list_values(),
+    );
+    let panel = m.panel;
+    m.set("Selection", UiValue::IntList(vec![0, 2]));
+    right_click(&mut m, 30, 18 * 2 + 5);
+    right_click(&mut m, 30, 18 + 5);
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Opened", ActionValue::Int(2)),
+            action(panel, "SetRows", ActionValue::IntList(vec![1])),
+            action(panel, "Opened", ActionValue::Int(1)),
+        ]
+    );
+    // A Shift click after it runs from the row it selected.
+    m.set("Selection", UiValue::IntList(vec![1]));
+    m.host.set_modifiers(Modifiers::SHIFT);
+    m.click(30, 18 * 3 + 5);
+    assert_eq!(
+        m.take(),
+        [action(
+            panel,
+            "SetRows",
+            ActionValue::IntList(vec![1, 2, 3])
+        )]
+    );
+}
+
+#[test]
+fn a_right_click_on_a_disabled_list_opens_and_selects_nothing() {
+    let mut m = list_with_menu(
+        r#"<list x="0" y="0" w="200" h="108" items="{Names}" selected="{Selected}" onchange="{Pick}">"#,
+        list_values(),
+    );
+    right_click(&mut m, 60, 5);
+    assert!(!m.take().is_empty());
+    let list = m.element(0);
+    m.host.root.set_enabled(list, false);
+    right_click(&mut m, 60, 5);
+    assert_eq!(m.take(), []);
+}

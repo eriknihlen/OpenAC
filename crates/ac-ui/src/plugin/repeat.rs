@@ -632,16 +632,16 @@ pub(super) fn build_set(
             menu_element.accepts_focus = true;
             menu_element.focus_on_mouse_click = true;
             menu_element.captures_pointer_drag = true;
-            let menu = ui.add(
-                id,
-                menu_element,
-                fold::MarkupContextMenu::new(
-                    menu_font,
-                    menu.onselect.clone(),
-                    menu.onopen.clone(),
-                    b.emit.clone(),
-                ),
+            let mut widget = fold::MarkupContextMenu::new(
+                menu_font,
+                menu.onselect.clone(),
+                menu.onopen.clone(),
+                b.emit.clone(),
             );
+            if let Markup::List { onchange, .. } = &node.element {
+                widget.list_onchange.clone_from(onchange);
+            }
+            let menu = ui.add(id, menu_element, widget);
             if let Some(el) = ui.element_mut(id) {
                 el.context_menu = Some(menu);
             }
