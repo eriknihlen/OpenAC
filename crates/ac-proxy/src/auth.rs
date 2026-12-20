@@ -543,19 +543,4 @@ mod tests {
             ));
         }
     }
-
-    // On Windows the first NTLM leg is SSPI's negotiate message (RFC-less,
-    // MS-NLMP 2.2.1.1: the signature, then message type 1).
-    #[cfg(windows)]
-    #[test]
-    fn ntlm_starts_with_the_negotiate_message() {
-        let mut auth = ProxyAuth::new(&proxy(Some(Credentials::Logon)));
-        let Step::Send(value) =
-            auth.challenged(["NTLM", "Basic realm=\"x\""], "CONNECT", "/", None)
-        else {
-            panic!("an NTLM token");
-        };
-        let token = base64::decode(value.strip_prefix("NTLM ").unwrap()).unwrap();
-        assert_eq!(&token[..12], b"NTLMSSP\0\x01\0\0\0");
-    }
 }

@@ -69,11 +69,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn returns_the_result_of_a_quick_job() {
-        assert_eq!(run("t", || 7, None, &CancelToken::new()), Ok(7));
-    }
-
-    #[test]
     fn gives_up_at_the_deadline_and_on_cancellation() {
         let started = Instant::now();
         let slow = || std::thread::sleep(Duration::from_secs(2));

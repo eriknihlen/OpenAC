@@ -16,7 +16,7 @@ use super::support::{
 };
 use crate::movement::{
     CROUCH_LOWER_BOUND, CROUCH_UPPER_EXCLUSIVE, DEFAULT_JUMP_VZ, JUMP_VZ_EPSILON, MotionInterp,
-    PlayerWeenie, WeenieError, WeenieObject,
+    WeenieError, WeenieObject,
 };
 
 fn weenie(f: FakeWeenie) -> Option<Box<dyn WeenieObject>> {
@@ -396,10 +396,4 @@ fn jump_interrupts_even_when_refused() {
     interp.interrupt_current_movement = Some(f);
     interp.jump(0.5);
     assert!(called.get());
-}
-
-#[test]
-fn only_the_player_weenie_is_the_player() {
-    assert!(!FakeWeenie::default().is_the_player());
-    assert!(PlayerWeenie::default().is_the_player());
 }

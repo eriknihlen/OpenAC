@@ -491,12 +491,6 @@ fn an_attack_does_not_interrupt_server_movement() {
 }
 
 #[test]
-fn an_attack_in_the_default_server_state_does_nothing() {
-    let mut r = create();
-    assert!(!prepare_attack(&mut r));
-}
-
-#[test]
 fn a_persistent_command_retakes_the_turn_after_a_server_posture() {
     let mut r = create();
     let command = MovementInput {

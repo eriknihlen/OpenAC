@@ -748,40 +748,43 @@ fn prop_engine(
 
 #[test]
 fn camera_sweep_stops_at_non_creature_sphere_prop() {
-    let engine = prop_engine(
-        ShadowCollisionType::Sphere,
-        Vec3::new(12.0, 14.0, 1.0),
-        0.0,
-        false,
-    );
-    let r = sweep_viewer(&engine);
-    assert!(r.position.y < 14.0, "passed through to {}", r.position.y);
-    assert!(r.position.y > 11.0, "stopped early at {}", r.position.y);
+    for (ty, center, height) in [
+        (ShadowCollisionType::Sphere, Vec3::new(12.0, 14.0, 1.0), 0.0),
+        (
+            ShadowCollisionType::Cylinder,
+            Vec3::new(12.0, 14.0, 0.0),
+            2.0,
+        ),
+    ] {
+        let engine = prop_engine(ty, center, height, false);
+        let r = sweep_viewer(&engine);
+        assert!(
+            r.position.y < 14.0,
+            "{ty:?}: passed through to {}",
+            r.position.y
+        );
+        assert!(
+            r.position.y > 11.0,
+            "{ty:?}: stopped early at {}",
+            r.position.y
+        );
+    }
 }
 
 #[test]
 fn camera_sweep_passes_creature_flagged_sphere() {
-    let engine = prop_engine(
-        ShadowCollisionType::Sphere,
-        Vec3::new(12.0, 14.0, 1.0),
-        0.0,
-        true,
-    );
-    let r = sweep_viewer(&engine);
-    assert!(r.position.y > 19.0, "held at {}", r.position.y);
-}
-
-#[test]
-fn camera_sweep_stops_at_non_creature_cylinder_prop() {
-    let engine = prop_engine(
-        ShadowCollisionType::Cylinder,
-        Vec3::new(12.0, 14.0, 0.0),
-        2.0,
-        false,
-    );
-    let r = sweep_viewer(&engine);
-    assert!(r.position.y < 14.0, "passed through to {}", r.position.y);
-    assert!(r.position.y > 11.0, "stopped early at {}", r.position.y);
+    for (ty, center, height) in [
+        (ShadowCollisionType::Sphere, Vec3::new(12.0, 14.0, 1.0), 0.0),
+        (
+            ShadowCollisionType::Cylinder,
+            Vec3::new(12.0, 14.0, 0.0),
+            2.0,
+        ),
+    ] {
+        let engine = prop_engine(ty, center, height, true);
+        let r = sweep_viewer(&engine);
+        assert!(r.position.y > 19.0, "{ty:?}: held at {}", r.position.y);
+    }
 }
 
 // OpenAC `ViewerSphereContactTests`: the viewer swept into a sphere prop (a
@@ -841,18 +844,6 @@ fn viewer_swept_into_a_sphere_prop_stops_touching_it() {
             "reach {reach}: stopped {along} m along the boom, {gap} m from the prop"
         );
     }
-}
-
-#[test]
-fn camera_sweep_passes_creature_flagged_cylinder() {
-    let engine = prop_engine(
-        ShadowCollisionType::Cylinder,
-        Vec3::new(12.0, 14.0, 0.0),
-        2.0,
-        true,
-    );
-    let r = sweep_viewer(&engine);
-    assert!(r.position.y > 19.0, "held at {}", r.position.y);
 }
 
 // ── AdjustOffsetConformanceTests ───────────────────────────────────────

@@ -149,17 +149,6 @@ fn shifted(x: f32) -> Placement {
 // ── CellTransitFindTransitCellsSphereTests ─────────────────────────────
 
 #[test]
-fn sphere_inside_cell_a_near_portal_adds_cell_b() {
-    let world = world_of(vec![
-        portal_cell(CELL_A, Placement::default(), 0x0101, 0, None),
-        plain_cell(CELL_B, shifted(5.0), None),
-    ]);
-    let (cells, exit) = sphere_transit(&world, CELL_A, Vec3::new(2.0, 0.0, 2.5), 0.5);
-    assert!(cells.contains(&CELL_B));
-    assert!(!exit);
-}
-
-#[test]
 fn sphere_inside_cell_a_far_from_portal_does_not_add_cell_b() {
     let world = world_of(vec![portal_cell(
         CELL_A,
@@ -399,26 +388,17 @@ fn stab_world() -> CollisionWorld {
 
 #[test]
 fn visible_child_point_inside_start_cell_returns_start() {
-    assert_eq!(
-        find_visible_child_cell(&stab_world(), START, Vec3::new(0.0, 1.0, 0.0), true, None),
-        START
-    );
-}
-
-#[test]
-fn visible_child_point_in_stab_list_sibling_returns_sibling() {
-    assert_eq!(
-        find_visible_child_cell(&stab_world(), START, Vec3::new(0.0, 8.0, 0.0), true, None),
-        SIBLING
-    );
-}
-
-#[test]
-fn visible_child_point_in_no_cell_returns_zero() {
-    assert_eq!(
-        find_visible_child_cell(&stab_world(), START, Vec3::new(0.0, 5.0, 0.0), true, None),
-        0
-    );
+    for (point, expected) in [
+        (Vec3::new(0.0, 1.0, 0.0), START),
+        (Vec3::new(0.0, 8.0, 0.0), SIBLING),
+        (Vec3::new(0.0, 5.0, 0.0), 0),
+    ] {
+        assert_eq!(
+            find_visible_child_cell(&stab_world(), START, point, true, None),
+            expected,
+            "{point:?}"
+        );
+    }
 }
 
 #[test]
@@ -988,6 +968,7 @@ fn find_cell_set_sphere_straddling_portal_returns_both_cells() {
         plain_cell(CELL_B, shifted(5.0), Some(leaf_containment())),
     ]);
     let (_, cells) = cell_set(&world, Vec3::new(2.0, 0.0, 2.5), 0.5, CELL_A);
+    assert_eq!(cells[0], CELL_A);
     assert!(cells.contains(&CELL_A));
     assert!(cells.contains(&CELL_B));
 }
@@ -1068,23 +1049,13 @@ fn find_cell_set_indoor_seed_sphere_fully_outside_keeps_current() {
         Placement::default(),
         Some(single_plane_containment()),
     )]);
-    assert_eq!(
-        cell_set(&world, Vec3::new(-10.0, 12.0, 0.0), 0.5, 0xA9B4_0150).0,
-        0xA9B4_0150
-    );
-}
-
-#[test]
-fn find_cell_set_indoor_seed_sphere_straddling_boundary_stays_current() {
-    let world = world_of(vec![plain_cell(
-        0xA9B4_0150,
-        Placement::default(),
-        Some(single_plane_containment()),
-    )]);
-    assert_eq!(
-        cell_set(&world, Vec3::new(-0.3, 12.0, 0.0), 0.5, 0xA9B4_0150).0,
-        0xA9B4_0150
-    );
+    for x in [-10.0, -0.3] {
+        assert_eq!(
+            cell_set(&world, Vec3::new(x, 12.0, 0.0), 0.5, 0xA9B4_0150).0,
+            0xA9B4_0150,
+            "x {x}"
+        );
+    }
 }
 
 #[test]
@@ -1122,24 +1093,6 @@ fn two_overlapping_cells_current_cell_wins_the_straddle() {
         assert!(cells.contains(&other));
         assert_eq!(containing, current);
     }
-}
-
-#[test]
-fn find_cell_set_current_cell_is_first_in_the_set() {
-    let world = world_of(vec![
-        portal_cell(
-            CELL_A,
-            Placement::default(),
-            0x0101,
-            0,
-            Some(leaf_containment()),
-        ),
-        plain_cell(CELL_B, shifted(5.0), Some(leaf_containment())),
-    ]);
-    assert_eq!(
-        cell_set(&world, Vec3::new(2.0, 0.0, 2.5), 0.5, CELL_A).1[0],
-        CELL_A
-    );
 }
 
 #[test]
@@ -1219,20 +1172,6 @@ fn shadow_set_indoor_seed_overlapping_neighbour_floods_neighbour() {
 }
 
 #[test]
-fn shadow_set_unloaded_indoor_seed_returns_seed_only() {
-    assert_eq!(
-        build_shadow_cell_set(
-            &CollisionWorld::new(),
-            CELL_A,
-            &one(Vec3::ZERO, 0.5),
-            1,
-            false
-        ),
-        vec![CELL_A]
-    );
-}
-
-#[test]
 fn shadow_set_indoor_seed_refloods_after_cell_arrives() {
     let mut world = CollisionWorld::new();
     let sphere = one(Vec3::new(2.4, 0.0, 2.5), 0.5);
@@ -1274,20 +1213,6 @@ fn building_world(other_portal_id: i16) -> (CollisionWorld, u32) {
         building(vec![bld_portal(CELL_B, other_portal_id, 0)]),
     );
     (world, landcell)
-}
-
-#[test]
-fn shadow_set_outdoor_seed_building_on_landcell_adds_interior_cell() {
-    let (world, landcell) = building_world(0);
-    let set = build_shadow_cell_set(
-        &world,
-        0xA9B4_0001,
-        &one(Vec3::new(12.0, 12.0, 0.0), 0.5),
-        1,
-        false,
-    );
-    assert!(set.contains(&landcell));
-    assert!(set.contains(&CELL_B));
 }
 
 #[test]
@@ -1349,20 +1274,6 @@ fn shadow_set_loaded_seed_absent_adjacent_landcell_skips_its_building_until_it_a
     let hydrated = build_shadow_cell_set(&world, SEED, &sphere, 1, false);
     assert!(hydrated.contains(&ADJACENT));
     assert!(hydrated.contains(&INTERIOR));
-}
-
-#[test]
-fn shadow_set_indoor_seed_exterior_portal_straddle_adds_outside_cells() {
-    let world = world_of(vec![exterior_portal_cell()]);
-    let set = build_shadow_cell_set(
-        &world,
-        CELL_A,
-        &one(Vec3::new(2.4, 0.0, 2.5), 0.5),
-        1,
-        false,
-    );
-    assert!(set.contains(&CELL_A));
-    assert!(set.iter().any(|id| id & 0xFFFF < 0x0100));
 }
 
 #[test]

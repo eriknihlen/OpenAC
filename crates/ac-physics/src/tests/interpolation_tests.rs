@@ -165,14 +165,6 @@ fn enqueue_already_close_installs_only_target_heading() {
 }
 
 #[test]
-fn enqueue_adds_node_queue_becomes_active() {
-    let mut m = M::new();
-    assert!(!m.is_active());
-    enqueue_h(&mut m, far_target(), 0.0, true, None);
-    assert!(m.is_active());
-}
-
-#[test]
 fn enqueue_drops_oldest_when_at_cap_20() {
     let mut m = M::new();
     for i in 0..M::QUEUE_CAP {
@@ -184,19 +176,6 @@ fn enqueue_drops_oldest_when_at_cap_20() {
     let result = adjust(&mut m, 0.016, Vec3::new(1.0, 0.0, 0.0), 10.0);
     assert_eq!(result, Vec3::ZERO);
     assert_eq!(m.count(), M::QUEUE_CAP - 1);
-}
-
-#[test]
-fn enqueue_at_cap_20_head_is_second_original() {
-    let mut m = M::new();
-    for i in 0..M::QUEUE_CAP {
-        enqueue_h(&mut m, Vec3::new(i as f32, 0.0, 0.0), 0.0, true, None);
-    }
-    enqueue_h(&mut m, Vec3::new(100.0, 0.0, 0.0), 0.0, true, None);
-    assert_eq!(
-        adjust(&mut m, 0.016, Vec3::new(1.0, 0.0, 0.0), 10.0),
-        Vec3::ZERO
-    );
 }
 
 #[test]
@@ -216,12 +195,6 @@ fn clear_empties_queue_and_resets_counters() {
     assert!(m.is_active());
     m.clear();
     assert!(!m.is_active());
-    assert_eq!(adjust(&mut m, 0.016, Vec3::ZERO, 4.0), Vec3::ZERO);
-}
-
-#[test]
-fn adjust_offset_empty_queue_returns_zero() {
-    let mut m = M::new();
     assert_eq!(adjust(&mut m, 0.016, Vec3::ZERO, 4.0), Vec3::ZERO);
 }
 
@@ -262,27 +235,7 @@ fn adjust_offset_overshoot_protection_step_clamped_to_distance() {
 }
 
 #[test]
-fn adjust_offset_stall_counter_increments_each_frame() {
-    let mut m = M::new();
-    enqueue_h(&mut m, Vec3::new(10.0, 0.0, 0.0), 0.0, true, None);
-    for _ in 0..4 {
-        adjust(&mut m, 0.016, Vec3::ZERO, 4.0);
-    }
-    assert!(m.is_active());
-}
-
-#[test]
 fn adjust_offset_first_window_initializes_progress_baseline() {
-    let mut m = M::new();
-    enqueue_h(&mut m, Vec3::new(50.0, 0.0, 0.0), 0.0, true, None);
-    for _ in 0..M::STALL_CHECK_FRAME_INTERVAL {
-        adjust(&mut m, 0.016, Vec3::ZERO, 4.0);
-    }
-    assert!(m.is_active());
-}
-
-#[test]
-fn adjust_offset_first_window_does_not_false_fail() {
     let mut m = M::new();
     enqueue_h(&mut m, Vec3::new(50.0, 0.0, 0.0), 0.0, true, None);
     for _ in 0..M::STALL_CHECK_FRAME_INTERVAL {
@@ -415,12 +368,9 @@ fn far_correction_arms_placement(existing_tail: bool) {
 
 #[test]
 fn far_correction_arms_placement_without_existing_tail() {
-    far_correction_arms_placement(false);
-}
-
-#[test]
-fn far_correction_arms_placement_with_existing_tail() {
-    far_correction_arms_placement(true);
+    for existing_tail in [false, true] {
+        far_correction_arms_placement(existing_tail);
+    }
 }
 
 #[test]

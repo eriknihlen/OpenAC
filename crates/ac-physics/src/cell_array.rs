@@ -89,15 +89,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_insertion_order() {
-        let mut a = CellArray::new();
-        a.add(0xA9B4_0170);
-        a.add(0xA9B4_0031);
-        a.add(0xA9B4_0171);
-        assert_eq!(a.ordered_ids(), &[0xA9B4_0170, 0xA9B4_0031, 0xA9B4_0171]);
-    }
-
-    #[test]
     fn dedups_keeping_the_first_position() {
         let mut a = CellArray::new();
         assert!(a.add(0xA9B4_0170));

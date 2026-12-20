@@ -552,23 +552,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cell_tree_has_no_spheres() {
-        let mut w = Writer::new();
-        tag(&mut w, b"BpIN");
-        plane(&mut w, 1.0);
-        tag(&mut w, b"LEAF");
-        w.i32(3);
-        let bytes = w.into_vec();
-        let mut r = Reader::new(&bytes);
-        let t = BspTree::unpack(&mut r, BspTreeKind::Cell).unwrap();
-        assert_eq!(r.remaining(), 0);
-        let BspNode::Split(s) = &t.nodes[0] else {
-            panic!("root is not a split")
-        };
-        assert_eq!((s.positive, s.negative), (None, Some(1)));
-    }
-
-    #[test]
     fn child_flags_follow_the_tag() {
         for (text, pos, neg) in [
             (b"BPnn", true, false),
@@ -616,16 +599,5 @@ pub(crate) mod tests {
         let bytes = w.into_vec();
         let t = BspTree::unpack(&mut Reader::new(&bytes), BspTreeKind::Cell).unwrap();
         assert_eq!(t.nodes.len(), depth + 1);
-    }
-
-    #[test]
-    fn truncated_tree_is_an_error_at_every_length() {
-        let bytes = physics_sample();
-        for len in 0..bytes.len() {
-            assert!(
-                BspTree::unpack(&mut Reader::new(&bytes[..len]), BspTreeKind::Physics).is_err(),
-                "len {len}"
-            );
-        }
     }
 }

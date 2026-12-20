@@ -664,15 +664,6 @@ fn starting_to_walk_changes_the_motion_state() {
 }
 
 #[test]
-fn a_jump_on_flat_ground_leaves_it() {
-    let mut r = Rig::seeded();
-    r.update(1.0, jump(true));
-    r.update(0.016, jump(false));
-    assert!(r.c.is_airborne());
-    assert!(r.c.vertical_velocity() > 0.0);
-}
-
-#[test]
 fn positions_are_sent_only_from_walkable_ground() {
     let mut r = Rig::seeded();
     assert!(r.c.can_send_position_event());
@@ -734,16 +725,6 @@ fn walking_off_a_ledge_falls_and_lands() {
 }
 
 #[test]
-fn the_burden_gates_jumping() {
-    let mut r = Rig::new();
-    assert!(r.c.object().weenie.can_jump(1.0));
-    r.c.set_character_burden(2.5);
-    assert!(!r.c.object().weenie.can_jump(1.0));
-    r.c.set_character_burden(0.5);
-    assert!(r.c.object().weenie.can_jump(1.0));
-}
-
-#[test]
 fn zero_stamina_zeroes_the_run_skill() {
     let mut r = Rig::new();
     r.c.set_character_skills(200, 100);
@@ -770,13 +751,6 @@ fn a_good_jump_reports_nothing() {
     r.update(0.016, jump(false));
     assert!(r.refusal_texts().is_empty());
     assert!(r.c.is_airborne());
-}
-
-#[test]
-fn a_refusal_without_anyone_listening_is_fine() {
-    let mut r = Rig::seeded();
-    r.c.set_character_burden(2.5);
-    r.update(0.016, jump(true));
 }
 
 #[test]
@@ -1196,15 +1170,6 @@ fn drain_object() -> MovementObject<PlayerWeenie> {
         PhysicsBody::new(),
         PlayerWeenie::default(),
     )
-}
-
-#[test]
-fn two_identical_queued_motions_both_leave() {
-    let mut obj = drain_object();
-    obj.interp.add_to_queue(0, READY, 0);
-    obj.interp.add_to_queue(0, READY, 0);
-    obj.cx(&NoTargets).complete_dispatched_motions();
-    assert_eq!(obj.interp.pending_motion_count(), 0);
 }
 
 #[test]

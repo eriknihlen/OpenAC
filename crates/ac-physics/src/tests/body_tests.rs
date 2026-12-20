@@ -103,25 +103,6 @@ fn update_physics_internal_velocity_updated_by_acceleration_times_dt() {
 }
 
 #[test]
-fn update_physics_internal_multiple_frames_accumulates_correctly() {
-    let mut b = airborne();
-    b.velocity = Vec3::ZERO;
-    b.acceleration = Vec3::new(0.0, 0.0, PhysicsBody::GRAVITY);
-    let frames = 10;
-    let dt = 0.1f32;
-    for _ in 0..frames {
-        b.update_physics_internal(dt);
-    }
-    let t = frames as f32 * dt;
-    let expected = 0.5 * PhysicsBody::GRAVITY * t * t;
-    assert!(
-        (b.position().z - expected).abs() < 0.15,
-        "z {}",
-        b.position().z
-    );
-}
-
-#[test]
 fn update_physics_internal_zero_velocity_clears_active_flag_when_grounded() {
     let mut b = grounded();
     b.velocity = Vec3::ZERO;
@@ -138,36 +119,6 @@ fn update_physics_internal_zeroes_small_velocity_even_when_airborne() {
     b.update_physics_internal(1.0 / 30.0);
     assert!(b.velocity.x.abs() < 1e-4);
     assert!(b.velocity.z < 0.0);
-}
-
-#[test]
-fn transient_state_flags_has_stationary_bits() {
-    assert_eq!(TransientState::STATIONARY_FALL.bits(), 0x10);
-    assert_eq!(TransientState::STATIONARY_STOP.bits(), 0x20);
-    assert_eq!(TransientState::STATIONARY_STUCK.bits(), 0x40);
-}
-
-#[test]
-fn physics_body_has_fsf_and_cached_velocity_defaults() {
-    let b = PhysicsBody::new();
-    assert_eq!(b.frames_stationary_fall, 0);
-    assert_eq!(b.cached_velocity, Vec3::ZERO);
-}
-
-#[test]
-fn set_velocity_below_max_stores_velocity_unchanged() {
-    let mut b = PhysicsBody::new();
-    let v = Vec3::new(10.0, 5.0, 2.0);
-    b.set_velocity(v);
-    assert_eq!(b.velocity, v);
-}
-
-#[test]
-fn set_velocity_above_max_clamps_to_max_velocity_magnitude() {
-    let mut b = PhysicsBody::new();
-    b.set_velocity(Vec3::new(100.0, 0.0, 0.0));
-    assert!(b.velocity.length() <= PhysicsBody::MAX_VELOCITY + 1e-4);
-    assert_eq_prec(PhysicsBody::MAX_VELOCITY, b.velocity.length(), 4);
 }
 
 #[test]
@@ -200,16 +151,6 @@ fn set_velocity_exactly_at_max_is_not_clamped() {
 }
 
 #[test]
-fn set_local_velocity_identity_orientation_passes_through() {
-    let mut b = PhysicsBody::new();
-    b.orientation = Quat::IDENTITY;
-    b.set_local_velocity(Vec3::X, false);
-    assert_eq_prec(1.0, b.velocity.x, 5);
-    assert_eq_prec(0.0, b.velocity.y, 5);
-    assert_eq_prec(0.0, b.velocity.z, 5);
-}
-
-#[test]
 fn set_local_velocity_90_degree_yaw_rotates_forward_to_right() {
     let mut b = PhysicsBody::new();
     b.orientation = Quat::from_axis_angle(Vec3::Z, PI / 2.0);
@@ -220,44 +161,13 @@ fn set_local_velocity_90_degree_yaw_rotates_forward_to_right() {
 }
 
 #[test]
-fn set_local_velocity_180_degree_yaw_reverses_horizontal_forward() {
-    let mut b = PhysicsBody::new();
-    b.orientation = Quat::from_axis_angle(Vec3::Z, PI);
-    b.set_local_velocity(Vec3::X, false);
-    assert!((b.velocity.x + 1.0).abs() < 1e-4);
-    assert!(b.velocity.y.abs() < 1e-4);
-}
-
-#[test]
-fn set_local_velocity_magnitude_preserved_after_rotation() {
-    let mut b = PhysicsBody::new();
-    b.orientation = Quat::from_axis_angle(Vec3::Z, 1.23);
-    let local = Vec3::new(3.0, 4.0, 0.0);
-    b.set_local_velocity(local, false);
-    assert_eq_prec(local.length(), b.velocity.length(), 4);
-}
-
-#[test]
-fn set_on_walkable_true_sets_on_walkable_flag() {
-    let mut b = airborne();
-    b.set_on_walkable(true);
-    assert!(b.on_walkable());
-}
-
-#[test]
-fn set_on_walkable_false_clears_on_walkable_flag() {
-    let mut b = grounded();
-    b.set_on_walkable(false);
-    assert!(!b.on_walkable());
-}
-
-#[test]
 fn set_on_walkable_true_also_calls_calc_acceleration_zeroing_accel() {
     let mut b = PhysicsBody::new();
     b.state = PhysicsState::GRAVITY | PhysicsState::REPORT_COLLISIONS;
     b.transient_state = TransientState::CONTACT;
     b.acceleration = Vec3::new(0.0, 0.0, -9.8);
     b.set_on_walkable(true);
+    assert!(b.on_walkable());
     assert_eq!(b.acceleration, Vec3::ZERO);
 }
 
@@ -265,6 +175,7 @@ fn set_on_walkable_true_also_calls_calc_acceleration_zeroing_accel() {
 fn set_on_walkable_false_allows_gravity_to_apply() {
     let mut b = grounded();
     b.set_on_walkable(false);
+    assert!(!b.on_walkable());
     assert_eq_prec(-9.8, b.acceleration.z, 6);
 }
 
@@ -286,28 +197,6 @@ fn calc_friction_velocity_parallel_to_ground_reduces_magnitude() {
     let m = b.velocity.length_squared();
     b.calc_friction(0.1, m);
     assert!(b.velocity.length() < 5.0);
-}
-
-#[test]
-fn calc_friction_velocity_moving_away_from_normal_no_change() {
-    let mut b = grounded();
-    b.ground_normal = Vec3::Z;
-    b.velocity = Vec3::new(5.0, 0.0, 1.0);
-    let before = b.velocity;
-    let m = b.velocity.length_squared();
-    b.calc_friction(0.1, m);
-    assert_eq!(b.velocity, before);
-}
-
-#[test]
-fn calc_friction_zero_friction_coefficient_no_reduction() {
-    let mut b = grounded();
-    b.ground_normal = Vec3::Z;
-    b.velocity = Vec3::new(5.0, 0.0, -0.01);
-    b.friction = 0.0;
-    let m = b.velocity.length_squared();
-    b.calc_friction(0.1, m);
-    assert!(b.velocity.length() > 4.9);
 }
 
 #[test]

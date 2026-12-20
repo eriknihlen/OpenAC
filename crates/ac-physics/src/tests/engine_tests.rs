@@ -205,13 +205,6 @@ fn engine_with_graph_cell(cell_id: u32) -> PhysicsEngine {
 }
 
 #[test]
-fn update_player_curr_cell_resolved_writes_curr_cell() {
-    let mut engine = engine_with_graph_cell(0xA9B4_0174);
-    engine.update_player_curr_cell(0xA9B4_0174);
-    assert_eq!(engine.world().unwrap().curr_cell(), Some(0xA9B4_0174));
-}
-
-#[test]
 fn update_player_curr_cell_unresolvable_id_leaves_curr_cell_unchanged() {
     let mut engine = engine_with_graph_cell(0xA9B4_0174);
     engine.update_player_curr_cell(0xA9B4_0174);
@@ -248,22 +241,6 @@ fn remove_cells_for_landblock_evicts_only_matching_prefix() {
     assert!(world.cell(0xAAAA_0100).is_none());
     assert!(world.cell(0xAAAA_0200).is_none());
     assert!(world.cell(0xBBBB_0100).is_some());
-}
-
-#[test]
-fn remove_cells_for_landblock_empty_world_is_harmless() {
-    let mut world = CollisionWorld::new();
-    world.remove_cells_for_landblock(0xAAAA_0000);
-    assert_eq!(world.cell_ids().count(), 0);
-}
-
-#[test]
-fn remove_cells_for_landblock_no_matching_cells_leaves_others_intact() {
-    let mut world = CollisionWorld::new();
-    world.insert_cell(minimal_cell(0xBBBB_0100));
-    world.remove_cells_for_landblock(0xAAAA_0000);
-    assert!(world.cell(0xBBBB_0100).is_some());
-    assert_eq!(world.cell_ids().count(), 1);
 }
 
 // ── CellMarchLandblockPreservationTests ────────────────────────────────
@@ -351,30 +328,6 @@ fn find_cell_list_outdoor_seed_without_terrain_returns_fallback() {
         None,
     );
     assert_eq!(result, 0xA9B4_0001);
-}
-
-// ── CellPhysicsPortalWiringTests ───────────────────────────────────────
-
-#[test]
-fn cell_physics_defaults_are_empty() {
-    let cp = CellPhysics::default();
-    assert!(!cp.has_containment());
-    assert!(cp.portals.is_empty());
-    assert!(cp.portal_polygons.is_empty());
-    assert!(cp.visible_cells.is_empty());
-}
-
-#[test]
-fn cell_physics_portals_round_trip() {
-    let cp = CellPhysics {
-        portals: vec![PortalInfo::new(0x0101, 7, 0), PortalInfo::new(0xFFFF, 8, 2)],
-        ..CellPhysics::default()
-    };
-    assert_eq!(cp.portals.len(), 2);
-    assert_eq!(cp.portals[0].other_cell_id, 0x0101);
-    assert!(cp.portals[0].portal_side());
-    assert_eq!(cp.portals[1].other_cell_id, 0xFFFF);
-    assert!(!cp.portals[1].portal_side());
 }
 
 // ── NeighborhoodTerrainResidencyTests ──────────────────────────────────

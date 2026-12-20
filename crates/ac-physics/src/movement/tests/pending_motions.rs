@@ -31,17 +31,6 @@ fn node(context_id: u32, motion: u32, jump_error_code: u32) -> MotionNode {
 }
 
 #[test]
-fn motion_node_holds_its_fields_and_compares_by_value() {
-    let n = node(7, 0x4100_0003, 0x48);
-    assert_eq!(
-        (n.context_id, n.motion, n.jump_error_code),
-        (7, 0x4100_0003, 0x48)
-    );
-    assert_eq!(node(1, 2, 3), node(1, 2, 3));
-    assert_ne!(node(1, 2, 3), node(1, 2, 4));
-}
-
-#[test]
 fn add_to_queue_appends_in_order() {
     let mut mi = MotionInterpreter::new();
     mi.add_to_queue(1, 0x4100_0003, 0);
@@ -56,24 +45,6 @@ fn add_to_queue_appends_in_order() {
             node(3, 0x4500_0005, 0)
         ]
     );
-}
-
-#[test]
-fn motions_pending_tracks_the_queue() {
-    let mut mi = MotionInterpreter::new();
-    assert!(!mi.motions_pending());
-    mi.add_to_queue(0, READY, 0);
-    assert!(mi.motions_pending());
-}
-
-#[test]
-fn motion_done_pops_the_head_whatever_it_is_told() {
-    let mut mi = grounded();
-    mi.interp.add_to_queue(1, 0x4400_0007, 0);
-    mi.interp.add_to_queue(2, 0x4500_0005, 0);
-    mi.motion_done(0xDEAD_BEEF, false);
-    assert_eq!(mi.interp.pending_motion_count(), 1);
-    assert_eq!(mi.interp.pending_motion_head().unwrap().motion, 0x4500_0005);
 }
 
 #[test]

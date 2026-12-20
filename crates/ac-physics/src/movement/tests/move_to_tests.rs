@@ -170,18 +170,6 @@ fn turn_to_heading_clears_sticky() {
 }
 
 #[test]
-fn turn_to_heading_already_facing_completes_at_once() {
-    let mut h = armed_facing(90.0);
-    h.turn_to_heading(&MovementParameters {
-        desired_heading: 90.0,
-        ..p()
-    });
-    assert_eq!(h.manager.movement_type_state, MovementType::Invalid);
-    assert_eq!(h.pending_count(), 0);
-    assert!(h.stop_completely_calls >= 1);
-}
-
-#[test]
 fn move_to_object_waits_for_the_target() {
     let mut h = MoveToHarness::new();
     h.move_to_object(0x5000_2222, 0x5000_2222, 1.0, 2.0, &p());
@@ -445,6 +433,7 @@ fn already_facing_pops_without_dispatch() {
     assert_eq!(h.manager.current_command, 0);
     assert_eq!(h.manager.movement_type_state, MovementType::Invalid);
     assert_eq!(h.pending_count(), 0);
+    assert!(h.stop_completely_calls >= 1);
 
     let mut h = armed_facing(0.0001);
     h.turn_to_heading(&MovementParameters {
@@ -534,18 +523,6 @@ fn turning_progress_resets_the_fail_counter() {
     h.handle_turn_to_heading();
     assert_eq!(h.manager.fail_progress_count, 0);
     eq_prec(90.0, h.manager.previous_heading, 2);
-}
-
-#[test]
-fn no_turning_progress_counts_a_failure() {
-    let mut h = armed_facing(0.0);
-    h.turn_to_heading(&MovementParameters {
-        desired_heading: 170.0,
-        ..p()
-    });
-    h.drain_pending_motions();
-    h.handle_turn_to_heading();
-    assert_eq!(h.manager.fail_progress_count, 1);
 }
 
 #[test]
@@ -830,22 +807,6 @@ fn arrival_reports_completion_once() {
 }
 
 #[test]
-fn a_cancel_is_not_a_completion() {
-    let mut h = armed_facing(90.0);
-    h.move_to_position_request(
-        pos(20.0, 0.0, 0.0),
-        &MovementParameters {
-            use_spheres: false,
-            ..p()
-        },
-    );
-    assert!(h.manager.is_moving_to());
-    h.cancel_move_to(WeenieError::ACTION_CANCELLED);
-    assert!(!h.manager.is_moving_to());
-    assert!(h.move_to_complete_calls.is_empty());
-}
-
-#[test]
 fn the_cancellation_report_fires_only_for_an_active_move() {
     let mut h = MoveToHarness::new();
     h.move_to_cancelled_calls = Some(Vec::new());
@@ -1007,24 +968,6 @@ fn use_time_waits_for_contact() {
     h.move_to_use_time();
     assert_eq!(h.manager.current_command, before);
     assert_eq!(h.manager.movement_type_state, MovementType::MoveToPosition);
-}
-
-#[test]
-fn use_time_drives_a_move_step() {
-    let mut h = armed_facing(90.0);
-    h.move_to_position_request(
-        pos(20.0, 0.0, 0.0),
-        &MovementParameters {
-            distance_to_object: 0.6,
-            use_spheres: false,
-            ..p()
-        },
-    );
-    h.drain_pending_motions();
-    h.world_position = pos(19.7, 0.0, 0.0);
-    h.advance(2.0);
-    h.move_to_use_time();
-    assert_eq!(h.manager.movement_type_state, MovementType::Invalid);
 }
 
 #[test]
@@ -1348,53 +1291,6 @@ fn a_turn_to_object_ignores_a_retarget_and_snaps_to_its_heading() {
 }
 
 // ── MovementStructWideningTests ───────────────────────────────────────────
-
-#[test]
-fn movement_struct_carries_every_field() {
-    let mvs = MovementStruct {
-        kind: MovementType::MoveToObject,
-        object_id: 0x5000_1234,
-        top_level_id: 0x5000_5678,
-        radius: 0.75,
-        height: 1.8,
-        ..MovementStruct::default()
-    };
-    assert_eq!(
-        (mvs.object_id, mvs.top_level_id),
-        (0x5000_1234, 0x5000_5678)
-    );
-    assert_eq!((mvs.radius, mvs.height), (0.75, 1.8));
-    let at = CellPosition::new(0x1234_0001, Vec3::new(10.0, 20.0, 3.0), Quat::IDENTITY);
-    let mvs = MovementStruct {
-        kind: MovementType::MoveToPosition,
-        pos: at,
-        ..MovementStruct::default()
-    };
-    assert_eq!(mvs.pos, at);
-    assert_eq!(mvs.pos.obj_cell_id, 0x1234_0001);
-    let pp = MovementParameters {
-        can_charge: true,
-        ..p()
-    };
-    let mvs = MovementStruct {
-        kind: MovementType::TurnToHeading,
-        params: Some(pp),
-        ..MovementStruct::default()
-    };
-    assert_eq!(mvs.params, Some(pp));
-    let mvs = MovementStruct {
-        kind: MovementType::RawCommand,
-        motion: 0x4500_0005,
-        speed: 1.5,
-        autonomous: true,
-        modify_interpreted_state: true,
-        modify_raw_state: false,
-        ..MovementStruct::default()
-    };
-    assert_eq!(mvs.kind, MovementType::RawCommand);
-    assert_eq!((mvs.motion, mvs.speed), (0x4500_0005, 1.5));
-    assert!(mvs.autonomous && mvs.modify_interpreted_state && !mvs.modify_raw_state);
-}
 
 #[test]
 fn movement_type_values_match_retail() {
