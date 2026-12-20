@@ -796,7 +796,32 @@ fn panel_view() -> PanelView {
                     h: 8.0,
                 },
                 parent: None,
-                children: vec![1],
+                children: vec![2],
+                flex: None,
+                repeat: None,
+            },
+            Node {
+                element: Element::Field {
+                    text: TextSource::Bound("Draft".into()),
+                    onchange: Some("SetDraft".into()),
+                    onsubmit: Some("Send".into()),
+                    onblur: None,
+                    onup: None,
+                    ondown: None,
+                    one_line: true,
+                    editable: true,
+                    background: ColorSource::Literal(Rgba::new(0.0, 0.0, 0.0, 0.9)),
+                    color: ColorSource::Literal(Rgba::new(1.0, 1.0, 1.0, 1.0)),
+                    default_background: true,
+                    default_color: false,
+                    max_length: 64,
+                    clear_on_submit: false,
+                    keep_focus_on_submit: true,
+                },
+                common: Common::default(),
+                rect: Rect::default(),
+                parent: None,
+                children: vec![],
                 flex: None,
                 repeat: None,
             },
@@ -827,7 +852,7 @@ fn panel_view() -> PanelView {
                 repeat: Some(0),
             },
         ],
-        roots: vec![0],
+        roots: vec![0, 1],
         warnings: vec!["a warning".into()],
     };
     PanelView {
@@ -849,6 +874,7 @@ fn panel_view() -> PanelView {
                 }])),
             ),
         ]),
+        heard: BTreeMap::from([("Caption".to_owned(), 4)]),
         label_overrides: BTreeMap::from([(0, "Override".to_owned())]),
         visible_overrides: BTreeMap::from([(1, false)]),
         requested_visible: true,
@@ -958,6 +984,7 @@ fn plugin_ui_changes() -> Vec<UiChange> {
                 ("F".into(), UiValue::Uint(7)),
                 ("G".into(), UiValue::Int(-7)),
             ],
+            heard: 5,
         },
         UiChange::PanelRequestedVisible {
             panel: 3,
@@ -2136,6 +2163,12 @@ fn every_command() -> Vec<SessionCommand> {
             handler: "OnSort".into(),
             value: ActionValue::IntBool(2, false),
         },
+        UiInput::FieldText {
+            panel: 1,
+            handler: "SetDraft".into(),
+            text: "dru".into(),
+            number: 7,
+        },
         UiInput::PanelShown {
             panel: 2,
             shown: true,
@@ -2878,7 +2911,7 @@ fn the_subscription_filters_the_stateless_kinds() {
 /// a link must be built from the same layout).
 #[test]
 fn the_shape_is_pinned() {
-    assert_eq!(shape_hex(), "c7e056fab742a507", "{:#x}", shape());
+    assert_eq!(shape_hex(), "ac6956f007accbca", "{:#x}", shape());
 }
 
 /// The size of a representative attach: a snapshot of a busy spot, a full
@@ -2975,7 +3008,7 @@ variants! {
         NewPage, DeletePage, GotoPage, Edit, RecordLocation, SetTimer, StartTimer, ResetTimer,
     }
     ui_input_variant, UI_INPUT: UiInput {
-        Action, PanelShown, Pointer, ClientWindows, ClientChords, Hotkey, InputAction, Theme,
+        Action, FieldText, PanelShown, Pointer, ClientWindows, ClientChords, Hotkey, InputAction, Theme,
         FileIconsShown, DisplayDensity, CanvasHosted, DialogAnswered, Windows, WindowsChanged,
     }
     interface_variant, INTERFACE: InterfaceEvent {

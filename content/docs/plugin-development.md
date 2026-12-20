@@ -301,6 +301,10 @@ inventory request that ended (`ItemState` and `LootState` carry it as
 give went through: the server refuses many requests without an error code,
 and `weenie_error` is then 0, as for a request it carried out. A plugin
 built for an older version is sent the record without it.
+API 1.20 added `keepfocusonsubmit` on a `<field>` in markup
+(**Text fields** below). No call or record changed, so a plugin built for an
+older version may write the attribute too; a client older than 1.20 ignores
+it.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -388,6 +392,67 @@ tree indents from the left; its other columns may align right. The attribute
 moves only text: check, icon and button cells draw as they do. A client
 older than 1.10 ignores the attribute, as it ignores any it does not know,
 and draws the column left-aligned.
+
+**Text fields.** A `<field>` hands its text back through `onchange` (every
+edit), `onsubmit` (Enter, with text that is not blank) and `onblur` (the field
+loses the keyboard). It shows the value of its `text` binding and follows it
+while nobody is in the field. While the player is in it, what they type stands,
+whatever the plugin sets: the value is shown once they leave. So `onchange` may
+store the text in another form, such as a number with one decimal. A player who
+leaves a field and comes back while the plugin's answers to their last keys are
+still on the way can find an earlier text in it, and lose the last letters. Enter
+ends the edit of a one-line field: the keyboard goes back to the game, and the
+next line takes another click.
+
+`keepfocusonsubmit="true"` (API 1.20) is for a field the player enters one line
+after another in. Use it with `clearonsubmit="true"`, which empties the field at
+Enter itself. It is off by default, and does two things together:
+
+- **The cursor stays in the field after Enter,** blank or not. Escape, Tab or a
+  click elsewhere still leaves it. `onblur` then fires when the player leaves
+  the field, not at Enter, so a field with both handlers hears a line it
+  submitted and kept again as it is left.
+- **The plugin can change the text while the player is in the field,** to
+  complete a name or put back a line it refused. A change is shown only when the plugin made
+  it knowing everything typed there: after it heard the last edit through
+  `onchange`, or the line through `onsubmit`. A value set before that, such as an
+  earlier edit stored and shown a moment late, is passed over, so it never takes
+  newer typing away.
+
+The binding of such a field must therefore read back exactly what `onchange` was
+told, unless the plugin means to change the text. One that formats, limits or
+trims it changes it under the cursor at every key: typing `1` and getting `1.0`,
+the player can never type `12`. Do that in `onsubmit` or `onblur`. And:
+
+- Without `onchange`, the plugin cannot change the field from the first key
+  typed until Enter hands it the line.
+- Clearing the line from the plugin, by setting an empty text in `onsubmit`,
+  comes a moment after Enter. A player who types `one`, Enter, `two`, Enter before
+  the first clear arrives sends `one` and then `onetwo`. For line after line, use
+  `clearonsubmit="true"` instead.
+- Setting a binding to the value it already has is no change: a plugin that
+  does clear the line must have stored what was typed first.
+- In a `<repeat>` row only the cursor stays; the text follows the row's item
+  once the player leaves the field, as without the attribute.
+
+A client older than 1.20 ignores the attribute, as it ignores any it does not
+know: the window opens as usual, Enter ends the edit, and the field follows its
+binding once the player has left it. `StartInfo::api_version` is the client's
+version, for a plugin that wants to tell the two apart.
+
+**Context menus.** A `<contextmenu items="{Menu}" onselect="{Pick}"
+onopen="{Opened}"/>` inside an element gives it a right-click menu. `onselect`
+hears the index of the item picked. `onopen` hears, as an int, what was
+clicked just before the menu opens, also when there are no items and nothing
+opens. On a `<list>` a right click first selects the row under the pointer,
+through the list's `onchange` as a left click would, and `onopen` then gets
+that row: the plugin's own row number, however the list is sorted, folded or
+scrolled. A row that is already selected is not selected again, and one that is
+part of a `selectmode="multi"` selection leaves the selection as it is. Over
+the header, the scrollbar or the empty space below the rows, and on any other
+element, `onopen` gets -1 and the selection stays. The menu shows the items the
+plugin had pushed before the click. Clients up to 0.2.28 always told a list's
+`onopen` -1 and selected nothing.
 
 ### Canvases in windows
 
@@ -951,7 +1016,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.19",
+  "apiVersion": "1.20",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -967,7 +1032,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.19"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.20"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

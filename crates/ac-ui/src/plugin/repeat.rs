@@ -334,9 +334,11 @@ pub(super) fn build_set(
                 editable,
                 max_length,
                 clear_on_submit,
+                keep_focus_on_submit,
                 text,
                 onup,
                 ondown,
+                onchange,
                 onsubmit,
                 onblur,
                 ..
@@ -349,6 +351,7 @@ pub(super) fn build_set(
                 field.selectable = true;
                 field.max_characters = usize::try_from(*max_length).unwrap_or(1).max(1);
                 field.clear_on_submit = *clear_on_submit;
+                field.stay_focused_after_submit = *keep_focus_on_submit;
                 field.record_history = false;
                 field.reports_focus_loss = onblur.is_some();
                 field.has_submit_handler = onsubmit.is_some();
@@ -357,12 +360,13 @@ pub(super) fn build_set(
                 ui.add(
                     parent,
                     e,
-                    MarkupField {
-                        inner: field,
-                        emit: b.emit.clone(),
-                        onup: onup.clone(),
-                        ondown: ondown.clone(),
-                    },
+                    MarkupField::new(
+                        field,
+                        b.emit.clone(),
+                        onup.clone(),
+                        ondown.clone(),
+                        onchange.is_some(),
+                    ),
                 )
             }
             Markup::Menu {
@@ -632,16 +636,16 @@ pub(super) fn build_set(
             menu_element.accepts_focus = true;
             menu_element.focus_on_mouse_click = true;
             menu_element.captures_pointer_drag = true;
-            let menu = ui.add(
-                id,
-                menu_element,
-                fold::MarkupContextMenu::new(
-                    menu_font,
-                    menu.onselect.clone(),
-                    menu.onopen.clone(),
-                    b.emit.clone(),
-                ),
+            let mut widget = fold::MarkupContextMenu::new(
+                menu_font,
+                menu.onselect.clone(),
+                menu.onopen.clone(),
+                b.emit.clone(),
             );
+            if let Markup::List { onchange, .. } = &node.element {
+                widget.list_onchange.clone_from(onchange);
+            }
+            let menu = ui.add(id, menu_element, widget);
             if let Some(el) = ui.element_mut(id) {
                 el.context_menu = Some(menu);
             }

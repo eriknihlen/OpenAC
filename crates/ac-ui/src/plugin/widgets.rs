@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ac_plugin_ui::ActionValue;
 use ac_plugin_ui::list::{self, ColumnPress};
 use ac_plugin_ui::markup::{Column, ColumnAlign, ColumnHeader, ColumnKind};
 
@@ -1503,6 +1504,39 @@ impl MarkupList {
                 }
             }
         }
+    }
+
+    /// A right click at list-local (`x`, `y`) that is about to open the
+    /// list's context menu: the plugin row under it, and what the list's
+    /// `onchange` is told to select that row first (nothing when it is the
+    /// selected row, or one of a multi selection). Over the header, the
+    /// scrollbar or below the rows: −1, and the selection stays.
+    pub fn context_menu_row(
+        &mut self,
+        ui: &UiRoot,
+        me: ElementId,
+        x: f32,
+        y: f32,
+    ) -> (i32, Option<ActionValue>) {
+        self.arrange();
+        let (w, h) = self.rows_size(ui, me);
+        let y = y - self.rows_top();
+        if x < 0.0 || y < 0.0 || x >= self.content_width(w, h) {
+            return (-1, None);
+        }
+        let below = (y / self.row_height.max(1.0)).floor() as usize;
+        let shown = self.top + below;
+        if below >= self.visible(h) || shown >= self.rows.len() {
+            return (-1, None);
+        }
+        let row = i32::try_from(self.plugin_row(shown)).unwrap_or(i32::MAX);
+        let select = match self.ext.as_mut().filter(|ext| ext.multi) {
+            Some(ext) => ext
+                .pick_for_menu(row)
+                .then(|| ActionValue::IntList(vec![row])),
+            None => (self.selected != row).then_some(ActionValue::Int(row)),
+        };
+        (row, select)
     }
 
     /// What a press at list-local (`x`, `y`) means, with the list as last

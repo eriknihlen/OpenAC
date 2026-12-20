@@ -21,6 +21,9 @@
 //!   to Ctrl+Shift+O; a press logs `uidemo hotkey <id>`.
 //! - `/uidemo typed` opens a window whose checkbox and colour picker use typed
 //!   bindings; what they send logs `uidemo typed <handler> <value>`.
+//! - `/uidemo fields` opens a window of text fields whose `onchange` stores
+//!   the text as a number with one decimal, within limits, trimmed, and (in
+//!   the one that keeps the cursor) as typed, which Enter then clears.
 
 use openac_plugin::ui::{
     ActionValue, Anchor, BindingKind, Canvas, CanvasSpec, ClientWindow, Image, MapPoint,
@@ -39,7 +42,7 @@ pub const MARKUP: &str = r##"<panel x="40" y="120" w="260" h="250" resizable="tr
   <slider x="10" y="102" w="236" h="16" min="0" max="100" value="{Volume}" onchange="{SetVolume}"/>
   <label x="10" y="120" text="{VolumeText}"/>
   <list name="Items" x="10" y="138" w="236" h="54" items="{Items}" colors="{ItemColors}" selected="{Selected}" onchange="{Pick}" selectionband="true" anchor="left,top,right"/>
-  <field name="Entry" x="10" y="198" w="160" h="20" text="{Draft}" onsubmit="{Submit}" anchor="left,bottom"/>
+  <field name="Entry" x="10" y="198" w="160" h="20" text="{Draft}" onsubmit="{Submit}" keepfocusonsubmit="true" anchor="left,bottom"/>
   <button name="Ping" x="176" y="198" w="70" h="20" text="Ping" onclick="{Ping}" anchor="right,bottom"/>
   <button x="10" y="222" w="110" h="20" text="Inventory" onclick="{Inventory}" anchor="left,bottom"/>
   <button x="126" y="222" w="120" h="20" text="Hide canvas" onclick="{ToggleCanvas}" anchor="right,bottom"/>
@@ -49,6 +52,14 @@ pub const MARKUP: &str = r##"<panel x="40" y="120" w="260" h="250" resizable="tr
 const TYPED_MARKUP: &str = r#"<panel x="40" y="400" w="200" h="80" title="Typed">
   <checkbox x="8" y="28" w="100" h="18" text="Loot" checked="{Maybe}" onchange="{SetFlag}"/>
   <color x="8" y="50" w="28" h="20" value="{Colour}" onchange="{SetColour}"/>
+</panel>"#;
+
+/// A window whose fields' edits are stored in different ways.
+const FIELDS_MARKUP: &str = r#"<panel x="40" y="300" w="200" h="130" title="Fields">
+  <field x="8" y="8" w="120" h="20" text="{Number}" onchange="{SetNumber}"/>
+  <field x="8" y="36" w="120" h="20" text="{Limited}" onchange="{SetLimited}"/>
+  <field x="8" y="64" w="120" h="20" text="{Trimmed}" onchange="{SetTrimmed}"/>
+  <field x="8" y="92" w="120" h="20" text="{Line}" onchange="{SetLine}" onsubmit="{SendLine}" keepfocusonsubmit="true"/>
 </panel>"#;
 
 /// A CFF OpenType font of the plugin's own.
@@ -76,6 +87,7 @@ pub struct UiDemo {
     body: Font,
     own: Font,
     submitted: Vec<String>,
+    fields: Option<Panel>,
     triangles: Option<TriangleLayer>,
     markers: Option<MarkerLayer>,
 }
@@ -383,6 +395,22 @@ impl Plugin for UiDemo {
                             Err(why) => host.info(&format!("uidemo typed refused: {why}")),
                         }
                     }
+                    "fields" => {
+                        let mut spec = PanelSpec::new("fields", "Fields", FIELDS_MARKUP)
+                            .bind("SendLine", BindingKind::TextAction);
+                        for name in ["Number", "Limited", "Trimmed", "Line"] {
+                            spec = spec
+                                .bind(name, BindingKind::Text)
+                                .bind(&format!("Set{name}"), BindingKind::TextAction);
+                        }
+                        match host.register_panel(&spec) {
+                            Ok(panel) => {
+                                panel.show(host, true);
+                                self.fields = Some(panel);
+                            }
+                            Err(why) => host.info(&format!("uidemo fields refused: {why}")),
+                        }
+                    }
                     "hotkeys" => Self::hotkeys(host, "now"),
                     "actions" => {
                         let listen = rest != "off";
@@ -402,6 +430,31 @@ impl Plugin for UiDemo {
             Event::Ui(UiEvent::Action(action)) if action.handler == "SetColour" => {
                 let colour = action.value.as_uint().map(|c| format!("{c:08X}"));
                 host.info(&format!("uidemo typed SetColour {colour:?}"));
+            }
+            Event::Ui(UiEvent::Action(action))
+                if self.fields.as_ref().is_some_and(|p| p.id() == action.panel) =>
+            {
+                let ActionValue::Text(text) = action.value else {
+                    return;
+                };
+                let typed = text.trim();
+                let (name, stored) = match action.handler.as_str() {
+                    "SetNumber" => {
+                        let number = typed.parse::<f32>().unwrap_or(0.0);
+                        ("Number", format!("{number:.1}"))
+                    }
+                    "SetLimited" => {
+                        let number = typed.parse::<i32>().unwrap_or(5);
+                        ("Limited", number.clamp(5, 75).to_string())
+                    }
+                    "SetTrimmed" => ("Trimmed", typed.to_owned()),
+                    "SetLine" => ("Line", text),
+                    _ => ("Line", String::new()),
+                };
+                if let Some(panel) = self.fields.as_mut() {
+                    panel.set(name, stored);
+                    let _ = panel.flush(host);
+                }
             }
             Event::Ui(UiEvent::Action(action)) => {
                 match (action.handler.as_str(), action.value) {

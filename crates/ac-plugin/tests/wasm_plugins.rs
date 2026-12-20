@@ -664,7 +664,7 @@ fn hello_runs_its_verb_chat_tick_and_window_events() {
     assert_eq!(
         api.messages("openac.hello"),
         vec![
-            "hello openac.hello enabled on API 1.19 (client 0.1.0), window attached: false",
+            "hello openac.hello enabled on API 1.20 (client 0.1.0), window attached: false",
             "plugin loaded: openac.hello (Hello)",
         ]
     );
@@ -875,15 +875,15 @@ fn an_api_version_this_client_does_not_support_is_refused() {
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.19""#,
         r#""apiVersion": "1.20""#,
+        r#""apiVersion": "1.21""#,
     );
     let mut api = FakeSession::default();
     let mut plugins = session(&[&root.0], None);
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.probe").unwrap(),
-        "plugin 'openac.probe' declares apiVersion 1.20, but this build supports 1.0..1.19"
+        "plugin 'openac.probe' declares apiVersion 1.21, but this build supports 1.0..1.20"
     );
 }
 
@@ -932,7 +932,7 @@ fn a_status_notice_reaches_only_plugins_built_for_api_1_1() {
 
     let root = Root::new("status-1-0");
     let folder = install(&root.0, "hello");
-    edit_manifest(&folder, r#""apiVersion": "1.19""#, r#""apiVersion": "1.0""#);
+    edit_manifest(&folder, r#""apiVersion": "1.20""#, r#""apiVersion": "1.0""#);
     let wasm = folder.join("hello.wasm");
     let layout = section_at(ApiVersion::new(1, 0));
     let built = std::fs::read(&wasm).unwrap();
@@ -1046,7 +1046,7 @@ fn load_probe_built_for(tag: &str, version: &str, layout: &[u8]) -> (Vec<String>
     let folder = install(&root.0, "probe");
     edit_manifest(
         &folder,
-        r#""apiVersion": "1.19""#,
+        r#""apiVersion": "1.20""#,
         &format!(r#""apiVersion": "{version}""#),
     );
     let wasm = folder.join("probe.wasm");
@@ -1212,6 +1212,15 @@ fn a_plugin_built_for_api_1_17_still_loads() {
 fn a_plugin_built_for_api_1_18_still_loads() {
     let v1_18 = ApiVersion::new(1, 18);
     let (loaded, error) = load_probe_built_for("probe-1-18", "1.18", &section_at(v1_18));
+    assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
+}
+
+/// API 1.20 added only an attribute to the window markup: `probe` as an API
+/// 1.19 SDK built it still loads.
+#[test]
+fn a_plugin_built_for_api_1_19_still_loads() {
+    let v1_19 = ApiVersion::new(1, 19);
+    let (loaded, error) = load_probe_built_for("probe-1-19", "1.19", &section_at(v1_19));
     assert_eq!((loaded, error), (vec!["openac.probe".to_owned()], None));
 }
 
@@ -1929,7 +1938,7 @@ fn an_import_this_client_does_not_have_is_named_at_load() {
     plugins.start(&mut api);
     assert_eq!(
         failed(&plugins.take_reports(), "openac.future").unwrap(),
-        "imports openac.teleport_anywhere, which API 1.19 of this client does not have (the plugin was \
+        "imports openac.teleport_anywhere, which API 1.20 of this client does not have (the plugin was \
          built for API 1.0)"
     );
 }
@@ -2800,6 +2809,61 @@ fn uidemo_keeps_its_ui_in_the_session_with_or_without_a_window() {
     assert_eq!(api.ui.image_count("openac.uidemo"), 0);
 }
 
+/// What a window's text field tells reaches the plugin as an action, and
+/// the values the plugin sets while it answers say it knew that text; those
+/// it set before do not, although both were waiting together.
+#[test]
+fn a_plugins_values_say_which_field_text_it_had_heard() {
+    use ac_plugin_ui::{ActionValue, UiChange, UiInput, UiValue};
+    let root = Root::new("uidemo-field-text");
+    install(&root.0, "uidemo");
+    let mut api = FakeSession::default();
+    let mut plugins = session(&[&root.0], None);
+    plugins.start(&mut api);
+    let panel = api.ui.panels().next().unwrap().id;
+    api.ui.take_changes();
+    let volume = |value| UiInput::Action {
+        panel,
+        handler: "SetVolume".into(),
+        value: ActionValue::Float(value),
+    };
+    api.ui.input(volume(30.0));
+    api.ui.input(UiInput::FieldText {
+        panel,
+        handler: "Submit".into(),
+        text: "hi".into(),
+        number: 7,
+    });
+    api.ui.input(volume(80.0));
+    plugins.pump(0.0, Some(1), &mut api);
+    let messages = api.messages("openac.uidemo");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.starts_with("uidemo ui Submit:") && m.ends_with(r#"submitted=["hi"]"#)),
+        "{messages:?}"
+    );
+    let volumes: Vec<(UiValue, u32)> = api
+        .ui
+        .take_changes()
+        .into_iter()
+        .filter_map(|change| match change {
+            UiChange::PanelValues { values, heard, .. } => Some((values, heard)),
+            _ => None,
+        })
+        .flat_map(|(values, heard)| {
+            values
+                .into_iter()
+                .filter(|(name, _)| name == "Volume")
+                .map(move |(_, value)| (value, heard))
+        })
+        .collect();
+    assert_eq!(
+        volumes,
+        [(UiValue::Float(30.0), 0), (UiValue::Float(80.0), 7)]
+    );
+}
+
 /// A held pointer's release reaches the plugin through the session measured
 /// from where the canvas is now, not from where the window still had it:
 /// the window follows the plugin's moves a moment late. `uidemo`'s canvas
@@ -3230,7 +3294,7 @@ fn a_new_copy_this_client_cannot_run_leaves_the_running_copy_alone() {
             "requires openAC 9.0.0 or newer (this is 0.1.20)",
         ),
         (
-            r#""apiVersion": "1.19""#,
+            r#""apiVersion": "1.20""#,
             r#""apiVersion": "99.0""#,
             "needs plugin API version 99.0",
         ),

@@ -480,6 +480,18 @@ impl ListExt {
             .act(self.onchange.as_deref(), ActionValue::IntList(next));
     }
 
+    /// A right click on a plugin row in multi mode: whether the row is to
+    /// become the selection, which it does unless it is part of it. A Shift
+    /// click after that runs from it.
+    pub fn pick_for_menu(&mut self, row: i32) -> bool {
+        if self.selected_rows.contains(&row) {
+            return false;
+        }
+        self.anchor = row;
+        self.lead = row;
+        true
+    }
+
     /// Ctrl+A: every row shown.
     pub fn select_all_rows(&mut self) {
         let all = selection::all(&self.view);

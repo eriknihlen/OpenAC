@@ -30,6 +30,10 @@ ac-launcher-core.workspace = true
 ac-bits.workspace = true
 # The console tests build an appraisal answer.
 ac-proto.workspace = true
+# A test types in a real plugin's window: the test plugins, built to wasm, behind the panels that
+# draw them. It is here because the window's crates must not reach the plugin host, nor it them.
+ac-plugin = { workspace = true, features = ["test-fixtures"] }
+ac-plugin-ui.workspace = true
 
 # The console-stop test sends SIGTERM and SIGHUP to the client on Unix.
 [target.'cfg(unix)'.dev-dependencies]

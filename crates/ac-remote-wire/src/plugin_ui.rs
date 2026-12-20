@@ -170,6 +170,7 @@ record! {
         descriptor: PanelDescriptor,
         document: Arc<MarkupDocument>,
         values: BTreeMap<String, UiValue>,
+        heard: BTreeMap<String, u32>,
         label_overrides: BTreeMap<usize, String>,
         visible_overrides: BTreeMap<usize, bool>,
         requested_visible: bool,
@@ -431,6 +432,7 @@ union! {
             default_color: bool,
             max_length: i32,
             clear_on_submit: bool,
+            keep_focus_on_submit: bool,
         },
         9 => Menu {
             items: String,
@@ -576,7 +578,7 @@ union! {
         0 => Clear,
         1 => PanelAdded(panel: Box<PanelView>),
         2 => PanelRemoved(panel: u32),
-        3 => PanelValues { panel: u32, values: Vec<(String, UiValue)> },
+        3 => PanelValues { panel: u32, values: Vec<(String, UiValue)>, heard: u32 },
         4 => PanelRequestedVisible { panel: u32, visible: bool },
         5 => ControlLabel { panel: u32, node: usize, label: String },
         6 => ControlVisible { panel: u32, node: usize, visible: bool },
@@ -658,6 +660,7 @@ union! {
         11 => DialogAnswered { handle: u32, button: i32 },
         12 => Windows { screen: (i32, i32), ready: bool, windows: Vec<WindowReport> },
         13 => WindowsChanged(windows: Vec<WindowReport>),
+        14 => FieldText { panel: u32, handler: String, text: String, number: u32 },
     }
 }
 

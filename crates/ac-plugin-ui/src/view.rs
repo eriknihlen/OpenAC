@@ -181,9 +181,15 @@ impl PluginUiView {
                 self.file_icons.retain(|(panel, _), _| *panel != id);
                 self.dirty.panels = true;
             }
-            UiChange::PanelValues { panel, values } => {
+            UiChange::PanelValues {
+                panel,
+                values,
+                heard,
+            } => {
                 if let Some(p) = self.panel_mut(panel) {
-                    p.values.extend(values);
+                    for (name, value) in values {
+                        p.set_value(name, value, heard);
+                    }
                 }
             }
             UiChange::PanelRequestedVisible { panel, visible } => {

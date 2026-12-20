@@ -131,6 +131,9 @@ struct Panel {
     schema: BindingSchema,
     /// Its plugin's install folder, where its file icons are read.
     directory: Option<PathBuf>,
+    /// The number of the last [`UiInput::FieldText`] of the attached window
+    /// its plugin heard (0: none).
+    heard: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -495,6 +498,7 @@ impl PluginUi {
             descriptor,
             document: Arc::new(document),
             values: BTreeMap::new(),
+            heard: BTreeMap::new(),
             label_overrides: BTreeMap::new(),
             visible_overrides: BTreeMap::new(),
             file_icon: self.file_icons.get(&owner.id).cloned(),
@@ -507,6 +511,7 @@ impl PluginUi {
             view,
             schema,
             directory,
+            heard: 0,
         });
         Ok(id)
     }
@@ -571,9 +576,10 @@ impl PluginUi {
             }
         }
         let mut changed = Vec::new();
+        let heard = p.heard;
         for (name, value) in values {
             if p.view.values.get(&name) != Some(&value) {
-                p.view.values.insert(name.clone(), value.clone());
+                p.view.set_value(name.clone(), value.clone(), heard);
                 changed.push((name, value));
             }
         }
@@ -581,6 +587,7 @@ impl PluginUi {
             self.changes.push(UiChange::PanelValues {
                 panel,
                 values: changed,
+                heard,
             });
         }
         self.follow_dialogs();
@@ -1767,9 +1774,19 @@ impl PluginUi {
     /// Everything as it stands, for a window that attaches: [`UiChange::Clear`]
     /// then every panel, canvas and image, the labels, the lines, the
     /// triangles, the icons, the ground shapes, the drawings, and the windows plugins
-    /// hold out of sight.
+    /// hold out of sight. The window numbers what its text fields tell from
+    /// 1, so what the last window told is forgotten.
     #[must_use]
-    pub fn snapshot(&self) -> Vec<UiChange> {
+    pub fn snapshot(&mut self) -> Vec<UiChange> {
+        for p in &mut self.panels {
+            p.heard = 0;
+            p.view.heard.clear();
+        }
+        for (_, event) in &mut self.events {
+            if let UiEvent::FieldText { number, .. } = event {
+                *number = 0;
+            }
+        }
         let mut out = vec![UiChange::Clear];
         out.extend(
             self.panels
@@ -1847,6 +1864,29 @@ impl PluginUi {
                         panel,
                         handler,
                         value,
+                    },
+                ));
+            }
+            UiInput::FieldText {
+                panel,
+                handler,
+                text,
+                number,
+            } => {
+                let Some(p) = self.panels.iter().find(|p| p.view.id == panel) else {
+                    return;
+                };
+                if p.schema.handler_kind(&handler) != Some(crate::value::BindingKind::TextAction) {
+                    return;
+                }
+                let owner = p.view.owner.id.clone();
+                self.events.push((
+                    owner,
+                    UiEvent::FieldText {
+                        panel,
+                        handler,
+                        text,
+                        number,
                     },
                 ));
             }
@@ -2015,6 +2055,17 @@ impl PluginUi {
             canvas,
             event: pointer,
             place,
+        }
+    }
+
+    /// The plugin is about to hear `event`: a value it sets from now on is
+    /// set with what the event tells known. Call it for each event of
+    /// [`Self::take_events`] just before the plugin gets it.
+    pub fn delivering(&mut self, event: &UiEvent) {
+        if let UiEvent::FieldText { panel, number, .. } = event
+            && let Some(p) = self.panels.iter_mut().find(|p| p.view.id == *panel)
+        {
+            p.heard = *number;
         }
     }
 

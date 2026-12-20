@@ -391,6 +391,7 @@ impl FakeHost {
         self.ui.input(input);
         for (owner, event) in self.ui.take_events() {
             if owner == self.plugin_id {
+                self.ui.delivering(&event);
                 let event = self.ui.pointer_as_placed_now(event);
                 let event = ac_plugin_abi::ui_host::event(event);
                 self.send(plugin, &event);
@@ -947,7 +948,7 @@ mod tests {
         host.enable(&mut plugin).unwrap();
         assert_eq!(
             host.logs,
-            vec![(LogLevel::Info, "test.recorder on API 1.19".to_owned())]
+            vec![(LogLevel::Info, "test.recorder on API 1.20".to_owned())]
         );
         host.tick(&mut plugin);
         assert!(host.type_line(&mut plugin, " @R waves "));

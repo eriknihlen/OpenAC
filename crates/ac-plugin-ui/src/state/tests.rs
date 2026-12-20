@@ -2404,3 +2404,80 @@ fn a_resized_canvas_measures_a_held_drag_from_its_new_size() {
     };
     assert_eq!((event.x, event.y), (5.0, 5.0));
 }
+
+#[test]
+fn a_changed_value_says_which_field_text_its_plugin_had_heard() {
+    let mut ui = PluginUi::new();
+    let panel = ui
+        .register_panel(
+            &tank(),
+            PanelDescriptor::new("main", "Tank"),
+            r#"<panel><field text="{Draft}" onchange="{Change}"/><label text="{Status}"/></panel>"#,
+            BindingSchema::new("Binding")
+                .with("Draft", BindingKind::Text)
+                .with("Status", BindingKind::Text)
+                .with("Change", BindingKind::TextAction)
+                .with("Go", BindingKind::Action),
+        )
+        .unwrap();
+    let text = |handler: &str, number| UiInput::FieldText {
+        panel,
+        handler: handler.into(),
+        text: "dru".into(),
+        number,
+    };
+    let set = |ui: &mut PluginUi, name: &str, value: &str| {
+        ui.set_values(
+            "edwards.tank",
+            panel,
+            vec![(name.into(), UiValue::Text(value.into()))],
+        )
+        .unwrap();
+    };
+    let mut copy = PluginUiView::new();
+    copy.apply_all(ui.snapshot());
+    let heard = |view: &PanelView, name: &str| view.heard.get(name).copied();
+
+    // Waiting to be delivered is not heard yet.
+    ui.input(text("Change", 4));
+    set(&mut ui, "Draft", "before");
+    let events = ui.take_events();
+    assert_eq!(
+        events,
+        [(
+            "edwards.tank".to_owned(),
+            UiEvent::FieldText {
+                panel,
+                handler: "Change".into(),
+                text: "dru".into(),
+                number: 4
+            }
+        )]
+    );
+    ui.delivering(&events[0].1);
+    set(&mut ui, "Status", "after");
+    // Set again as it is: nothing changed, so it stays as old as it was.
+    set(&mut ui, "Draft", "before");
+    copy.apply_all(ui.take_changes());
+    for view in [ui.panels().next().unwrap(), &copy.panels[0]] {
+        assert_eq!(heard(view, "Draft"), None);
+        assert_eq!(heard(view, "Status"), Some(4));
+    }
+
+    // A handler the window does not declare for text is no one's.
+    ui.input(text("Go", 5));
+    ui.input(text("Nothing", 6));
+    assert!(ui.take_events().is_empty());
+
+    // The next window numbers from 1: nothing heard, nor waiting, of this
+    // one counts for it.
+    ui.input(text("Change", 9));
+    let mut next = PluginUiView::new();
+    next.apply_all(ui.snapshot());
+    let (_, waiting) = ui.take_events().pop().unwrap();
+    ui.delivering(&waiting);
+    set(&mut ui, "Draft", "now");
+    next.apply_all(ui.take_changes());
+    assert_eq!(heard(&next.panels[0], "Draft"), None);
+    assert_eq!(heard(&next.panels[0], "Status"), None);
+}
