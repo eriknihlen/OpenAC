@@ -2230,6 +2230,53 @@ fn a_field_its_plugin_is_not_told_about_keeps_what_is_typed() {
 }
 
 #[test]
+fn typing_replaced_after_the_player_left_no_longer_holds_the_field() {
+    let mut l = FieldLink::new(r#"onsubmit="{Submit}""#);
+    l.typed("abc");
+    press(&mut l.host, crate::event::Key::Escape);
+    // Nothing new to show: back in the field, the typing is still there.
+    l.show();
+    l.host.root.set_keyboard_focus(Some(l.field));
+    l.push("Draft", "early");
+    l.show();
+    assert_eq!(l.text(), "abc");
+    press(&mut l.host, crate::event::Key::Escape);
+    l.show();
+    assert_eq!(l.text(), "early");
+    // What was typed is gone, so there is nothing of it to keep.
+    l.host.root.set_keyboard_focus(Some(l.field));
+    l.push("Draft", "late");
+    l.show();
+    assert_eq!(l.text(), "late");
+    l.typed("!");
+    l.push("Draft", "other");
+    l.show();
+    assert_eq!(l.text(), "late!");
+}
+
+#[test]
+fn a_blank_line_enter_cleared_no_longer_holds_the_field() {
+    use crate::event::Key;
+    // Blanks, and a letter taken back: Enter sends neither.
+    for blank in ["  ", "a\u{8}"] {
+        let mut l = FieldLink::new(r#"onsubmit="{Submit}" clearonsubmit="true""#);
+        for c in blank.chars() {
+            if c == '\u{8}' {
+                press(&mut l.host, Key::Backspace);
+            } else {
+                l.typed(&c.to_string());
+            }
+        }
+        l.enter();
+        assert_eq!(l.text(), "");
+        assert_eq!(l.hear(), None);
+        l.push("Draft", "next");
+        l.show();
+        assert_eq!(l.text(), "next", "{blank:?}");
+    }
+}
+
+#[test]
 fn pasted_text_is_typing_too() {
     let mut l = FieldLink::new(r#"onsubmit="{Submit}""#);
     let field = l.field;

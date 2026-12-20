@@ -1901,7 +1901,7 @@ pub struct MarkupField {
     ondown: Option<String>,
     /// Every edit is told to the plugin (it has an `onchange`).
     tells_edits: bool,
-    /// The player typed something the plugin was not told yet.
+    /// The field holds typing the plugin was not told yet.
     untold: bool,
     /// The number of the last text the plugin was told (0: none).
     last_told: u32,
@@ -1960,7 +1960,11 @@ impl MarkupField {
         // reads the same: what came between may have been passed over.
         let set_again = heard > self.taken;
         self.taken = heard;
-        self.inner.take_bound_text(bound, set_again);
+        if self.inner.take_bound_text(bound, set_again) {
+            // The field shows the plugin's text: nothing typed is left to
+            // keep from it.
+            self.untold = false;
+        }
     }
 
     /// The clipboard text the field asked for.
@@ -1995,7 +1999,13 @@ impl crate::tree::Widget for MarkupField {
             );
         let before = self.inner.text_version();
         let handled = self.inner.on_event(ui, me, e);
-        if self.inner.text_version() != before && (self.tells_edits || !empties) {
+        if empties && !self.tells_edits {
+            // A blank line is told to no one, and once Enter cleared it
+            // nothing typed is left.
+            if self.inner.clear_on_submit && self.inner.text().is_empty() {
+                self.untold = false;
+            }
+        } else if self.inner.text_version() != before {
             self.untold = true;
         }
         handled

@@ -430,15 +430,17 @@ impl Field {
     }
 
     /// Show the owner's value when it changed since the last one taken (or
-    /// was `set_again`, reading the same), whoever is in the field.
-    pub(crate) fn take_bound_text(&mut self, bound: &str, set_again: bool) {
+    /// was `set_again`, reading the same), whoever is in the field. Whether
+    /// it did.
+    pub(crate) fn take_bound_text(&mut self, bound: &str, set_again: bool) -> bool {
         if !set_again && self.last_bound_text.as_deref() == Some(bound) {
-            return;
+            return false;
         }
         self.last_bound_text = Some(bound.to_owned());
         if self.text() != bound {
             self.set_text(bound);
         }
+        true
     }
 
     fn cut_selection(&mut self, ui: &mut UiRoot) {

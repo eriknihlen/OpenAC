@@ -1149,3 +1149,46 @@ fn a_focused_field_in_a_row_keeps_its_text_whatever_its_item_says() {
     m.frame();
     assert_eq!(text(&m), "two");
 }
+
+#[test]
+fn a_field_in_a_row_that_keeps_the_cursor_still_keeps_its_text() {
+    // Enter leaves the cursor there, but the row's text waits as without
+    // the attribute, and the plugin hears plain actions named by the row.
+    let schema = BindingSchema::new("Binding").with_items(
+        "Rows",
+        BindingSchema::new("Row")
+            .with("Id", K::Text)
+            .with("Label", K::Text)
+            .with("Send", K::TextAction),
+    );
+    let mut m = Rig::mount_with(
+        schema,
+        "<repeat items=\"{Rows}\" key=\"{Id}\"><field w=\"120\" h=\"20\" text=\"{Label}\" \
+         onsubmit=\"{Send}\" keepfocusonsubmit=\"true\"/></repeat>",
+        vec![("Rows", list(vec![row("a", "one")]))],
+        "h=\"400\" layout=\"column\"",
+        None,
+    );
+    let field = m.copies()[0];
+    let text = |m: &Rig| {
+        let field = m.host.root.widget::<MarkupField>(field).unwrap();
+        field.inner.text()
+    };
+    m.click(field, MouseButton::Left);
+    m.host.key_down(Key::Enter, Modifiers::default());
+    assert_eq!(m.host.root.keyboard_focus(), Some(field));
+    assert_eq!(
+        m.take(),
+        [UiInput::Action {
+            panel: m.panel,
+            handler: "Rows[0:a]/Send".into(),
+            value: ActionValue::Text("one".into()),
+        }]
+    );
+    m.set("Rows", list(vec![row("a", "two")]));
+    m.frame();
+    assert_eq!(text(&m), "one");
+    m.host.key_down(Key::Escape, Modifiers::default());
+    m.frame();
+    assert_eq!(text(&m), "two");
+}
