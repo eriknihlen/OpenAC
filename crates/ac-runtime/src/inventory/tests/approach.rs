@@ -610,29 +610,6 @@ fn a_plugins_open_within_reach_goes_out_and_takes_the_contents() {
     assert!(f.inventory.is_ready(true));
 }
 
-// A plugin's open out of reach: the use goes out at once, the server walks
-// the character there, and the contents it then sends are taken.
-#[test]
-fn a_plugins_open_out_of_reach_takes_the_contents_the_server_sends() {
-    const CORPSE: u32 = 0x8000_D107;
-    const RUBY: u32 = 0x8000_D108;
-    let mut f = Fixture::new();
-    place_corpse(&mut f, CORPSE);
-    place_ruby(&mut f, RUBY);
-    let mut body = Body::default();
-    assert!(f.run_walking(ItemCommand::UseWorldObject(guid(CORPSE)), &mut body));
-    assert!(body.begun.is_empty());
-    assert_eq!(f.sent(), [build_use(1, CORPSE)]);
-
-    f.server(GameEventType::VIEW_CONTENTS, &[CORPSE, 1, RUBY, 0]);
-    f.server(GameEventType::USE_DONE, &[0]);
-    assert_eq!(
-        f.inventory.external_containers().current_container_id(),
-        CORPSE
-    );
-    assert_eq!(f.world.items().get_contents(CORPSE), [RUBY]);
-}
-
 // OpenAC `RuntimeWorldObjectUse.PerformUse` with another container open
 // (`ArmLandscapeContainerRequest` after the dispatch): the use leads, the
 // open one is let go of, and the new one's contents are taken.

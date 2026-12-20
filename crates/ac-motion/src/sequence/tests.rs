@@ -476,13 +476,8 @@ fn update_trims_consumed_link_nodes() {
     seq.update(0.1, None, None);
     assert_eq!(seq.count(), 1);
     assert_eq!(seq.curr_anim_index(), seq.first_cyclic_index());
-}
-
-#[test]
-fn without_a_hook_queue_no_anim_done_is_reported_anywhere() {
-    // Hooks are dropped, but the cursor still moves into the cycle.
-    let mut seq = link_then_cycle();
-    seq.update(0.1, None, None);
+    // With no hook queue the hooks are dropped, but the cursor still moves
+    // into the cycle.
     assert!((seq.frame_number() - 1.0).abs() < 1e-6);
 }
 

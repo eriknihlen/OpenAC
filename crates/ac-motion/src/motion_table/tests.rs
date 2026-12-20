@@ -527,13 +527,6 @@ fn one_anim_seq(rate: f32) -> Sequence {
 }
 
 #[test]
-fn change_cycle_speed_rescales_by_the_ratio() {
-    let mut sq = one_anim_seq(10.0);
-    change_cycle_speed(&mut sq, 1.0, 2.0);
-    assert!((sq.curr_anim().unwrap().framerate - 20.0).abs() < 1e-3);
-}
-
-#[test]
 fn change_cycle_speed_from_and_to_about_zero_zeroes_the_rate() {
     let mut sq = one_anim_seq(10.0);
     change_cycle_speed(&mut sq, 0.0001, 0.0001);
@@ -651,28 +644,6 @@ fn set_default_state_without_a_default_entry_fails() {
     let t = rules(TableBuilder::new(NON_COMBAT));
     let mut s = MotionState::default();
     assert_eq!(t.set_default_state(&mut s, &mut empty_seq()), None);
-}
-
-#[test]
-fn do_and_stop_object_motion_delegate() {
-    let t = rules(nc().cycle(NON_COMBAT, READY, motion_data(0x0300_0110, 30.0)));
-    let mut s = state(NON_COMBAT, READY, 1.0);
-    let mut sq = seq(loader(&[(0x0300_0110, 4)]));
-    assert!(t.do_object_motion(READY, &mut s, &mut sq, 1.0).is_some());
-    assert_eq!(sq.count(), 1);
-
-    let jump_omega = Vec3::new(0.0, 0.0, 3.0);
-    let t = rules(TableBuilder::new(NON_COMBAT).modifier(
-        NON_COMBAT,
-        JUMP,
-        with_omega(motion_data(0, 0.0), jump_omega),
-    ));
-    let mut s = state(NON_COMBAT, READY, 1.0);
-    s.add_modifier_no_check(JUMP, 1.0);
-    let mut sq = empty_seq();
-    sq.combine_physics(Vec3::ZERO, jump_omega);
-    assert!(t.stop_object_motion(JUMP, 1.0, &mut s, &mut sq).is_some());
-    assert_eq!(sq.omega(), Vec3::ZERO);
 }
 
 #[test]

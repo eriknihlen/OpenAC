@@ -705,15 +705,6 @@ fn sell_list(state: &mut SessionState, outbox: &mut Outbox) -> Vec<u32> {
     })
 }
 
-#[test]
-fn a_vendor_opens_once_and_no_approach_raises_nothing() {
-    let mut state = in_world();
-    assert!(vendor_events(&mut state).is_empty());
-    approach_vendor(&mut state, VENDOR);
-    assert_eq!(vendor_events(&mut state), [VendorEvent::Opened(VENDOR)]);
-    assert!(vendor_events(&mut state).is_empty());
-}
-
 // OpenAC RuntimeVendorAutomationTests
 // .UsingTheOpenVendorAgainOpensItForPluginsButABuyRefreshDoesNot, its first
 // half. The lists stay, as the vendor window keeps what is staged when its

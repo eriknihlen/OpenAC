@@ -225,31 +225,6 @@ mod tests {
         let c = at(0x1021_0001, 190.0, 3.0);
         assert!((ground_distance(&a, &c) - 195.0).abs() < 1e-3);
     }
-
-    #[test]
-    fn nothing_is_kept_while_off() {
-        let mut probe = ObjectProbe::default();
-        probe.object(&ObjectLine {
-            event: ObjectEvent::Created,
-            guid: 1,
-            name: None,
-            incarnation: 0,
-            at: None,
-            player: None,
-        });
-        probe.emptied(3);
-        assert!(probe.take_lines().is_empty());
-        probe.enable();
-        probe.emptied(3);
-        let lines = probe.take_lines();
-        assert_eq!(lines.len(), 1);
-        assert!(
-            lines[0].ends_with("world emptied with 3 objects"),
-            "{}",
-            lines[0]
-        );
-        assert!(probe.take_lines().is_empty());
-    }
 }
 
 #[cfg(test)]

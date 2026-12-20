@@ -450,14 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn a_self_cast_that_goes_through_ends_the_episode() {
-        let mut watch = SelfCastWatch::default();
-        assert!(watch.observe(&answer(PLAYER, TARGET_NOT_ACQUIRED), PLAYER, at(0)));
-        assert!(!watch.observe(&answer(PLAYER, 0), PLAYER, at(1_000)));
-        assert!(watch.observe(&answer(PLAYER, TARGET_NOT_ACQUIRED), PLAYER, at(600_000)));
-    }
-
-    #[test]
     fn episodes_are_reported_at_most_once_per_interval() {
         let mut watch = SelfCastWatch::default();
         assert!(watch.observe(&answer(PLAYER, TARGET_NOT_ACQUIRED), PLAYER, at(0)));

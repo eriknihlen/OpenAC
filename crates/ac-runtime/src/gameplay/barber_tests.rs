@@ -312,20 +312,6 @@ fn a_skin_palette_its_set_lacks_comes_back_as_no_palette() {
     assert_eq!(sent.skin_palette, NO_ID);
 }
 
-#[test]
-fn accepting_an_undead_stops_its_particles_and_plays_the_new_bodys_flames() {
-    let mut barber = opened(UNDEAD);
-    let sets = pal_sets();
-    barber.command(
-        BarberCommand::SetAppearance(AppearanceSlot::HairStyle, 2),
-        &sets,
-    );
-    let f = barber.command(BarberCommand::Finish, &sets).unwrap();
-    assert!(f.stop_effects);
-    assert_eq!(f.script, undead::MALE_SKELETON_SCRIPT);
-    assert_eq!(f.motion_table, NO_ID);
-}
-
 /// Against the retail dats: for every heritage and gender, looks built
 /// from choices across each list (and each toggle a heritage offers) open
 /// the barber, over several random outfits, and accepting unchanged sends

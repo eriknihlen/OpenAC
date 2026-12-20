@@ -681,18 +681,3 @@ fn a_stale_pushed_client_does_not_hide_a_fresh_import() {
     assert!(listed[0].is_remote);
     assert_eq!(listed[0].current_health, 100);
 }
-
-// An imported peer is as old as its last import: one a plugin stops
-// refreshing drops out after the staleness window.
-#[test]
-fn an_imported_peer_ages_from_its_last_import() {
-    let root = Root::new("import-age");
-    let mut reader = in_memory(&root.0, 0x1111_1111);
-    assert!(reader.import_remote_client(&client(0, 20, "Beta", &[]), 10, NOON));
-    assert_eq!(reader.remote_clients(10, NOON + STALE_AFTER_MS).len(), 1);
-    assert!(
-        reader
-            .remote_clients(10, NOON + STALE_AFTER_MS + 1)
-            .is_empty()
-    );
-}

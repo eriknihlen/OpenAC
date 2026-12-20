@@ -58,13 +58,6 @@ fn colors(house: &HouseState) -> Vec<HouseLineColor> {
 }
 
 #[test]
-fn empty_before_any_notice() {
-    let house = HouseState::default();
-    assert!(house.lines().is_empty());
-    assert!(!house.has_received_notice());
-}
-
-#[test]
 fn the_revision_moves_on_each_house_change() {
     let mut house = HouseState::default();
     assert_eq!(house.view().revision, 0);

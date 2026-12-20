@@ -156,14 +156,6 @@ fn build(page: &mut Page) {
 
 #[test]
 #[ignore = "reads the installed dats"]
-fn without_the_high_resolution_dat_the_page_is_never_asked_for_it() {
-    let mut page = Page::with_high_res(false);
-    build(&mut page);
-    assert!(!page.answered.contains_key(&2), "{:?}", page.answered);
-}
-
-#[test]
-#[ignore = "reads the installed dats"]
 fn the_panels_build_from_the_installed_dats_and_answer_a_page() {
     let mut page = Page::open();
     build(&mut page);

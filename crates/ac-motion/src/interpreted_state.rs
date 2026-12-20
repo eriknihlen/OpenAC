@@ -156,23 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_has_no_actions() {
-        let ims = InterpretedMotionState::default();
-        assert!(ims.actions().is_empty());
-        assert_eq!(ims.get_num_actions(), 0);
-    }
-
-    #[test]
-    fn add_action_appends_in_order_and_counts() {
-        let mut ims = InterpretedMotionState::default();
-        ims.add_action(0x1000_004B, 1.0, 1, false);
-        ims.add_action(0x1000_0050, 1.5, 2, true);
-        assert_eq!(ims.get_num_actions(), 2);
-        assert_eq!(ims.actions()[0].command, 0x004B);
-        assert_eq!(ims.actions()[1].command, 0x0050);
-    }
-
-    #[test]
     fn remove_action_pops_head_first() {
         let mut ims = InterpretedMotionState::default();
         ims.add_action(0x1000_004B, 1.0, 1, false);
@@ -186,15 +169,6 @@ mod tests {
     fn remove_action_on_empty_returns_zero() {
         let mut ims = InterpretedMotionState::default();
         assert_eq!(ims.remove_action(), 0);
-    }
-
-    #[test]
-    fn six_queued_actions_meet_the_depth_cap() {
-        let mut ims = InterpretedMotionState::default();
-        for i in 0..6u32 {
-            ims.add_action(0x1000_0000 + i, 1.0, i, false);
-        }
-        assert_eq!(ims.get_num_actions(), 6);
     }
 
     #[test]

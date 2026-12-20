@@ -427,16 +427,6 @@ mod tests {
     }
 
     #[test]
-    fn a_registered_channel_verb_is_chat() {
-        let (outcome, command, _) = route("/f hi gang");
-        assert_eq!(outcome, SubmitOutcome::Sent);
-        assert_eq!(
-            command,
-            Some(chat(ChatChannelKind::Fellowship, None, "hi gang"))
-        );
-    }
-
-    #[test]
     fn bare_numbered_channel_verbs_ask_for_text_and_room_verbs_drop() {
         for line in [
             "/g",

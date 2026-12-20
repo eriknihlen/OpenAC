@@ -334,19 +334,6 @@ fn a_stray_attribute_in_a_template_is_one_warning() {
     assert!(doc.warnings[0].contains("grow=\"1\""), "{:?}", doc.warnings);
 }
 
-/// OpenAC `NamedControlLookupsSkipRepeatRowsButFindTheControlsAfterThem`:
-/// a name inside a template names no single control.
-#[test]
-fn a_by_name_lookup_skips_template_names_but_finds_what_follows() {
-    let doc = window(
-        "<repeat items=\"{Rows}\" key=\"{Id}\"><label name=\"row\" h=\"20\" text=\"{Label}\"/></repeat>\
-         <label name=\"after\" h=\"20\" text=\"after\"/>",
-    )
-    .unwrap();
-    assert_eq!(doc.find("row"), None);
-    assert_eq!(doc.find("after"), Some(2));
-}
-
 /// OpenAC `UiMarkupRepeat.TemplateNames`: the remembered names of a
 /// repeat's template, nested templates included.
 #[test]

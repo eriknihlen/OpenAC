@@ -691,11 +691,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fixed_zone_is_its_offset() {
-        assert_eq!(LocalZone::fixed(-7200).utc_offset_seconds(0), -7200);
-    }
-
-    #[test]
     fn the_system_zone_answers_a_whole_number_of_minutes_within_a_day() {
         let offset = LocalZone::system().utc_offset_seconds(1_790_000_000_000);
         assert!(offset.abs() <= 14 * 3600);

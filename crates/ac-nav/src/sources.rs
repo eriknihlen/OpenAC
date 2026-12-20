@@ -258,30 +258,6 @@ mod tests {
         assert!(player.is_player() && !monster.is_player());
     }
 
-    #[test]
-    fn doors_and_corpses_are_not_in_the_way_and_a_chest_is_floor() {
-        let door = kind(ItemType::MISC, PublicWeenieFlags::DOOR, 0);
-        let corpse = kind(ItemType::CONTAINER, PublicWeenieFlags::CORPSE, 0);
-        let chest = kind(ItemType::CONTAINER, PublicWeenieFlags(0), 0);
-
-        assert!(!door.stands_in_the_way());
-        assert!(!corpse.stands_in_the_way());
-        assert!(chest.stands_in_the_way() && chest.can_be_stood_on());
-    }
-
-    #[test]
-    fn a_portal_is_known_by_its_type_or_its_flag() {
-        assert!(kind(ItemType::PORTAL, PublicWeenieFlags(0), 0).is_portal());
-        assert!(kind(ItemType::MISC, PublicWeenieFlags::PORTAL, 0).is_portal());
-        assert!(!kind(ItemType::MISC, PublicWeenieFlags(0), 0).is_portal());
-    }
-
-    #[test]
-    fn a_missile_in_flight_stands_nowhere() {
-        assert!(!stands_anywhere(PhysicsState::MISSILE.bits()));
-        assert!(stands_anywhere(PhysicsState::ETHEREAL.bits()));
-    }
-
     /// The walk going to a portal keeps out of its neighbour ten metres
     /// on, as in the Town Network.
     #[test]

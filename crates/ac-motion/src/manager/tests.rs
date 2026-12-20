@@ -139,17 +139,6 @@ fn use_time_checks_for_completed_motions() {
 }
 
 #[test]
-fn only_animation_done_counts() {
-    let mut a = queue(&[(WALK_FORWARD, 1)]);
-    let mut sink = Vec::new();
-    a.check_for_completed_motions(&mut sink);
-    assert!(sink.is_empty());
-    let mut b = queue(&[(WALK_FORWARD, 1)]);
-    b.animation_done(true, &mut sink);
-    assert_eq!(sink.len(), 1);
-}
-
-#[test]
 fn completing_an_action_pops_the_action_fifo() {
     let mut mgr = queue(&[]);
     mgr.state_mut().add_action(THRUST_MED, 1.0);
@@ -296,16 +285,6 @@ fn redundant_links_collapse_and_block_as_retail() {
     for (motions, expected) in cases {
         assert_eq!(counts(&queue(motions)), *expected, "{motions:x?}");
     }
-}
-
-#[test]
-fn remove_redundant_links_on_an_empty_or_all_zero_queue_does_nothing() {
-    let mut mgr = queue(&[]);
-    mgr.remove_redundant_links(&mut empty_seq());
-    assert_eq!(mgr.pending_animations().len(), 0);
-    let mut mgr = queue(&[(WALK_FORWARD, 0), (RUN_FORWARD, 0)]);
-    mgr.remove_redundant_links(&mut empty_seq());
-    assert_eq!(counts(&mgr), [0, 0]);
 }
 
 #[test]

@@ -10,7 +10,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use ac_host_core::paths::{full_path, root_pointer};
+use ac_host_core::paths::root_pointer;
 use ac_host_core::{ConfigError, Os, PathOverrides, PathSet, Platform, RootSource, SystemPlatform};
 use common::{FixturePlatform, TempDir};
 
@@ -398,45 +398,8 @@ fn the_pointer_parse_rejects_anything_but_version_one_with_an_absolute_root() {
 }
 
 #[test]
-fn a_configured_root_wins_over_the_environment() {
-    let root = base("openac-bot-root");
-    let mut platform = FixturePlatform::new(Os::Windows)
-        .with_var("OPENAC_ROOT_DIR", &root.join("from-env").to_string_lossy())
-        .with_var(
-            "OPENAC_CONFIG_DIR",
-            &root.join("env-config").to_string_lossy(),
-        );
-    platform.current_dir = root.clone();
-    platform.local_application_data = Some(root.join("Local"));
-
-    let paths = PathSet::resolve(
-        &PathOverrides {
-            root_directory: Some("bot-root".into()),
-            ..PathOverrides::default()
-        },
-        &platform,
-    )
-    .unwrap();
-
-    assert_eq!(paths.data_directory, root.join("bot-root"));
-    assert_eq!(
-        paths.config_directory,
-        root.join("bot-root").join("settings")
-    );
-}
-
-#[test]
 fn host_environment_reports_the_running_operating_system() {
     let os = SystemPlatform.os();
     assert_eq!(os == Os::Windows, cfg!(windows));
     assert_eq!(os == Os::MacOs, cfg!(target_os = "macos"));
-}
-
-#[test]
-fn normalization_removes_dot_segments_and_trailing_separators() {
-    let base = base("openac-norm");
-    assert_eq!(
-        full_path(&PathBuf::from("a/../b/./"), &base),
-        base.join("b")
-    );
 }

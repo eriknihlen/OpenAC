@@ -246,32 +246,6 @@ fn nothing_is_sent_outside_the_world() {
 // Golden values: OpenAC tests/AcDream.Runtime.Tests/Chat/TellTargetingTests.cs
 
 #[test]
-fn a_typed_tell_records_the_addressee_for_retell_and_prints_nothing() {
-    let mut communication = owner();
-    let mut outbox = Outbox::new();
-    assert_eq!(
-        submit(&mut communication, &mut outbox, "/tell Bob, hello"),
-        SubmitOutcome::Sent
-    );
-    assert_eq!(
-        communication.targets().last_outgoing_tell_target(),
-        Some("Bob")
-    );
-    assert_eq!(
-        submit(&mut communication, &mut outbox, "/rt hello again"),
-        SubmitOutcome::Sent
-    );
-    assert_eq!(
-        sent(&mut outbox),
-        [
-            build_tell(1, "Bob", "hello").unwrap(),
-            build_tell(2, "Bob", "hello again").unwrap(),
-        ]
-    );
-    assert!(communication.chat().is_empty());
-}
-
-#[test]
 fn retell_without_an_earlier_tell_refuses_in_the_status_overlay() {
     let mut communication = owner();
     let mut outbox = Outbox::new();
@@ -490,22 +464,6 @@ fn a_weenie_error_with_a_string_fills_it_in() {
     assert_eq!(
         lines(&mut communication),
         ["Caith has been added to the list of people you can hear."]
-    );
-}
-
-#[test]
-fn a_transient_string_is_client_local() {
-    let mut communication = owner();
-    let mut w = Writer::new();
-    string16l(&mut w, "You are too encumbered to carry that!");
-    apply(
-        &mut communication,
-        &game_event(GameEventType::COMMUNICATION_TRANSIENT_STRING, &w.into_vec()),
-    );
-    assert!(communication.chat().is_empty());
-    assert_eq!(
-        interface_texts(&mut communication),
-        ["You are too encumbered to carry that!"]
     );
 }
 

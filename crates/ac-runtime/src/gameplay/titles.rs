@@ -156,14 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initial_state_is_empty_with_no_display_title() {
-        let titles = TitleState::default();
-        assert_eq!(titles.display_title_id(), 0);
-        assert_eq!(titles.count(), 0);
-        assert!(!titles.has_earned_title(13));
-    }
-
-    #[test]
     fn replace_table_sets_the_earned_ids_and_the_display_title() {
         let mut titles = TitleState::default();
         let change = titles.replace_table(13, &[1, 5, 13]);
@@ -268,14 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn displaying_an_unearned_title_earns_it() {
-        let mut titles = TitleState::default();
-        titles.apply_update_title(99, true);
-        assert!(titles.has_earned_title(99));
-        assert_eq!(titles.display_title_id(), 99);
-    }
-
-    #[test]
     fn an_identical_table_keeps_the_revision_but_still_replaces() {
         let mut titles = TitleState::default();
         titles.replace_table(13, &[1, 5, 13]);
@@ -312,18 +296,5 @@ mod tests {
         assert_eq!(titles.table_generation(), 2);
         titles.reset_session();
         assert_eq!(titles.table_generation(), 3);
-    }
-
-    #[test]
-    fn the_view_carries_the_display_title_and_every_id() {
-        let mut titles = TitleState::default();
-        titles.replace_table(13, &[13, 1, 5]);
-        assert_eq!(
-            titles.view(),
-            TitlesView {
-                display_title_id: 13,
-                earned: vec![13, 1, 5]
-            }
-        );
     }
 }

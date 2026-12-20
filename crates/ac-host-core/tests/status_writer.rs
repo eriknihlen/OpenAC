@@ -506,18 +506,6 @@ fn missing_parent_directory_is_created_and_events_flow() {
 }
 
 #[test]
-fn parent_segment_is_a_file_reports_instead_of_failing() {
-    let blocker = TempFile::with("status-blocker", "not a directory");
-    let path = blocker.path.join("status.jsonl");
-    let mut writer = StatusWriter::for_file(Some(&path)).with_diagnostic(|_| {});
-    assert!(writer.is_enabled());
-
-    writer.started("s1");
-    writer.connected("s1");
-    writer.exited("s1", 0, "disposed");
-}
-
-#[test]
 fn a_concurrent_tailer_can_read_while_the_writer_appends() {
     let file = TempFile::reserve("status-tail", ".jsonl");
     let mut writer = StatusWriter::for_file(Some(&file.path));

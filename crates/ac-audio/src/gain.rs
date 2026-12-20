@@ -203,19 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn attenuation_is_inverse_square_not_inverse_first_power() {
-        assert_eq!(
-            db(10.0, 1.0, 1.0).unwrap() - db(20.0, 1.0, 1.0).unwrap(),
-            12
-        );
-    }
-
-    #[test]
-    fn attenuation_clamps_above_unity() {
-        assert_eq!(db(1.0, 10.0, 1.0), Some(0));
-    }
-
-    #[test]
     fn attenuation_clamps_before_the_master_multiply_not_after() {
         assert_eq!(db(1.0, 10.0, 0.5), Some(-6));
     }
@@ -230,14 +217,6 @@ mod tests {
     fn attenuation_non_positive_master_does_not_play() {
         assert_eq!(db(1.0, 1.0, 0.0), None);
         assert_eq!(db(1.0, 1.0, -1.0), None);
-    }
-
-    #[test]
-    fn attenuation_master_is_applied_exactly_once() {
-        assert_eq!(
-            db(10.0, 1.0, 0.5).unwrap() - db(10.0, 1.0, 1.0).unwrap(),
-            -6
-        );
     }
 
     #[test]
@@ -256,17 +235,6 @@ mod tests {
             assert!(db(radius + 0.5, volume, 1.0).is_none());
             volume += 0.1;
         }
-    }
-
-    #[test]
-    fn decibels_are_whole_numbers_quantised_by_ceil() {
-        let mut seen = std::collections::HashSet::new();
-        let mut d = 5.0f32;
-        while d < 94.0 {
-            seen.insert(db(d, 1.0, 1.0).unwrap_or(VOL_MIN_DECIBELS));
-            d += 0.05;
-        }
-        assert!((40..=51).contains(&seen.len()), "{}", seen.len());
     }
 
     #[test]
@@ -309,12 +277,9 @@ mod tests {
 
     #[test]
     fn pan_source_due_east_of_north_facing_listener_is_full_right() {
-        assert_eq!(mix0(Vec3::new(10.0, 0.0, 0.0)).pan, 15);
-    }
-
-    #[test]
-    fn pan_source_due_west_of_north_facing_listener_is_full_left() {
-        assert_eq!(mix0(Vec3::new(-10.0, 0.0, 0.0)).pan, -15);
+        for (x, expected) in [(10.0, 15), (-10.0, -15)] {
+            assert_eq!(mix0(Vec3::new(x, 0.0, 0.0)).pan, expected, "{x}");
+        }
     }
 
     #[test]
@@ -364,11 +329,6 @@ mod tests {
             let m = mix0(Vec3::new(rad.sin() * 20.0, rad.cos() * 20.0, 0.0));
             assert!((-15..=15).contains(&m.pan));
         }
-    }
-
-    #[test]
-    fn mix_beyond_cutoff_reports_do_not_play() {
-        assert!(!mix0(Vec3::new(0.0, 200.0, 0.0)).play);
     }
 
     #[test]

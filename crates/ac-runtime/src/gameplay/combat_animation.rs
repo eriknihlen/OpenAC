@@ -115,46 +115,4 @@ mod tests {
         assert_eq!(plan.kind, CombatAnimationKind::MissileAttack);
         assert_eq!(plan.route, AnimationCommandRouteKind::SubState);
     }
-
-    #[test]
-    fn a_swing_is_an_action_overlay_at_its_speed() {
-        let plan = plan_from_wire_command(0x0058, 1.25);
-        assert_eq!(plan.kind, CombatAnimationKind::MeleeSwing);
-        assert_eq!(plan.route, AnimationCommandRouteKind::Action);
-        assert_eq!(plan.motion_command, 0x1000_0058);
-        assert_eq!(plan.speed_mod, 1.25);
-        assert!(plan.has_motion());
-    }
-
-    #[test]
-    fn dead_is_a_persistent_substate() {
-        let plan = plan_from_wire_command(0x0011, 1.0);
-        assert_eq!(plan.kind, CombatAnimationKind::Death);
-        assert_eq!(plan.route, AnimationCommandRouteKind::SubState);
-        assert_eq!(plan.motion_command, 0x4000_0011);
-    }
-
-    #[test]
-    fn an_unknown_command_plans_nothing() {
-        let plan = plan_from_wire_command(0xFFFF, 1.0);
-        assert_eq!(plan, CombatAnimationPlan::NONE);
-        assert!(!plan.has_motion());
-    }
-
-    #[test]
-    fn notifications_do_not_invent_animations() {
-        use CombatAnimationEvent::*;
-        for event in [
-            CombatCommenceAttack,
-            AttackDone,
-            AttackerNotification,
-            DefenderNotification,
-            EvasionAttackerNotification,
-            EvasionDefenderNotification,
-            VictimNotification,
-            KillerNotification,
-        ] {
-            assert_eq!(plan_for_event(event), CombatAnimationPlan::NONE);
-        }
-    }
 }

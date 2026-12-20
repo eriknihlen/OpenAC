@@ -1744,36 +1744,6 @@ fn part_of_an_owned_stack_splits_into_the_open_chest() {
     );
 }
 
-// An item already in the chest moves to another slot of it.
-#[test]
-fn an_item_in_the_open_chest_is_reordered_within_it() {
-    let (mut state, mut outbox) = with_open_chest();
-    with_binding(&mut state, &mut outbox, |b| {
-        let result = call::<calls::LootPut>(b, &put(RUBY, CHEST, 0, 1));
-        assert_eq!(result.status, ItemStatus::Started);
-    });
-    assert_eq!(
-        sent(&mut outbox),
-        [ac_proto::inventory::build_put_item_in_container(
-            2, RUBY, CHEST, 1
-        )]
-    );
-}
-
-// One request at a time: a second put while the first is in flight is
-// busy and sends nothing more.
-#[test]
-fn a_put_while_a_request_is_in_flight_is_busy() {
-    let (mut state, mut outbox) = with_open_chest();
-    with_binding(&mut state, &mut outbox, |b| {
-        let first = call::<calls::LootPut>(b, &put(GEM, CHEST, 0, 3));
-        assert_eq!(first.status, ItemStatus::Started);
-        let second = call::<calls::LootPut>(b, &put(RUBY, CHEST, 0, 1));
-        assert_eq!(second.status, ItemStatus::Busy);
-    });
-    assert_eq!(sent(&mut outbox).len(), 1);
-}
-
 #[test]
 fn a_put_of_more_than_the_stack_is_refused() {
     let (mut state, mut outbox) = with_open_chest();

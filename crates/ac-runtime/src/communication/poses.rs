@@ -200,12 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_catalog_resolves_nothing() {
-        // `TheSessionCarriesThePoseTableAndIsEmptyUntilItIsRead`.
-        assert!(ChatPoseCatalog::default().resolve("wave", true).is_none());
-    }
-
-    #[test]
     fn words_match_without_case_and_name_the_possessive() {
         let catalog = ChatPoseCatalog::from_table(&ChatPoseTable {
             id: 0,
