@@ -431,6 +431,7 @@ union! {
             default_color: bool,
             max_length: i32,
             clear_on_submit: bool,
+            keep_focus_on_submit: bool,
         },
         9 => Menu {
             items: String,

@@ -1562,6 +1562,75 @@ fn a_field_with_only_onblur_applies_the_text_when_enter_leaves_it() {
     assert_eq!(handed(&outbox, "Blur"), ["abc"]);
 }
 
+/// A focused field in a window, with `attributes`, hearing `Submit`,
+/// `Change` and `Blur` where it names them.
+fn focused_field(attributes: &str) -> (UiHost, PluginOutbox) {
+    let mut ui = PluginUi::new();
+    ui.register_panel(
+        &UiOwner::new("test.field", "Field"),
+        PanelDescriptor::new("main", "Field"),
+        &format!(
+            r#"<panel x="0" y="0" w="240" h="120"><field x="4" y="4" w="120" h="20" {attributes}/></panel>"#
+        ),
+        BindingSchema::new("FieldBinding")
+            .with("Submit", K::TextAction)
+            .with("Change", K::TextAction)
+            .with("Blur", K::TextAction),
+    )
+    .unwrap();
+    let view = ui.panels().next().unwrap().clone();
+    let (mut host, outbox, frame) = mounted(&view);
+    let (x, y) = host.root.screen_position(frame);
+    click(&mut host, x as i32 + 20, y as i32 + 10);
+    assert!(host.root.keyboard_focus().is_some());
+    (host, outbox)
+}
+
+#[test]
+fn a_field_that_keeps_the_focus_takes_the_next_line_after_enter() {
+    use crate::event::Key;
+    let (mut host, outbox) =
+        focused_field(r#"onsubmit="{Submit}" clearonsubmit="true" keepfocusonsubmit="true""#);
+    let field = host.root.keyboard_focus();
+    typed(&mut host, "one");
+    press(&mut host, Key::Enter);
+    assert_eq!(host.root.keyboard_focus(), field);
+    typed(&mut host, "two");
+    press(&mut host, Key::KeypadEnter);
+    // Enter with nothing typed sends nothing and keeps the focus too.
+    press(&mut host, Key::Enter);
+    assert_eq!(host.root.keyboard_focus(), field);
+    assert_eq!(handed(&outbox, "Submit"), ["one", "two"]);
+    press(&mut host, Key::Escape);
+    assert_eq!(host.root.keyboard_focus(), None);
+}
+
+#[test]
+fn without_the_attribute_enter_still_ends_the_edit() {
+    let (mut host, outbox) = focused_field(r#"onsubmit="{Submit}""#);
+    typed(&mut host, "one");
+    press(&mut host, crate::event::Key::Enter);
+    assert_eq!(host.root.keyboard_focus(), None);
+    assert_eq!(handed(&outbox, "Submit"), ["one"]);
+}
+
+#[test]
+fn a_field_that_keeps_the_focus_blurs_when_the_player_leaves_it() {
+    use crate::event::Key;
+    // Enter did not end the edit, so it is no focus loss, with a submit
+    // handler or without; leaving the field later is one.
+    for submit in ["", r#"onsubmit="{Submit}""#] {
+        let (mut host, outbox) = focused_field(&format!(
+            r#"{submit} onblur="{{Blur}}" keepfocusonsubmit="true""#
+        ));
+        typed(&mut host, "one");
+        press(&mut host, Key::Enter);
+        assert!(handed(&outbox, "Blur").is_empty(), "{submit}");
+        press(&mut host, Key::Escape);
+        assert_eq!(handed(&outbox, "Blur"), ["one"], "{submit}");
+    }
+}
+
 #[test]
 fn an_onblur_naming_no_text_action_is_refused() {
     // FieldOnBlurThatDoesNotResolveThrows.

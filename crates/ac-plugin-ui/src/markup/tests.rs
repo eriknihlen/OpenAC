@@ -1580,3 +1580,45 @@ fn an_unknown_icon_kind_names_file_among_the_choices() {
     );
     assert!(e.contains("did, spell, item, or file"), "{e}");
 }
+
+/// What lets a plugin use an attribute before every player has a client
+/// that knows it.
+#[test]
+fn an_attribute_this_client_does_not_know_is_ignored() {
+    let field = |extra: &str| {
+        parse(
+            &format!(
+                r#"<panel x="0" y="0" w="240" h="120"><field x="4" y="4" w="120" h="20" text="{{Draft}}" onsubmit="{{SubmitDraft}}"{extra}/></panel>"#
+            ),
+            &editor(),
+        )
+        .unwrap()
+    };
+    let known = field("");
+    let newer = field(r#" fromanewerclient="true""#);
+    assert_eq!(newer, known);
+    assert!(newer.warnings.is_empty());
+}
+
+#[test]
+fn a_field_keeps_the_focus_on_submit_only_when_asked() {
+    let keeps = |extra: &str| {
+        let doc = parse(
+            &format!(
+                r#"<panel x="0" y="0" w="240" h="120"><field x="4" y="4" w="120" h="20" onsubmit="{{SubmitDraft}}"{extra}/></panel>"#
+            ),
+            &editor(),
+        )
+        .unwrap();
+        match &doc.nodes[0].element {
+            Element::Field {
+                keep_focus_on_submit,
+                ..
+            } => *keep_focus_on_submit,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!keeps(""));
+    assert!(!keeps(r#" keepfocusonsubmit="false""#));
+    assert!(keeps(r#" keepfocusonsubmit="true""#));
+}

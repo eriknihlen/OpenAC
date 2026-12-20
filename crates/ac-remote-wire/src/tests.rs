@@ -796,7 +796,32 @@ fn panel_view() -> PanelView {
                     h: 8.0,
                 },
                 parent: None,
-                children: vec![1],
+                children: vec![2],
+                flex: None,
+                repeat: None,
+            },
+            Node {
+                element: Element::Field {
+                    text: TextSource::Bound("Draft".into()),
+                    onchange: Some("SetDraft".into()),
+                    onsubmit: Some("Send".into()),
+                    onblur: None,
+                    onup: None,
+                    ondown: None,
+                    one_line: true,
+                    editable: true,
+                    background: ColorSource::Literal(Rgba::new(0.0, 0.0, 0.0, 0.9)),
+                    color: ColorSource::Literal(Rgba::new(1.0, 1.0, 1.0, 1.0)),
+                    default_background: true,
+                    default_color: false,
+                    max_length: 64,
+                    clear_on_submit: false,
+                    keep_focus_on_submit: true,
+                },
+                common: Common::default(),
+                rect: Rect::default(),
+                parent: None,
+                children: vec![],
                 flex: None,
                 repeat: None,
             },
@@ -827,7 +852,7 @@ fn panel_view() -> PanelView {
                 repeat: Some(0),
             },
         ],
-        roots: vec![0],
+        roots: vec![0, 1],
         warnings: vec!["a warning".into()],
     };
     PanelView {
@@ -2878,7 +2903,7 @@ fn the_subscription_filters_the_stateless_kinds() {
 /// a link must be built from the same layout).
 #[test]
 fn the_shape_is_pinned() {
-    assert_eq!(shape_hex(), "c7e056fab742a507", "{:#x}", shape());
+    assert_eq!(shape_hex(), "ca04051c6a58c850", "{:#x}", shape());
 }
 
 /// The size of a representative attach: a snapshot of a busy spot, a full

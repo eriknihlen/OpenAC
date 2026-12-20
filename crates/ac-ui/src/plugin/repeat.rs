@@ -334,6 +334,7 @@ pub(super) fn build_set(
                 editable,
                 max_length,
                 clear_on_submit,
+                keep_focus_on_submit,
                 text,
                 onup,
                 ondown,
@@ -349,6 +350,7 @@ pub(super) fn build_set(
                 field.selectable = true;
                 field.max_characters = usize::try_from(*max_length).unwrap_or(1).max(1);
                 field.clear_on_submit = *clear_on_submit;
+                field.stay_focused_after_submit = *keep_focus_on_submit;
                 field.record_history = false;
                 field.reports_focus_loss = onblur.is_some();
                 field.has_submit_handler = onsubmit.is_some();

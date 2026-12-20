@@ -301,6 +301,10 @@ inventory request that ended (`ItemState` and `LootState` carry it as
 give went through: the server refuses many requests without an error code,
 and `weenie_error` is then 0, as for a request it carried out. A plugin
 built for an older version is sent the record without it.
+API 1.20 added `keepfocusonsubmit` on a `<field>` in markup
+(**Text fields** below). No call or record changed, so a plugin built for an
+older version may write the attribute too; a client older than 1.20 ignores
+it.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -388,6 +392,20 @@ tree indents from the left; its other columns may align right. The attribute
 moves only text: check, icon and button cells draw as they do. A client
 older than 1.10 ignores the attribute, as it ignores any it does not know,
 and draws the column left-aligned.
+
+**Text fields.** A `<field>` hands its text back through `onchange` (every
+edit), `onsubmit` (Enter, with text that is not blank) and `onblur` (the field
+loses the keyboard). Enter ends the edit of a one-line field: the keyboard goes
+back to the game, and the next line takes another click. With
+`keepfocusonsubmit="true"` (API 1.20) the cursor stays in the field after Enter,
+blank or not, so the player can type one line after another; Escape, Tab or a
+click elsewhere still leaves it. It is off by default and goes well with
+`clearonsubmit="true"`, which empties the field on Enter. `onblur` then fires
+when the player leaves the field, not at Enter, so a field with both handlers
+hears a line it submitted and kept again as it is left. A client older than
+1.20 ignores the attribute, as it ignores any it does not know: the window opens
+as usual and Enter ends the edit. `StartInfo::api_version` is the client's
+version, for a plugin that wants to tell the two apart.
 
 **Context menus.** A `<contextmenu items="{Menu}" onselect="{Pick}"
 onopen="{Opened}"/>` inside an element gives it a right-click menu. `onselect`
@@ -965,7 +983,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.19",
+  "apiVersion": "1.20",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -981,7 +999,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.19"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.20"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

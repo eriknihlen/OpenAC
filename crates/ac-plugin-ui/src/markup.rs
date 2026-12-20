@@ -662,6 +662,9 @@ pub enum Element {
         max_length: i32,
         /// Empty after Enter.
         clear_on_submit: bool,
+        /// Enter keeps the keyboard focus in the field
+        /// (`keepfocusonsubmit`) instead of ending the edit.
+        keep_focus_on_submit: bool,
     },
     /// A drop-down menu.
     Menu {
@@ -2704,6 +2707,7 @@ impl<'a> Parser<'a> {
                     default_color: attr(el, "color").is_none(),
                     max_length: i(el, "maxlength", 128).max(1),
                     clear_on_submit: b(el, "clearonsubmit", false),
+                    keep_focus_on_submit: b(el, "keepfocusonsubmit", false),
                 }
             }
             "menu" => {
