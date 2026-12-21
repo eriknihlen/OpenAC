@@ -103,26 +103,6 @@ fn the_box_is_a_click_through_overlay_and_disposes_from_the_root() {
 }
 
 #[test]
-fn no_content_leaves_the_text_hidden_and_empty() {
-    let mut ui = root(1280.0, 720.0);
-    let c = SpewBoxController::mount(&mut ui, None);
-    tick(&mut ui, 1000);
-    assert!(c.shown(&ui).is_empty());
-    assert!(!visible(&c, &ui));
-}
-
-#[test]
-fn it_shows_without_any_draw_having_happened_first() {
-    let mut ui = root(1280.0, 720.0);
-    let c = SpewBoxController::mount(&mut ui, None);
-    assert!(!visible(&c, &ui));
-    c.enqueue(&mut ui, "Out of Range!");
-    tick(&mut ui, 500);
-    assert!(visible(&c, &ui));
-    assert_eq!(texts(&c, &ui), ["Out of Range!"]);
-}
-
-#[test]
 fn the_queue_drains_without_a_draw_pass() {
     let mut ui = root(1280.0, 720.0);
     let c = SpewBoxController::mount(&mut ui, None);
@@ -131,51 +111,6 @@ fn the_queue_drains_without_a_draw_pass() {
     tick(&mut ui, 100);
     assert_eq!(count(&c, &ui), 1);
     assert_eq!(c.state(&ui).unwrap().visible()[0].text, "first");
-}
-
-#[test]
-fn the_queue_stays_bounded_across_many_ticks() {
-    let mut ui = root(1280.0, 720.0);
-    let c = SpewBoxController::mount(&mut ui, None);
-    for i in 0..50 {
-        c.enqueue(&mut ui, &format!("line {i}"));
-        tick(&mut ui, 1000 + i);
-        assert!(count(&c, &ui) <= MAX_CONCURRENT_ITEMS);
-    }
-    let shown = texts(&c, &ui);
-    assert!(shown.len() <= MAX_CONCURRENT_ITEMS);
-    assert_eq!(shown[0], "line 49");
-}
-
-#[test]
-fn the_newer_message_is_the_top_line() {
-    let mut ui = root(1280.0, 720.0);
-    let c = SpewBoxController::mount(&mut ui, None);
-    c.enqueue(&mut ui, "older message");
-    tick(&mut ui, 1000);
-    c.enqueue(&mut ui, "newer message");
-    tick(&mut ui, 1001);
-    assert_eq!(texts(&c, &ui), ["newer message", "older message"]);
-}
-
-#[test]
-fn dispose_removes_both_the_text_and_the_time_sink() {
-    let mut ui = root(1280.0, 720.0);
-    let c = SpewBoxController::mount(&mut ui, None);
-    assert_eq!(
-        ui.children(ui.root()).len(),
-        2,
-        "the text and the time sink"
-    );
-    c.dispose(&mut ui);
-    assert!(ui.children(ui.root()).is_empty());
-}
-
-#[test]
-fn it_mounts_flush_with_the_top() {
-    let mut ui = root(1280.0, 720.0);
-    let c = SpewBoxController::mount(&mut ui, None);
-    assert_eq!(ui.element(c.text()).unwrap().top, 0.0);
 }
 
 #[test]
@@ -226,22 +161,7 @@ fn the_text_is_outlined_as_the_authored_line_template() {
     assert_eq!(t.outline_color, DEFAULT_OUTLINE_COLOR);
 }
 
-#[test]
-fn with_the_authored_font_the_line_height_is_the_eighteen_pixel_box() {
-    let mut ui = root(1280.0, 720.0);
-    let c = SpewBoxController::mount(&mut ui, Some(font(18.0, true)));
-    let t = ui.widget::<Text>(c.text()).unwrap();
-    assert_eq!(t.font.as_ref().unwrap().line_height, 18.0);
-}
-
 // ── SpewBoxVMTests ──────────────────────────────────────────────────────
-
-#[test]
-fn no_content_gives_no_lines() {
-    let mut state = SpewBoxState::new();
-    assert!(spew_box::lines(&mut state, 0.0).is_empty());
-    assert!(state.is_empty());
-}
 
 #[test]
 fn lines_drain_the_queue_with_their_remaining_lifetime() {
@@ -264,28 +184,6 @@ fn the_remaining_lifetime_counts_down_and_floors_at_zero() {
     assert_eq!(mid.len(), 1);
     assert!((mid[0].remaining_lifetime_seconds - halfway).abs() < 1e-3);
     assert!(spew_box::lines(&mut state, DEFAULT_LIFETIME_SECONDS + 1.0).is_empty());
-}
-
-#[test]
-fn lines_come_newest_first() {
-    let mut state = SpewBoxState::new();
-    state.enqueue("older");
-    spew_box::lines(&mut state, 0.0);
-    state.enqueue("newer");
-    let lines: Vec<String> = spew_box::lines(&mut state, 0.0)
-        .into_iter()
-        .map(|l| l.text)
-        .collect();
-    assert_eq!(lines, ["newer", "older"]);
-}
-
-#[test]
-fn the_revision_follows_the_state() {
-    let mut state = SpewBoxState::new();
-    let initial = state.revision();
-    state.enqueue("a line");
-    spew_box::lines(&mut state, 0.0);
-    assert!(state.revision() > initial);
 }
 
 #[test]

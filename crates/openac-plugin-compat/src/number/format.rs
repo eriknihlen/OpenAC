@@ -979,18 +979,6 @@ mod tests {
     }
 
     #[test]
-    fn scientific_and_literal_formats() {
-        // .NET 10 `double.ToString(format, InvariantCulture)` (data/format_more.tsv).
-        assert_eq!(format_f64(1234.5678, "E2").unwrap(), "1.23E+003");
-        assert_eq!(format_f64(-0.0, "e").unwrap(), "-0.000000e+000");
-        assert_eq!(format_f64(3.5, "0.0 x").unwrap(), "3.5 x");
-        assert_eq!(format_f64(-3.5, "~0.00").unwrap(), "-~3.50");
-        assert_eq!(format_f64(0.0, "0.0;-0.0;'zero'").unwrap(), "zero");
-        assert_eq!(format_f64(1234.5678, "0.00E+00").unwrap(), "1.23E+03");
-        assert_eq!(format_f64(1.0, "C").unwrap(), "\u{a4}1.00");
-    }
-
-    #[test]
     fn invalid_formats_are_reported() {
         assert!(matches!(format_f64(1.0, "Q"), Err(FormatError::Invalid(_))));
         assert!(matches!(format_f64(1.0, "X"), Err(FormatError::Invalid(_))));

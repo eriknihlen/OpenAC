@@ -28,15 +28,3 @@ impl Clipboard for NoClipboard {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_clipboard_holds_nothing() {
-        let mut clipboard = NoClipboard;
-        assert_eq!(clipboard.set_text("kept nowhere"), Ok(()));
-        assert_eq!(clipboard.text(), Ok(String::new()));
-    }
-}

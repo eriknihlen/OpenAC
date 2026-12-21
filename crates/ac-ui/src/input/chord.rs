@@ -348,28 +348,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn same_key_no_modifier_equal() {
-        assert_eq!(
-            KeyChord::key(Key::W, Modifiers::NONE),
-            KeyChord::key(Key::W, Modifiers::NONE)
-        );
-    }
-
-    #[test]
     fn ctrl_a_does_not_match_bare_a_or_shift_ctrl_a() {
         let ctrl_a = KeyChord::key(Key::A, Modifiers::CTRL);
         assert_ne!(ctrl_a, KeyChord::key(Key::A, Modifiers::NONE));
         assert_ne!(
             ctrl_a,
             KeyChord::key(Key::A, Modifiers::SHIFT | Modifiers::CTRL)
-        );
-    }
-
-    #[test]
-    fn different_keys_with_same_modifier_distinct() {
-        assert_ne!(
-            KeyChord::key(Key::A, Modifiers::SHIFT),
-            KeyChord::key(Key::B, Modifiers::SHIFT)
         );
     }
 

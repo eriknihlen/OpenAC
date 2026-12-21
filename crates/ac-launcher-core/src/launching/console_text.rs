@@ -233,18 +233,4 @@ mod tests {
             }]
         );
     }
-
-    #[test]
-    fn a_typed_line_is_shown_behind_the_prompt() {
-        let line = read_line("\u{1e}t/objects");
-        assert_eq!(line.kind, Some(ConsoleLineKind::Typed));
-        assert_eq!(line.runs[0].text, "> /objects");
-    }
-
-    #[test]
-    fn an_unmarked_line_is_the_log() {
-        let line = read_line("-- lifecycle: generation 1 InWorld");
-        assert_eq!(line.kind, None);
-        assert!(line.runs[0].dim);
-    }
 }

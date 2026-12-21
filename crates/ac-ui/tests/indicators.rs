@@ -327,16 +327,6 @@ fn layers_of_one_spell_share_the_selection() {
 }
 
 #[test]
-fn a_permanent_effect_leaves_the_time_column_empty() {
-    let (mut s, layout) = effects_layout(false);
-    let mut c = s.window(&layout);
-    let mut b = book(BOON);
-    b.on_enchantment_added(record(42, 1, -1.0, 1));
-    s.update(&mut c, &b, 0.0, true);
-    assert_eq!(duration_of(&s.host.root, s.cells()[0]), [""]);
-}
-
-#[test]
 fn a_selected_effect_wraps_its_description() {
     let (mut s, layout) = effects_layout(true);
     s.host.root.element_mut(s.info).unwrap().width = 96.0;

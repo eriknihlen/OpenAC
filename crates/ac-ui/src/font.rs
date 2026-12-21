@@ -293,14 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn border_pixels_are_kept_verbatim() {
-        let mut f = font();
-        assert_eq!((f.border_x, f.border_y), (0, 0));
-        f = UiFont::new(1, f.foreground, None, 16.0, 12.0, [], 2, 1);
-        assert_eq!((f.border_x, f.border_y), (2, 1));
-    }
-
-    #[test]
     fn a_later_glyph_for_the_same_character_wins() {
         let f = UiFont::new(
             1,

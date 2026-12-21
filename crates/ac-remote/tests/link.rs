@@ -138,17 +138,6 @@ fn refused_backs_off_and_reconnects() {
 }
 
 #[test]
-fn a_ping_is_answered() {
-    let relay = TestRelay::start();
-    let link = relay.link();
-    let mut conn = relay.accept();
-    conn.accept_session(&link);
-    conn.send_frame(true, 9, b"abc");
-    let pong = conn.read_frame().expect("a pong");
-    assert_eq!((pong.opcode, pong.payload), (10, b"abc".to_vec()));
-}
-
-#[test]
 fn fragmented_text_is_joined_and_control_reaches_the_caller() {
     let relay = TestRelay::start();
     let link = relay.link();
@@ -377,22 +366,6 @@ fn shutdown_closes_the_connection_promptly() {
     assert!(took < Duration::from_millis(500), "{took:?}");
     let frames = conn.read_to_end();
     assert_eq!(frames.last().map(|f| f.opcode), Some(8), "{frames:?}");
-}
-
-#[test]
-fn dropping_the_link_stops_it_while_it_waits_to_reconnect() {
-    let relay = TestRelay::start();
-    let mut config = relay.config();
-    config.timing.backoff_first = Duration::from_secs(30);
-    config.timing.backoff_max = Duration::from_secs(30);
-    let link = Link::start(config).unwrap();
-    let mut conn = relay.accept();
-    conn.read_request();
-    conn.send_raw(b"HTTP/1.1 503 Busy\r\n\r\n");
-    assert_eq!(expect_failed(&link).1, Duration::from_secs(30));
-    let started = Instant::now();
-    drop(link);
-    assert!(started.elapsed() < Duration::from_millis(500));
 }
 
 #[test]

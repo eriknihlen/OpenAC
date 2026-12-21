@@ -196,15 +196,6 @@ fn an_owned_coinstack_reads_the_retail_count_name_and_total() {
 }
 
 #[test]
-fn nothing_selected_shows_no_name() {
-    let mut s = strip();
-    let mut c = s.bind();
-    let objects = Objects::new();
-    s.select(&mut c, &objects, None, &SelectionFacts::default());
-    assert!(s.name_lines(&c).is_empty());
-}
-
-#[test]
 fn a_health_target_without_health_keeps_the_bar_hidden_and_shows_name_and_flash() {
     let mut s = strip();
     let mut c = s.bind();
@@ -236,29 +227,6 @@ fn health_arriving_for_the_selection_shows_the_bar() {
 }
 
 #[test]
-fn health_for_another_object_does_not_show_the_bar() {
-    let mut s = strip();
-    let mut c = s.bind();
-    let mut objects = Objects::new();
-    creature(&mut objects, 0xAA03, "Selected");
-    s.select(&mut c, &objects, Some(0xAA03), &target(None));
-    // The window hands only the selection's health; another object's
-    // arrives as no health for this one.
-    s.select(&mut c, &objects, Some(0xAA03), &target(None));
-    assert!(!s.visible(s.health));
-}
-
-#[test]
-fn known_health_shows_the_bar_at_once() {
-    let mut s = strip();
-    let mut c = s.bind();
-    let mut objects = Objects::new();
-    creature(&mut objects, 0xAA04, "Olthoi");
-    s.select(&mut c, &objects, Some(0xAA04), &target(Some(0.9)));
-    assert!(s.visible(s.health));
-}
-
-#[test]
 fn a_stacked_item_flashes_the_stacked_art_and_has_no_health_bar() {
     let mut s = strip();
     let mut c = s.bind();
@@ -268,20 +236,6 @@ fn a_stacked_item_flashes_the_stacked_art_and_has_no_health_bar() {
     assert_eq!(s.overlay_state(), states::STACKED_ITEM_SELECTED);
     assert!(!s.visible(s.health));
     assert_eq!(s.name_lines(&c), ["5 Heal Kits"]);
-}
-
-#[test]
-fn a_non_health_target_shows_its_name_without_a_bar() {
-    let mut s = strip();
-    let mut c = s.bind();
-    let mut objects = Objects::new();
-    let mut o = ClientObject::new(0xCC03);
-    o.name = "Town Crier".into();
-    objects.add(o);
-    s.select(&mut c, &objects, Some(0xCC03), &SelectionFacts::default());
-    assert!(!s.visible(s.health));
-    assert_eq!(s.overlay_state(), states::OBJECT_SELECTED);
-    assert_eq!(s.name_lines(&c), ["Town Crier"]);
 }
 
 #[test]

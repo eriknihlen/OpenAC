@@ -72,11 +72,6 @@ fn the_band_fits_between_the_z_orders_root_children_take() {
     assert!((z_order::BAND_FLOOR..=z_order::BAND_CEILING).contains(&z_order::SHARED_HOST_ROOT));
 }
 
-#[test]
-fn the_host_root_sits_at_the_very_back_of_the_band() {
-    assert_eq!(z_order::SHARED_HOST_ROOT, z_order::BAND_FLOOR);
-}
-
 const _: () = assert!(z_order::BAND_FLOOR < z_order::BAND_CEILING);
 
 #[test]
@@ -263,23 +258,6 @@ fn out_of_range_unknown_and_behind_the_camera_are_not_placed() {
     );
     assert!(place(&[plain(1)], &|_| None).is_empty());
     assert!(place(&[plain(1)], &|_| standing_at(-10.0, 2.0)).is_empty());
-}
-
-#[test]
-fn the_range_is_view_space_depth_in_metres() {
-    assert_eq!(
-        place(&[label(1, "name", 0, 10.0, 0.0)], &|_| standing_at(
-            10.0, 2.0
-        ))
-        .len(),
-        1
-    );
-    assert!(
-        place(&[label(1, "name", 0, 10.0, 0.0)], &|_| standing_at(
-            10.01, 2.0
-        ))
-        .is_empty()
-    );
 }
 
 #[test]

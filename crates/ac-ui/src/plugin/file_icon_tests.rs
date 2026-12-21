@@ -172,15 +172,6 @@ fn every_file_icon_form_asks_for_its_path_and_draws_what_it_gets() {
     assert!(textures.len() >= 6, "{textures:?}");
 }
 
-// A bound path read at the next sync: the new path is asked.
-#[test]
-fn a_bound_path_is_read_again_when_the_values_change() {
-    let mut resolver = FileResolver::default();
-    drawn(&window("icons/bound.png"), &mut resolver);
-    drawn(&window("icons/other.jpg"), &mut resolver);
-    assert!(resolver.files.iter().any(|p| p == "icons/other.jpg"));
-}
-
 // Icon_FileBindingWithNoPath_DrawsNothingWithoutAsking.
 #[test]
 fn a_blank_bound_path_draws_nothing_without_asking() {

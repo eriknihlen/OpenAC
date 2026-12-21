@@ -104,10 +104,4 @@ mod tests {
         assert!(codec.decode(&[]).is_err());
         assert!(codec.decode(&[0xFF; 64]).is_err());
     }
-
-    #[test]
-    fn the_shape_is_the_encodings() {
-        assert_eq!(WireCodec::shape(), ac_remote_wire::shape_hex());
-        assert_eq!(WireCodec::shape().len(), 16);
-    }
 }

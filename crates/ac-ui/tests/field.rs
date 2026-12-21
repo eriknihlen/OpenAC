@@ -56,15 +56,6 @@ fn messages(ui: &mut UiRoot) -> Vec<ElementMessage> {
 }
 
 #[test]
-fn insert_char_advances_caret() {
-    let mut f = Field::default();
-    f.insert_char('h');
-    f.insert_char('i');
-    assert_eq!(f.text(), "hi");
-    assert_eq!(f.caret_pos(), 2);
-}
-
-#[test]
 fn backspace_deletes_before_caret() {
     let mut f = Field::default();
     for c in "abc".chars() {

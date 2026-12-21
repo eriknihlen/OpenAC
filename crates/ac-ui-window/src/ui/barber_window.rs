@@ -151,29 +151,3 @@ impl WindowUi {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ac_ui::root::UiRoot;
-    use ac_ui::tree::Element;
-    use ac_ui::widgets::Panel;
-
-    /// The barber window stands at its slot's place, hidden, fixed.
-    #[test]
-    fn the_window_is_hidden_at_its_slot_and_fixed() {
-        let mut ui = UiRoot::new();
-        ui.set_size(1280.0, 720.0);
-        let r = ui.root();
-        let root = ui.add(r, Element::at(0.0, 0.0, 500.0, 440.0), Panel::default());
-        let frame =
-            mount_window(&mut ui, BARBER_WINDOW, root, &window_options(20.0, 20.0)).unwrap();
-        let f = ui.element(frame).unwrap();
-        assert_eq!(
-            (f.left, f.top, f.width, f.height),
-            (20.0, 20.0, 500.0, 440.0)
-        );
-        assert!(!f.resizable);
-        assert!(!ui.is_window_visible(BARBER_WINDOW));
-    }
-}

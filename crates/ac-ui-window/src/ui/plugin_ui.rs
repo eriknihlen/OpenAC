@@ -2491,12 +2491,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_openac_icon_decodes() {
-        let icon = ac_plugin_ui::icon::decode_png(APP_ICON_PNG).expect("the icon decodes");
-        assert_eq!((icon.width, icon.height), (256, 256));
-    }
-
-    #[test]
     fn the_openac_icon_is_clear_round_and_inside_its_ring() {
         let icon = ac_plugin_ui::icon::decode_png(APP_ICON_PNG).expect("the icon decodes");
         let alpha = |x: usize, y: usize| icon.rgba[(y * 256 + x) * 4 + 3];

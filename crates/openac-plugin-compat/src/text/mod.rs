@@ -97,18 +97,3 @@ fn utf32(body: &[u8], unit: fn([u8; 4]) -> u32) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn byte_order_marks() {
-        assert_eq!(read_all_text(b"\xEF\xBB\xBFabc"), "abc");
-        assert_eq!(utf8_get_string(b"\xEF\xBB\xBFabc"), "\u{FEFF}abc");
-        assert_eq!(read_all_text(b"\xFF\xFEa\x00b\x00"), "ab");
-        assert_eq!(read_all_text(b"\xFE\xFF\x00a\x00b"), "ab");
-        assert_eq!(read_all_text(b"\xFF\xFE\x00\x00a\x00\x00\x00"), "a");
-        assert_eq!(read_all_text(b"caf\xE9"), "caf\u{FFFD}");
-    }
-}

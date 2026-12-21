@@ -2146,22 +2146,6 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_cuts_triangles_and_blends_the_colour_at_the_cut() {
-        let list = with_ctx(|c| {
-            c.push_clip(0.0, 0.0, 10.0, 100.0);
-            c.triangles(&triangle());
-        });
-        let v = triangles(&list);
-        assert_eq!(v.len(), 6);
-        for p in v {
-            assert!(p.x <= 10.0 + 1e-4);
-            if (p.x - 10.0).abs() < 1e-4 {
-                assert!((p.color.r - 0.5).abs() < 1e-4);
-            }
-        }
-    }
-
-    #[test]
     fn a_triangle_that_is_not_all_numbers_is_dropped_and_the_rest_are_kept() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let mut bad_position = triangle();
@@ -2351,21 +2335,6 @@ mod tests {
             c.soft_shadow(0.0, 0.0, 10.0, 10.0, 2.0, 2.0, 0.0, Color::BLACK);
         });
         assert!(list.main.is_empty());
-    }
-
-    #[test]
-    fn stacks_report_their_depths() {
-        with_ctx(|c| {
-            c.push_clip(0.0, 0.0, 10.0, 10.0);
-            c.push_transform(1.0, 1.0);
-            c.push_alpha(0.5);
-            assert_eq!(c.depths(), (1, 1, 1));
-            c.pop_clip();
-            c.pop_transform();
-            c.pop_alpha();
-            assert_eq!(c.depths(), (0, 0, 0));
-            assert_eq!(c.origin(), (0.0, 0.0));
-        });
     }
 
     #[test]

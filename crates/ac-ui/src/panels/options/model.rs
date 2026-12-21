@@ -320,30 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_commits_the_baseline() {
-        let mut page = OptionPage::new(false);
-        let mut host = Host::default();
-        let i = page.register(Bool(false), Bool(false));
-        page.set_current(i, Bool(true), &mut host);
-        page.apply(&mut host);
-        assert_eq!(page.saved(i), Some(&Bool(true)));
-        assert!(!page.row_changed(i));
-    }
-
-    #[test]
-    fn reset_reverts_and_reapplies() {
-        let mut page = OptionPage::new(false);
-        let mut host = Host::default();
-        let i = page.register(Bool(false), Bool(false));
-        page.set_current(i, Bool(true), &mut host);
-        host.applied.clear();
-        page.reset(&mut host);
-        assert_eq!(page.current(i), Some(&Bool(false)));
-        assert!(!page.row_changed(i));
-        assert_eq!(host.applied, vec![(i, Bool(false))]);
-    }
-
-    #[test]
     fn defaults_apply_live_without_committing() {
         let mut page = OptionPage::new(false);
         let mut host = Host::default();

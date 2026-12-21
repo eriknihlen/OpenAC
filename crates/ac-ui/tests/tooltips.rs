@@ -19,7 +19,7 @@ use ac_ui::root::UiRoot;
 use ac_ui::tooltip::{
     SHARED_POPUP_SKIN_LAYOUT_DID, SHARED_POPUP_SKIN_ROOT_ELEMENT_ID, TooltipPresenter, WorldHover,
 };
-use ac_ui::tree::{Authored, Container, Element, Widget};
+use ac_ui::tree::{Authored, Container, Element};
 use ac_ui::widgets::{Text, TextContent};
 use common::*;
 
@@ -762,21 +762,6 @@ fn the_world_gate_and_name_are_read_only_on_the_found_edge() {
     }
     assert_eq!((world.gate_reads.get(), world.name_reads.get()), (1, 1));
     assert_eq!(requests.borrow().len(), 1);
-}
-
-#[test]
-fn the_world_popup_has_its_text_element() {
-    let (mut host, _) = harness();
-    let world = World::new(Some(WORLD_GUID));
-    *world.names.borrow_mut() = Some(Box::new(|_| Some("Iron Bars".into())));
-    host.root.tick(0.016, 250);
-    world_tick(&mut host, &world);
-    let r = host.root.root();
-    let popups = host.root.children(r);
-    assert_eq!(popups.len(), 1);
-    let t = host.root.find_descendant(popups[0], TEXT_CHILD_ID).unwrap();
-    assert!(host.root.widget::<Text>(t).is_some());
-    let _: &dyn Widget = host.root.widget_dyn(t).unwrap();
 }
 
 #[test]

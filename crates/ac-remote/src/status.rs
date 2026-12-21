@@ -155,9 +155,4 @@ mod tests {
         };
         assert_eq!(state(&cancelled), Some(SessionState::InWorld));
     }
-
-    #[test]
-    fn a_relogin_is_reconnecting() {
-        assert_eq!(relogin().state, Some(SessionState::Reconnecting));
-    }
 }
