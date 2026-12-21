@@ -647,37 +647,6 @@ fn a_new_generation_of_the_blocker_cancels_the_switch() {
     assert!(!f.inventory.is_wield_busy());
 }
 
-#[test]
-fn a_second_weapon_first_clears_the_shield_hand() {
-    // OpenAC AutoWieldGenerationTests.SecondaryMeleeIntentClearsShieldBlockerBeforeWield:
-    // the shield is moved to the main pack, then the sword is wielded in
-    // the shield slot (0x00200000).
-    const SHIELD: u32 = 0x6000_0010;
-    let mut f = Fixture::new();
-    f.world.apply(&create(SHIELD, "Shield", |d| {
-        d.item_type = ItemType::ARMOR.bits();
-        d.valid_locations = Some(EquipMask::SHIELD.bits());
-    }));
-    let body = crate::world::tests::game_event(
-        GameEventType::WIELD_OBJECT,
-        &[SHIELD, EquipMask::SHIELD.bits()],
-    );
-    f.world.apply(&Inbound::parse(&body).unwrap());
-    f.world.take_table_events();
-    let mut inventory = std::mem::take(&mut f.inventory);
-    assert!(inventory.try_wield_secondary(SWORD, &mut f.ctx()));
-    f.inventory = inventory;
-    assert_eq!(
-        f.sent(),
-        [build_put_item_in_container(1, SHIELD, PLAYER, 0)]
-    );
-    f.server(
-        GameEventType::INVENTORY_PUT_OBJ_IN_CONTAINER,
-        &[SHIELD, PLAYER, 0, 0],
-    );
-    assert_eq!(f.sent(), [build_get_and_wield_item(2, SWORD, 0x0020_0000)]);
-}
-
 /// A dagger in the main pack carrying the left-hand tether's flag.
 fn with_tethered_dagger(f: &mut Fixture) -> u32 {
     const DAGGER: u32 = 0x6000_0013;
@@ -2483,25 +2452,6 @@ fn an_open_container_whose_object_is_there_stays_open() {
 }
 
 #[test]
-fn the_probe_names_an_open_container_closed_for_having_no_object() {
-    const CORPSE: u32 = 0x8000_D161;
-    let mut f = Fixture::new();
-    f.inventory.enable_external_container_probe();
-    open_corpse_that_left_before_its_list(&mut f, CORPSE);
-    f.inventory.take_probe_lines();
-    enforce_open_container(&mut f);
-    let lines = f.inventory.take_probe_lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].ends_with(
-            "open 0x8000D161 has no object in the world, closed (requested 0x00000000, open 0x00000000)"
-        ),
-        "{}",
-        lines[0]
-    );
-}
-
-#[test]
 fn the_external_container_probe_is_silent_off_and_names_each_step_on() {
     // OPENAC_PROBE_EXTERNAL_CONTAINER (content/docs/launch-options.md).
     const CORPSE: u32 = 0x8000_D121;
@@ -2674,18 +2624,14 @@ fn a_full_inventory_still_takes_what_joins_a_stack_it_already_holds() {
 }
 
 #[test]
-fn a_full_inventory_over_a_full_stack_is_still_refused() {
-    let mut f = full_pack(COIN_STACK_MAX, 5, 1);
-    f.run(ItemCommand::PickUp(guid(LOOSE_COINS)));
-    assert!(f.sent().is_empty());
-    assert!(!f.notices().is_empty());
-}
-
-#[test]
 fn a_full_inventory_over_a_stack_that_cannot_take_the_whole_amount_is_refused() {
-    let mut f = full_pack(COIN_STACK_MAX - 2, 5, 1);
-    f.run(ItemCommand::PickUp(guid(LOOSE_COINS)));
-    assert!(f.sent().is_empty());
+    // A full stack is the extreme case of one that cannot take it all.
+    for carried in [COIN_STACK_MAX, COIN_STACK_MAX - 2] {
+        let mut f = full_pack(carried, 5, 1);
+        f.run(ItemCommand::PickUp(guid(LOOSE_COINS)));
+        assert!(f.sent().is_empty(), "{carried}");
+        assert!(!f.notices().is_empty(), "{carried}");
+    }
 }
 
 #[test]

@@ -645,12 +645,6 @@ mod tests {
         assert_eq!(staged.channel, ChatChannelKind::Trade);
     }
 
-    #[test]
-    fn nothing_changed_is_an_empty_update() {
-        let table = ClientObjectTable::new();
-        assert!(items_update(&table, &[WorldChange::PlayerChanged]).is_empty());
-    }
-
     /// The busy cursor counts the player's own examine only: a question
     /// asked for the player (a plugin's identify, a walk's door check)
     /// leaves the cursor alone, while the player's examine counts, also

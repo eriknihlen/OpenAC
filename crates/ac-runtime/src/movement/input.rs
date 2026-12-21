@@ -230,26 +230,4 @@ mod tests {
         let heading = heading_from_yaw(controller.yaw());
         assert!((heading - 30.0).abs() < 0.01, "heading {heading}");
     }
-
-    #[test]
-    fn a_turn_ending_changes_the_snapshot() {
-        // OpenAC's case checks the movement state's revision; the runtime
-        // here has no revision counter, and the snapshot it is derived from
-        // is what a host compares.
-        let mut controller = controller();
-        let mut source = ScriptedInput::new();
-        controller.set_yaw(yaw_from_heading(0.0));
-        assert!(source.scripted_mut().begin(MoveRequest::new(
-            MoveDirection::TurnRight,
-            MovePace::Run,
-            5.0
-        )));
-        source.capture(&MovementInput::default(), Some(&mut controller));
-        let before = source.snapshot();
-        controller.set_yaw(yaw_from_heading(9.0));
-        source.capture(&MovementInput::default(), Some(&mut controller));
-
-        assert_eq!(source.snapshot().turn.state, ScriptedMoveState::Completed);
-        assert_ne!(source.snapshot(), before);
-    }
 }

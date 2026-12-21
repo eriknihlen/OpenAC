@@ -556,28 +556,19 @@ mod tests {
 
     #[test]
     fn the_view_reads_an_option_from_its_word() {
-        // PersistentAtDay is bit 0x1 of the second word; AutoRepeatAttack
-        // bit 0x2 of the first (OpenAC `CharacterOptionTable`).
+        // PersistentAtDay is bit 0x1 of the second word, DisableDistanceFog
+        // bit 0x0020_0000 of it; AutoRepeatAttack bit 0x2 of the first
+        // (OpenAC `CharacterOptionTable`).
         let view = PlayerView {
             options1: 0x2,
-            options2: 0x1,
+            options2: 0x0020_0001,
             ..PlayerView::default()
         };
         assert!(view.persistent_daylight());
+        assert!(view.disable_distance_fog());
         assert!(view.option(option_id::AUTO_REPEAT_ATTACK));
         assert!(!PlayerView::default().persistent_daylight());
-        assert!(!view.option(0xFF));
-    }
-
-    #[test]
-    fn the_view_reads_the_distance_fog_option() {
-        // DisableDistanceFog is bit 0x0020_0000 of the second word (OpenAC
-        // `CharacterOptionTableTests`, InlineData DisableDistanceFog).
-        let view = PlayerView {
-            options2: 0x0020_0000,
-            ..PlayerView::default()
-        };
-        assert!(view.disable_distance_fog());
         assert!(!PlayerView::default().disable_distance_fog());
+        assert!(!view.option(0xFF));
     }
 }

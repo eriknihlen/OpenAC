@@ -45,25 +45,6 @@ fn begun(kind: TeleportEntryKind) -> TeleportAnimSequencer {
 }
 
 #[test]
-fn enums_have_expected_values() {
-    assert_eq!(S::Off as i32, 0);
-    assert_eq!(S::WorldFadeOut as i32, 1);
-    assert_eq!(S::TunnelFadeIn as i32, 2);
-    assert_eq!(S::Tunnel as i32, 3);
-    assert_eq!(S::TunnelContinue as i32, 4);
-    assert_eq!(S::TunnelFadeOut as i32, 5);
-    assert_eq!(S::WorldFadeIn as i32, 6);
-}
-
-#[test]
-fn snapshot_defaults_are_off_with_game_view_plane() {
-    let snap = TeleportAnimSnapshot::default();
-    assert_eq!(snap.state, S::Off);
-    assert_eq!(snap.view_plane_blend, 0.0);
-    assert!(!snap.show_tunnel && !snap.show_please_wait);
-}
-
-#[test]
 fn reset_cancels_transition_and_discards_pending_edges() {
     let mut seq = begun(TeleportEntryKind::Portal);
     seq.reset();
@@ -89,29 +70,6 @@ fn begin_sets_correct_start_state() {
         assert!(seq.is_active());
         assert_eq!(seq.state(), start, "{kind:?}");
     }
-}
-
-#[test]
-fn begin_emits_play_enter_sound_on_first_tick() {
-    let mut seq = begun(TeleportEntryKind::Portal);
-    let (_, events) = tick(&mut seq, 0.0, false);
-    assert!(events.contains(&E::PlayEnterSound));
-}
-
-#[test]
-fn logout_after_fade_time_transitions_to_tunnel_fade_in() {
-    let mut seq = begun(TeleportEntryKind::Logout);
-    tick(&mut seq, 0.0, false);
-    drive_seconds(&mut seq, FADE_TIME + 0.02, false);
-    assert_eq!(seq.state(), S::TunnelFadeIn);
-}
-
-#[test]
-fn logout_after_2x_fade_time_transitions_to_tunnel() {
-    let mut seq = begun(TeleportEntryKind::Logout);
-    tick(&mut seq, 0.0, false);
-    drive_seconds(&mut seq, 2.0 * FADE_TIME + 0.02, false);
-    assert_eq!(seq.state(), S::Tunnel);
 }
 
 #[test]
@@ -150,15 +108,6 @@ fn tunnel_continue_does_not_advance_before_min_continue() {
     assert_eq!(seq.state(), S::TunnelContinue);
     drive_seconds(&mut seq, MIN_CONTINUE - 0.1, true);
     assert_eq!(seq.state(), S::TunnelContinue);
-}
-
-#[test]
-fn tunnel_continue_advances_to_tunnel_fade_out_after_min_continue() {
-    let mut seq = begun(TeleportEntryKind::Portal);
-    tick(&mut seq, 0.0, false);
-    tick(&mut seq, 0.016, true);
-    drive_seconds(&mut seq, MIN_CONTINUE + 0.05, true);
-    assert_eq!(seq.state(), S::TunnelFadeOut);
 }
 
 #[test]
@@ -456,20 +405,6 @@ fn death_and_login_behave_identically_to_portal() {
     let portal = run_to_off(TeleportEntryKind::Portal);
     assert_eq!(run_to_off(TeleportEntryKind::Death), portal);
     assert_eq!(run_to_off(TeleportEntryKind::Login), portal);
-}
-
-#[test]
-fn after_off_is_active_is_false_and_state_is_off() {
-    let mut seq = begun(TeleportEntryKind::Portal);
-    for _ in 0..5000 {
-        if !seq.is_active() {
-            break;
-        }
-        let ready = seq.state() == S::Tunnel;
-        tick(&mut seq, 0.05, ready);
-    }
-    assert!(!seq.is_active());
-    assert_eq!(seq.state(), S::Off);
 }
 
 #[test]

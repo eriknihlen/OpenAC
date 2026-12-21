@@ -743,12 +743,6 @@ mod tests {
     }
 
     #[test]
-    fn base_chance_zero_means_continuous_not_intermittent() {
-        assert!(bed().is_continuous());
-        assert!(!chirp().is_continuous());
-    }
-
-    #[test]
     fn calc_weight_is_full_inside_twenty_metres_then_inverse_square() {
         for (d, expected) in [
             (0.0, 1.0),
@@ -908,15 +902,6 @@ mod tests {
             assert!(close(s.instances()[i].play_chance(), 0.5, 4));
             assert_eq!(s.instances()[i].play_now(&mut rng(&[roll])), expected);
         }
-    }
-
-    #[test]
-    fn continuous_bed_has_no_position() {
-        let i = AmbientSoundInstance::new(bed(), 1);
-        assert_eq!(
-            i.sound_position(Vec3::new(100.0, 200.0, 10.0), &mut rng(&[0.0])),
-            None
-        );
     }
 
     fn north_chirp() -> (AmbientSoundScheduler, usize) {

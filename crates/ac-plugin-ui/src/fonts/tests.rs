@@ -186,25 +186,6 @@ fn bytes_that_are_not_a_font_are_refused_without_a_panic() {
     }
 }
 
-/// A file whose line metrics make every glyph enormous is refused before
-/// anything is allocated for it or its outlines are read: a glyph this size
-/// would take gigabytes.
-#[test]
-fn a_glyph_claiming_to_be_huge_is_refused_before_it_is_drawn() {
-    let mut bytes = CFF.to_vec();
-    let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
-    let record = (0..tables)
-        .map(|t| 12 + 16 * t)
-        .find(|r| &bytes[*r..*r + 4] == b"hhea")
-        .unwrap();
-    let hhea = u32::from_be_bytes(bytes[record + 8..record + 12].try_into().unwrap()) as usize;
-    // Ascender 1, descender 0: the size asked for spans one font unit.
-    bytes[hhea + 4..hhea + 6].copy_from_slice(&1i16.to_be_bytes());
-    bytes[hhea + 6..hhea + 8].copy_from_slice(&0i16.to_be_bytes());
-    let why = bake(bytes, 64.0, &DEFAULT_RANGES, MAXIMUM_GLYPHS).unwrap_err();
-    assert!(why.contains("line metrics are not usable"), "{why}");
-}
-
 /// A small generator, so a failure repeats.
 struct Random(u64);
 

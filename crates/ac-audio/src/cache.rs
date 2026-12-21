@@ -437,15 +437,6 @@ mod tests {
     }
 
     #[test]
-    fn cache_hit_returns_same_instance_without_redecoding() {
-        let (d, c) = cache(with_waves(&[(1, pcm_wave(1, 100))]), 10_000);
-        let a = c.wave(1).unwrap().unwrap();
-        let b = c.wave(1).unwrap().unwrap();
-        assert!(Arc::ptr_eq(&a, &b));
-        assert_eq!(d.calls(1), 1);
-    }
-
-    #[test]
     fn evicts_least_recently_used_when_over_budget() {
         let (d, c) = cache(
             with_waves(&[

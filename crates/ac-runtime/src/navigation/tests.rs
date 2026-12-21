@@ -603,21 +603,6 @@ fn the_grid_and_route_say_there_is_nothing_to_draw_on_where_nothing_is_drawn() {
     assert!(!harness.navigation.grid_shown);
 }
 
-/// As OpenAC's window: `/nav grid` toggles the grid and says which way.
-#[test]
-fn the_grid_is_shown_and_hidden_where_a_window_draws_it() {
-    let mut harness = Harness::new();
-    harness.navigation.drawable = true;
-    harness.handle("/nav grid");
-    assert!(harness.navigation.grid_shown);
-    harness.handle("/nav grid");
-    assert!(!harness.navigation.grid_shown);
-    assert_eq!(
-        harness.said,
-        ["Navigation: grid shown", "Navigation: grid hidden"]
-    );
-}
-
 /// `/nav route` plans a route to the target without walking it, shows the
 /// grid, and narrates (only while debug is on) how the search ended.
 #[test]

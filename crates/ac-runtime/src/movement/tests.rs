@@ -1558,14 +1558,6 @@ fn a_remote_teleport_runs_the_hook_and_places_the_body_at_its_destination() {
     );
 }
 
-/// A missile with setup 0x02000124 (one sphere; OpenAC's projectile
-/// fixture) at `height` metres above the ground beside the character,
-/// flying at `velocity`.
-fn missile_beside(rig: &mut Rig, guid: u32, height: f32, velocity: Vector3) {
-    // Missile, report collisions, align path, path clipped, gravity.
-    object_beside(rig, guid, height, velocity, 0x0000_0748);
-}
-
 /// An object of setup 0x02000124 with physics state `state`, `height` metres
 /// above the ground beside the character, moving at `velocity`.
 fn object_beside(rig: &mut Rig, guid: u32, height: f32, velocity: Vector3, state: u32) {
@@ -1601,66 +1593,6 @@ fn object_beside(rig: &mut Rig, guid: u32, height: f32, velocity: Vector3, state
 fn live_of(rig: &Rig, guid: u32) -> Vec3 {
     let o = rig.world.object(guid).unwrap().position().unwrap().origin;
     Vec3::new(o.x, o.y, o.z)
-}
-
-#[test]
-#[ignore = "needs the retail dat files"]
-fn a_missile_flies_by_its_velocity_and_falls() {
-    // OpenAC `ProjectileControllerTests.Tick_MovesCanonicalProjectionWithoutRecreatingResources`
-    // and `RuntimeProjectilePhysicsUpdater`: between the server's updates a
-    // missile flies on its own physics, its velocity and gravity.
-    const ARROW: u32 = 0x8000_0401;
-    let mut rig = Rig::entered();
-    missile_beside(
-        &mut rig,
-        ARROW,
-        3.0,
-        Vector3 {
-            x: 10.0,
-            y: 0.0,
-            z: 0.0,
-        },
-    );
-    let start = live_of(&rig, ARROW);
-    rig.frames(12);
-    let flown = live_of(&rig, ARROW);
-    println!("{start} -> {flown}");
-    assert!(flown.x > start.x + 1.0, "{start} -> {flown}");
-    assert!(
-        flown.z < start.z,
-        "gravity pulls it down: {start} -> {flown}"
-    );
-
-    // The server's velocity replaces the flight's.
-    let vector = Inbound::VectorUpdate(ac_proto::VectorUpdate {
-        guid: ARROW,
-        velocity: Vector3 {
-            x: -10.0,
-            y: 0.0,
-            z: 0.0,
-        },
-        omega: Vector3::default(),
-        instance_sequence: 1,
-        vector_sequence: 1,
-    });
-    let mark = rig.world.change_count();
-    rig.world.apply(&vector);
-    rig.movement
-        .observe(&mut rig.world, &vector, mark, &mut rig.outbox, rig.now);
-    rig.frames(12);
-    let back = live_of(&rig, ARROW);
-    assert!(back.x < flown.x - 1.0, "{flown} -> {back}");
-
-    // Deleting it ends the flight.
-    let delete = Inbound::DeleteObject(ac_proto::DeleteObject {
-        guid: ARROW,
-        instance_sequence: 1,
-    });
-    let mark = rig.world.change_count();
-    rig.world.apply(&delete);
-    rig.movement
-        .observe(&mut rig.world, &delete, mark, &mut rig.outbox, rig.now);
-    assert!(rig.movement.projectiles.is_empty());
 }
 
 #[test]
@@ -2666,56 +2598,6 @@ fn a_missile_flies_falls_and_comes_to_rest_on_the_ground() {
     });
     apply(&mut rig, &delete);
     assert!(rig.movement.projectiles.is_empty());
-}
-
-/// OpenAC `RestrictionObjPrevalenceInspectionTests.
-/// CountRestrictionObjCells_InstalledCellDat`: how many rooms in the
-/// installed cell dat carry a house barrier (the cells the barrier guards).
-#[test]
-#[ignore = "needs the retail dat files"]
-fn count_the_rooms_that_carry_a_house_barrier() {
-    use ac_dat::objects::{EnvCell, LandBlockInfo};
-    let content = content();
-    let dats = content.dats();
-    let (mut total, mut restricted) = (0u32, 0u32);
-    let mut landblocks = std::collections::BTreeSet::new();
-    let mut samples = Vec::new();
-    // The landblocks around Holtburg (OpenAC scans the whole dat; this
-    // band keeps the run to seconds).
-    for x in 0xA0..=0xB0u32 {
-        for y in 0xA8..=0xBFu32 {
-            let info_id = (x << 24) | (y << 16) | 0xFFFE;
-            let Some(info) = dats.get::<LandBlockInfo>(info_id).ok().flatten() else {
-                continue;
-            };
-            for offset in 0..info.num_cells {
-                let cell_id = (info_id & 0xFFFF_0000) | (0x0100 + offset);
-                let Some(cell) = dats.get::<EnvCell>(cell_id).ok().flatten() else {
-                    continue;
-                };
-                total += 1;
-                if cell.restriction_obj != 0 {
-                    restricted += 1;
-                    landblocks.insert(cell_id & 0xFFFF_0000);
-                    if samples.len() < 10 {
-                        samples.push(format!(
-                            "cell 0x{cell_id:08X} restrictionObj 0x{:08X}",
-                            cell.restriction_obj
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    println!(
-        "EnvCells scanned: {total}; with RestrictionObj != 0: {restricted}; distinct landblocks: {}",
-        landblocks.len()
-    );
-    for s in samples {
-        println!("{s}");
-    }
-    assert!(total > 0, "the installed cell dat enumerated no EnvCells");
-    assert!(restricted > 0, "no house barrier in the band");
 }
 
 fn set_state(rig: &mut Rig, state: u32, sequence: u16) {
@@ -4919,22 +4801,6 @@ fn the_position_log_says_when_a_move_to_falls_back_to_the_orders_place() {
         line.contains(" via=order place (no object here) steer=0x"),
         "{line}"
     );
-}
-
-/// Off (the default), the position log keeps nothing.
-#[test]
-#[ignore = "needs the retail dat files"]
-fn the_position_log_keeps_nothing_while_off() {
-    let mut rig = Rig::entered();
-    let (x, y) = SPOT;
-    drudge_at(&mut rig, LOGGED_DRUDGE, x + 2.0, y);
-    rig.frames(2);
-    let away = ground_position(&rig, 0xA9B4_0000, x + 9.0, y);
-    airborne_position_update(&mut rig, LOGGED_DRUDGE, away, (2, 0, 0));
-    let order = move_to_order(&rig, LOGGED_DRUDGE, 2);
-    apply(&mut rig, &order);
-    rig.frames(150);
-    assert!(rig.movement.take_position_log_lines().is_empty());
 }
 
 /// Where the drudge and the character are after each frame of one

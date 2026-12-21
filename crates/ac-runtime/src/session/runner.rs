@@ -2870,26 +2870,23 @@ mod tests {
     }
 
     #[test]
-    fn the_clients_own_effects_reach_the_window_as_particles_gone_and_a_script() {
-        use crate::gameplay::LocalEffect;
+    fn sound_and_environment_messages_reach_the_window_and_nothing_else_does() {
+        let mut sound = 0xF750u32.to_le_bytes().to_vec();
+        for word in [0x5000_0001u32, 0x03, 0.5f32.to_bits()] {
+            sound.extend_from_slice(&word.to_le_bytes());
+        }
+        let parsed = Inbound::parse(&sound).unwrap();
+        assert!(matches!(
+            presentation_effect(&parsed),
+            Some(PresentationEvent::Sound(s)) if s.guid == 0x5000_0001 && s.sound_type == 3
+        ));
+        let mut environ = (Opcode::AdminEnvirons as u32).to_le_bytes().to_vec();
+        environ.extend_from_slice(&0x65u32.to_le_bytes());
+        let parsed = Inbound::parse(&environ).unwrap();
         assert_eq!(
-            local_effect(LocalEffect::DestroyParticles(0x5000_0001)),
-            PresentationEvent::DestroyParticles(0x5000_0001)
+            presentation_effect(&parsed),
+            Some(PresentationEvent::AdminEnvirons(0x65))
         );
-        assert_eq!(
-            local_effect(LocalEffect::PlayScript {
-                guid: 0x5000_0001,
-                script_id: 0x3300_12D4,
-            }),
-            PresentationEvent::PlayScript(ac_proto::effects::PlayScript {
-                guid: 0x5000_0001,
-                script_id: 0x3300_12D4,
-            })
-        );
-    }
-
-    #[test]
-    fn script_plays_reach_the_window() {
         let mut body = 0xF754u32.to_le_bytes().to_vec();
         for word in [0x5000_0001u32, 0x3300_0042] {
             body.extend_from_slice(&word.to_le_bytes());
@@ -2910,26 +2907,6 @@ mod tests {
             Some(PresentationEvent::PlayScriptType(p))
                 if p.guid == 0x5000_0001 && p.script_type == 0x21 && p.intensity == 0.5
         ));
-    }
-
-    #[test]
-    fn sound_and_environment_messages_reach_the_window_and_nothing_else_does() {
-        let mut sound = 0xF750u32.to_le_bytes().to_vec();
-        for word in [0x5000_0001u32, 0x03, 0.5f32.to_bits()] {
-            sound.extend_from_slice(&word.to_le_bytes());
-        }
-        let parsed = Inbound::parse(&sound).unwrap();
-        assert!(matches!(
-            presentation_effect(&parsed),
-            Some(PresentationEvent::Sound(s)) if s.guid == 0x5000_0001 && s.sound_type == 3
-        ));
-        let mut environ = (Opcode::AdminEnvirons as u32).to_le_bytes().to_vec();
-        environ.extend_from_slice(&0x65u32.to_le_bytes());
-        let parsed = Inbound::parse(&environ).unwrap();
-        assert_eq!(
-            presentation_effect(&parsed),
-            Some(PresentationEvent::AdminEnvirons(0x65))
-        );
         let other = 0xF7B1u32.to_le_bytes();
         let parsed = Inbound::parse(&other).ok();
         assert!(parsed.is_none_or(|p| presentation_effect(&p).is_none()));

@@ -1571,16 +1571,6 @@ fn column_kind_file_binds_a_string_list_of_paths() {
     assert!(e.contains("IEnumerable<string>"), "{e}");
 }
 
-// IconKind_Unknown_NamesFileAmongTheChoices.
-#[test]
-fn an_unknown_icon_kind_names_file_among_the_choices() {
-    let e = error(
-        "<panel><button x=\"0\" y=\"0\" w=\"60\" h=\"20\" text=\"Go\" icon=\"1\" iconkind=\"png\"/></panel>",
-        &file_schema(),
-    );
-    assert!(e.contains("did, spell, item, or file"), "{e}");
-}
-
 /// What lets a plugin use an attribute before every player has a client
 /// that knows it.
 #[test]

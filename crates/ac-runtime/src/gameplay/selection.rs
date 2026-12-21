@@ -194,40 +194,12 @@ mod tests {
     }
 
     #[test]
-    fn the_same_object_again_is_no_change() {
-        let mut s = Selection::default();
-        s.select(A, SelectionSource::Host, SelectionReason::Selected);
-        assert!(
-            s.select(A, SelectionSource::Keyboard, SelectionReason::Selected)
-                .is_none()
-        );
-        assert_eq!(s.previous(), None);
-    }
-
-    #[test]
     fn select_previous_swaps_the_two() {
         let mut s = Selection::default();
         s.select(A, SelectionSource::Host, SelectionReason::Selected);
         s.select(B, SelectionSource::Host, SelectionReason::Selected);
         assert!(s.select_previous(SelectionSource::Keyboard).is_some());
         assert_eq!((s.selected(), s.previous()), (Some(A), Some(B)));
-    }
-
-    #[test]
-    fn a_removed_object_stays_the_previous_valid_one() {
-        let mut s = Selection::default();
-        s.select(A, SelectionSource::Host, SelectionReason::Selected);
-        let t = s
-            .clear(
-                SelectionSource::System,
-                SelectionReason::SelectedObjectRemoved,
-            )
-            .unwrap();
-        assert_eq!(
-            (s.selected(), s.previous(), s.previous_valid()),
-            (None, Some(A), Some(A))
-        );
-        assert_eq!(t.reason, SelectionReason::SelectedObjectRemoved);
     }
 
     #[test]

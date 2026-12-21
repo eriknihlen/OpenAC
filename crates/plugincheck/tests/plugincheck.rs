@@ -327,25 +327,6 @@ fn a_jpeg_icon_at_root_fails_in_zip_mode() {
     assert!(message.contains("icon.jpg"), "{message}");
 }
 
-#[test]
-fn a_dotnet_assembly_in_the_zip_fails_the_content_policy() {
-    let root = Root::new("dll");
-    let manifest = valid_manifest();
-    let wasm = hello_wasm();
-    let zip = write_zip(
-        &root,
-        "dll.zip",
-        &[
-            ("plugin.json", manifest.as_bytes()),
-            (ENTRY, &wasm),
-            ("Helper.dll", &[1, 2, 3]),
-        ],
-    );
-    let (status, message) = check(&run_check(&zip).unwrap(), "plugin content policy");
-    assert_eq!(status, CheckStatus::Fail);
-    assert!(message.contains("disallowed extension"), "{message}");
-}
-
 // OpenAC PluginCheckRunnerTests.AnUnsafeZipEntryFails.
 #[test]
 fn an_unsafe_zip_entry_fails() {

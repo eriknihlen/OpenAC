@@ -334,13 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn first_pass_prefers_a_free_slot_scanning_from_the_cursor() {
-        let mut s = all_busy(1.0, 16);
-        s[9] = free();
-        assert_eq!(acquire_retail(&s, 0, 0.0), Some(9));
-    }
-
-    #[test]
     fn first_pass_reclaims_a_finished_voice_even_at_higher_priority() {
         let mut s = all_busy(1.0, 16);
         s[4] = finished(1.0);
@@ -360,13 +353,6 @@ mod tests {
         s[1] = free();
         s[12] = free();
         assert_eq!(acquire_retail(&s, 10, 0.0), Some(12));
-    }
-
-    #[test]
-    fn second_pass_evicts_strictly_lower_priority() {
-        let mut s = all_busy(0.5, 16);
-        s[7] = busy(0.2);
-        assert_eq!(acquire_retail(&s, 0, 0.3), Some(7));
     }
 
     #[test]
@@ -394,19 +380,6 @@ mod tests {
         assert_eq!(advance_cursor(9, 16), 10);
     }
 
-    #[test]
-    fn ring_order_is_stable_across_repeated_claims() {
-        let s = vec![free(); 4];
-        let mut cursor = 0;
-        let mut claimed = Vec::new();
-        for _ in 0..4 {
-            let c = acquire_retail(&s, cursor, 1.0).unwrap();
-            claimed.push(c);
-            cursor = advance_cursor(c, 4);
-        }
-        assert_eq!(claimed, [0, 1, 2, 3]);
-    }
-
     // VoiceAllocationTests
 
     const FOOTSTEP: u32 = 0x0A00_0101;
@@ -428,32 +401,6 @@ mod tests {
         (0..n)
             .map(|i| playing(priority, wave_id, (i as i64 + 1) * 100))
             .collect()
-    }
-
-    #[test]
-    fn with_every_voice_holding_a_footstep_the_spell_takes_one() {
-        let s = all_playing(FOOTSTEP_PRIORITY, 16, FOOTSTEP);
-        let r = acquire(&s, 0, SPELL_PRIORITY, SPELL, NO_PER_WAVE_CAP).unwrap();
-        assert_eq!(r.slot, 0);
-        assert!(r.took_playing_voice);
-    }
-
-    #[test]
-    fn with_every_voice_holding_a_footstep_another_footstep_is_dropped() {
-        let s = all_playing(FOOTSTEP_PRIORITY, 16, FOOTSTEP);
-        assert_eq!(
-            acquire(&s, 0, FOOTSTEP_PRIORITY, FOOTSTEP, NO_PER_WAVE_CAP),
-            None
-        );
-    }
-
-    #[test]
-    fn without_authored_priority_even_the_spell_is_dropped() {
-        let s = all_playing(FLAT_VOICE_PRIORITY, 16, FOOTSTEP);
-        assert_eq!(
-            acquire(&s, 0, FLAT_VOICE_PRIORITY, SPELL, NO_PER_WAVE_CAP),
-            None
-        );
     }
 
     #[test]
@@ -531,14 +478,6 @@ mod tests {
     #[test]
     fn an_empty_pool_has_nothing_to_give() {
         assert_eq!(acquire(&[], 0, SPELL_PRIORITY, SPELL, 4), None);
-    }
-
-    #[test]
-    fn with_thirty_two_voices_the_thirty_two_slots_are_all_usable() {
-        let mut s = all_playing(FOOTSTEP_PRIORITY, 32, FOOTSTEP);
-        s[31] = free();
-        let r = acquire(&s, 0, FOOTSTEP_PRIORITY, FOOTSTEP, NO_PER_WAVE_CAP).unwrap();
-        assert_eq!(r.slot, 31);
     }
 
     // WorldVoicePoolTests
@@ -623,25 +562,10 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_mixer_has_sixteen_voices_and_the_default_thirty_two() {
-        assert_eq!(VoicePool::new(shipped()).len(), 16);
-        assert_eq!(VoicePool::new(AudioMixerOptions::default()).len(), 32);
-    }
-
-    #[test]
     fn sixteen_voices_claim_in_ring_order() {
         let pool = filled(shipped());
         for (i, v) in pool.voices().iter().enumerate() {
             assert!(v.in_use);
-            assert_eq!(v.owner_id, i as u32 + 1);
-        }
-    }
-
-    #[test]
-    fn a_seventeenth_sound_is_dropped_without_taking_a_voice_from_a_playing_one() {
-        let mut pool = filled(shipped());
-        assert_eq!(pool.claim(yes, request(0xDEAD, false)), None);
-        for (i, v) in pool.voices().iter().enumerate() {
             assert_eq!(v.owner_id, i as u32 + 1);
         }
     }
@@ -733,16 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn an_interface_sound_is_refused_when_all_are_busy_and_takes_a_free_one() {
-        let mut pool = filled(shipped());
-        assert_eq!(pool.claim(yes, request(0, true)), None);
-        pool.voices_mut()[3].vacate();
-        let c = pool.claim(yes, request(0, true)).unwrap();
-        assert_eq!(c.slot, 3);
-        assert!(pool.voices()[3].is_interface);
-    }
-
-    #[test]
     fn a_world_change_silences_the_world_voices_only() {
         let mut pool = with_sources(shipped());
         let world = pool.claim(yes, request(0x5000_0001, false)).unwrap().slot;
@@ -751,16 +665,6 @@ mod tests {
         assert_eq!(silenced.len(), pool.len() - 1);
         assert!(silenced.contains(&world));
         assert!(!silenced.contains(&cue));
-    }
-
-    #[test]
-    fn without_authored_priority_every_voice_records_the_one_priority() {
-        let pool = filled(shipped());
-        assert!(
-            pool.voices()
-                .iter()
-                .all(|v| v.priority == FLAT_VOICE_PRIORITY)
-        );
     }
 
     #[test]

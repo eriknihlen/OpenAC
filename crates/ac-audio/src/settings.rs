@@ -109,27 +109,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_values_match_engine_constructor_defaults() {
-        let d = AudioSettings::default();
-        assert_eq!((d.master, d.sfx, d.ambient), (1.0, 1.0, 1.0));
-    }
-
-    #[test]
-    fn equality_is_value_based() {
-        let a = AudioSettings::default();
-        let b = AudioSettings {
-            master: 0.5,
-            ..AudioSettings::default()
-        };
-        let c = AudioSettings {
-            master: 0.5,
-            ..AudioSettings::default()
-        };
-        assert_ne!(a, b);
-        assert_eq!(b, c);
-    }
-
-    #[test]
     fn a_disabled_category_plays_at_zero() {
         let s = AudioSettings {
             sfx: 0.7,

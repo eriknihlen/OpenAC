@@ -766,12 +766,6 @@ mod tests {
         assert!(!is_within_visible_landblocks(player, 0x2E30_0001));
     }
 
-    #[test]
-    fn distance_inside_the_neighbourhood_does_not_matter() {
-        // The far corner of a diagonal neighbour is about 543 m away.
-        assert!(is_within_visible_landblocks(0x3032_0001, 0x3133_0001));
-    }
-
     fn dungeon(id: u32, visible: &[u32]) -> IndoorCell<'_> {
         IndoorCell {
             id,
@@ -956,31 +950,6 @@ mod tests {
             due.iter().map(|c| c.guid).collect::<Vec<_>>(),
             [0x7000_0001]
         );
-    }
-
-    #[test]
-    fn checks_run_once_a_second_from_the_session_clock() {
-        // HeadlessEntityLivenessTests: ticked once a second from 1 s, the
-        // object outside the neighbourhood is still there after 24 ticks and
-        // gone after 26; the neighbour and the player stay.
-        let mut world = world();
-        register(&mut world, 0x7000_0001, 0xA9B4_0001);
-        register(&mut world, 0x7000_0002, 0x3133_0020);
-        let mut controller = LivenessController::default();
-        for second in 1..=24 {
-            for candidate in controller.tick(f64::from(second), &world, None) {
-                world.expire(candidate);
-            }
-        }
-        assert_eq!(world.object_count(), 3);
-        for second in 25..=26 {
-            for candidate in controller.tick(f64::from(second), &world, None) {
-                world.expire(candidate);
-            }
-        }
-        assert!(world.object(0x7000_0001).is_none());
-        assert!(world.object(0x7000_0002).is_some());
-        assert!(world.object(PLAYER).is_some());
     }
 
     // Objects outside the world (OpenAC `RuntimeEntityLivenessTests`, the

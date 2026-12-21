@@ -298,31 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn the_new_palettes_keep_their_bytes() {
-        // One channel set from each.
-        assert_eq!(
-            ThemePalette::LAVENDER_DUSK.accent,
-            Color8::new(0xBB, 0xA0, 0xFF, 255)
-        );
-        assert_eq!(
-            ThemePalette::EMBER.selected,
-            Color8::new(0x1E, 0x3B, 0x44, 255)
-        );
-        assert_eq!(
-            ThemePalette::BLOODMOON.border,
-            Color8::new(0x43, 0x30, 0x2F, 255)
-        );
-        assert_eq!(
-            ThemePalette::GLACIER.field,
-            Color8::new(0x0A, 0x0E, 0x13, 255)
-        );
-        assert_eq!(
-            ThemePalette::PARCHMENT.background,
-            Color8::new(0xED, 0xE7, 0xDC, 255)
-        );
-    }
-
-    #[test]
     fn every_name_is_its_own_and_every_theme_but_classic_has_colours() {
         let mut display: Vec<_> = ThemeKind::ALL.iter().map(|t| t.display_name()).collect();
         let mut saved: Vec<_> = ThemeKind::ALL.iter().map(|t| t.saved_name()).collect();

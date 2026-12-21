@@ -739,6 +739,7 @@ mod tests {
             full_path(Path::new("a/./b/../c"), &base),
             base.join("a").join("c")
         );
+        assert_eq!(full_path(Path::new("a/../b/./"), &base), base.join("b"));
         let absolute = std::env::temp_dir().join("x");
         assert_eq!(full_path(&absolute.join(".."), &base), std::env::temp_dir());
     }

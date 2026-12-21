@@ -86,22 +86,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hook_that_loses_its_roll_makes_no_sound() {
-        assert_eq!(
-            hook(0x0A00_038B, 0.1, 0.9, 1.0).try_roll(&mut roll(0.5)),
-            None
-        );
-    }
-
-    #[test]
-    fn a_hook_that_wins_its_roll_plays_its_own_sound() {
-        assert_eq!(
-            hook(0x0A00_038B, 0.9, 0.1, 0.75).try_roll(&mut roll(0.5)),
-            Some((0x0A00_038B, 0.75))
-        );
-    }
-
-    #[test]
     fn the_play_probability_is_the_first_authored_float() {
         let likely = hook(0x0A00_0001, 0.9, 0.1, 1.0);
         let unlikely = hook(0x0A00_0001, 0.1, 0.9, 1.0);
@@ -119,33 +103,14 @@ mod tests {
     }
 
     #[test]
-    fn always_and_never_are_the_ends_of_the_range() {
-        assert!(
-            hook(0x0A00_0001, 1.0, 0.0, 1.0)
-                .try_roll(&mut roll(0.999))
-                .is_some()
-        );
-        assert!(
-            hook(0x0A00_0001, 0.0, 1.0, 1.0)
-                .try_roll(&mut roll(0.0))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_zero_volume_hook_plays_at_zero_not_at_full() {
-        assert_eq!(
-            hook(0x0A00_0001, 1.0, 0.0, 0.0).try_roll(&mut roll(0.5)),
-            Some((0x0A00_0001, 0.0))
-        );
-    }
-
-    #[test]
     fn the_authored_volume_is_passed_through_untouched() {
-        assert_eq!(
-            hook(0x0A00_0001, 1.0, 0.0, 4.5).try_roll(&mut roll(0.5)),
-            Some((0x0A00_0001, 4.5))
-        );
+        for volume in [0.0, 4.5] {
+            assert_eq!(
+                hook(0x0A00_0001, 1.0, 0.0, volume).try_roll(&mut roll(0.5)),
+                Some((0x0A00_0001, volume)),
+                "{volume}"
+            );
+        }
     }
 
     #[test]

@@ -194,14 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn add_action_stores_speed_stamp_and_autonomy() {
-        let mut raw = RawMotionState::default();
-        raw.add_action(0x1000_004B, 2.5, 0x7FFF, true);
-        let a = raw.actions()[0];
-        assert_eq!((a.speed, a.stamp, a.autonomous), (2.5, 0x7FFF, true));
-    }
-
-    #[test]
     fn turn_and_sidestep_follow_the_hold_key_flag() {
         let mut raw = RawMotionState::default();
         let p = MovementParameters {

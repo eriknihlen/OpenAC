@@ -270,6 +270,8 @@ fn chat_round_trips_every_field() {
         show_timestamps: false,
         filter_profanity: false,
         font_size: 16.0,
+        chat_font_face: 4,
+        chat_font_size_index: 3,
         ..ChatSettings::default()
     };
     store.save_chat(&original).unwrap();
@@ -313,20 +315,6 @@ fn chat_opacity_defaults_opaque_and_round_trips() {
     store.save_chat(&original).unwrap();
     let loaded = store.load_chat().0;
     assert_eq!((loaded.default_opacity, loaded.active_opacity), (0.2, 0.8));
-}
-
-#[test]
-fn chat_font_face_and_size_round_trip() {
-    let t = Temp::new("chat-font");
-    let store = t.store();
-    let original = ChatSettings {
-        chat_font_face: 4,
-        chat_font_size_index: 3,
-        ..ChatSettings::default()
-    };
-    store.save_chat(&original).unwrap();
-    let loaded = store.load_chat().0;
-    assert_eq!((loaded.chat_font_face, loaded.chat_font_size_index), (4, 3));
 }
 
 #[test]

@@ -345,33 +345,16 @@ mod tests {
     }
 
     #[test]
-    fn in_world_over_budget_stops() {
-        assert!(inbound_budget_exceeded(
-            true,
-            ticks(100),
-            ticks(250),
-            ticks(100)
-        ));
-    }
-
-    #[test]
     fn in_world_at_the_budget_boundary_stops() {
-        assert!(inbound_budget_exceeded(
-            true,
-            ticks(0),
-            ticks(100),
-            ticks(100)
-        ));
-    }
-
-    #[test]
-    fn in_world_under_budget_continues() {
-        assert!(!inbound_budget_exceeded(
-            true,
-            ticks(0),
-            ticks(99),
-            ticks(100)
-        ));
+        // (started, now, exceeded) against a budget of 100: over it and at
+        // it stop, under it continues.
+        for (started, now, exceeded) in [(100, 250, true), (0, 100, true), (0, 99, false)] {
+            assert_eq!(
+                inbound_budget_exceeded(true, ticks(started), ticks(now), ticks(100)),
+                exceeded,
+                "{started}..{now}"
+            );
+        }
     }
 
     #[test]

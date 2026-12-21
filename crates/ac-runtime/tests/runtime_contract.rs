@@ -8,9 +8,9 @@
 //! `GenerationAndTeardownAcknowledgementAreExact`) and
 //! `Session/RuntimeLiveSessionNoWindowTests.cs` (no presentation assembly is
 //! loaded by a runtime-only host): OpenAC checks by reflection over loaded
-//! assemblies, here by reading the manifests and sources.
+//! assemblies, here by reading the sources. The dependency rule is checked
+//! over the full resolved tree by `ac-plugin`'s `dependency_tree` test.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ac_runtime::session::{Generation, Lifecycle, LifecycleState};
@@ -20,75 +20,6 @@ fn crates_dir() -> PathBuf {
         .parent()
         .expect("crates/ac-runtime sits under crates/")
         .to_path_buf()
-}
-
-/// The names a manifest depends on outside its dev-dependencies.
-fn dependencies(manifest: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut in_section = false;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_section = line == "[dependencies]"
-                || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
-            continue;
-        }
-        if !in_section || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let name: String = line
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        if !name.is_empty() {
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// Every crate the runtime builds on, through the workspace's own crates.
-fn dependency_closure(root: &str) -> BTreeSet<String> {
-    let crates = crates_dir();
-    let mut seen = BTreeSet::new();
-    let mut queue = vec![root.to_owned()];
-    while let Some(name) = queue.pop() {
-        let manifest = crates.join(&name).join("Cargo.toml");
-        let Ok(text) = std::fs::read_to_string(&manifest) else {
-            continue;
-        };
-        for dependency in dependencies(&text) {
-            if seen.insert(dependency.clone()) {
-                queue.push(dependency);
-            }
-        }
-    }
-    seen
-}
-
-#[test]
-fn the_runtime_builds_on_no_window_gpu_or_audio_crate() {
-    let closure = dependency_closure("ac-runtime");
-    assert!(
-        closure.contains("ac-net") && closure.contains("ac-dat"),
-        "the closure is being read: {closure:?}"
-    );
-    for presentation in [
-        "ac-render",
-        "ac-ui",
-        "ac-audio",
-        "openac",
-        "winit",
-        "wgpu",
-        "egui",
-        "cpal",
-        "symphonia",
-    ] {
-        assert!(
-            !closure.contains(presentation),
-            "ac-runtime depends on {presentation}: {closure:?}"
-        );
-    }
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

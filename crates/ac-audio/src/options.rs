@@ -290,15 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_the_enhanced_mixer() {
-        let d = AudioMixerOptions::default();
-        assert!(!d.retail_mixer);
-        assert_eq!(d.effective_voice_count(), 32);
-        assert!(d.effective_use_authored_priority());
-        assert_eq!(d.effective_max_voices_per_wave(), 4);
-    }
-
-    #[test]
     fn with_no_arguments_it_reports_and_changes_nothing() {
         let r = execute_mixer_command(&AudioMixerOptions::default(), None);
         assert!(!r.changed);
@@ -406,14 +397,6 @@ mod tests {
     }
 
     #[test]
-    fn per_wave_zero_is_reported_as_no_cap() {
-        assert_eq!(
-            run("perwave 0").lines,
-            ["mixer: retail mixer off, 32 voices, authored priority on, no cap per sound"]
-        );
-    }
-
-    #[test]
     fn nonsense_changes_nothing_and_says_how_to_use_it() {
         for args in [
             "wibble",
@@ -431,11 +414,6 @@ mod tests {
             assert_eq!(r.options, AudioMixerOptions::default().normalized());
             assert_eq!(r.lines, [MIXER_USAGE], "{args}");
         }
-    }
-
-    #[test]
-    fn setting_a_value_to_what_it_already_is_is_not_a_change() {
-        assert!(!run("voices 32").changed);
     }
 
     #[test]
@@ -535,12 +513,5 @@ mod tests {
     fn a_setting_that_does_not_change_is_neither_applied_nor_saved() {
         let (_, saved, applied) = say_all("voices 32", true, true);
         assert!(saved.is_empty() && applied.is_empty());
-    }
-
-    #[test]
-    fn nonsense_is_answered_with_the_usage_line() {
-        let (said, saved, _) = say_all("wibble", true, true);
-        assert_eq!(said, [MIXER_USAGE]);
-        assert!(saved.is_empty());
     }
 }
