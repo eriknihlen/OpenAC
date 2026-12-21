@@ -768,3 +768,23 @@ fn a_tree_lists_tree_column_cannot_align_right() {
     );
     assert!(build(&list(r#"align="left""#, r#"align="right""#)).is_ok());
 }
+
+#[test]
+fn a_lists_right_click_is_an_int_action_in_both_select_modes() {
+    let handler = |doc: MarkupDocument| match &doc.nodes[0].element {
+        Element::List { onrightclick, .. } => onrightclick.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(handler(list("", COLUMNS).unwrap()), None);
+    assert_eq!(
+        handler(list(r#"onrightclick="{Pick}""#, COLUMNS).unwrap()),
+        Some("Pick".to_owned())
+    );
+    let multi = r#"<list x="0" y="0" w="300" h="108" selectmode="multi" selected="{Selection}" onchange="{SetRows}" onrightclick="{Pick}">"#;
+    assert_eq!(
+        handler(build(&format!("{multi}{COLUMNS}</list>")).unwrap()),
+        Some("Pick".to_owned())
+    );
+    let e = list(r#"onrightclick="{Selected}""#, COLUMNS).unwrap_err();
+    assert!(e.to_string().contains("list onrightclick"), "{e}");
+}

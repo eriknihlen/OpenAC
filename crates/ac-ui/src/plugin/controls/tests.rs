@@ -1241,3 +1241,150 @@ fn a_right_click_on_a_disabled_list_opens_and_selects_nothing() {
     right_click(&mut m, 60, 5);
     assert_eq!(m.take(), []);
 }
+
+// ── A list's right click ─────────────────────────────────────────────────
+
+fn list_with_right_click(list: &str) -> Mounted {
+    Mounted::new(
+        list,
+        list_schema()
+            .with("Remove", K::IntAction)
+            .with("RowMenu", K::TextList)
+            .with("Choose", K::IntAction)
+            .with("Opened", K::IntAction),
+        list_values(),
+    )
+}
+
+#[test]
+fn a_right_click_on_a_row_tells_the_row_and_selects_nothing() {
+    let mut m = list_with_right_click(
+        r#"<list x="10" y="20" w="200" h="108" items="{Names}" selected="{Selected}" onchange="{Pick}" onrightclick="{Remove}"/>"#,
+    );
+    let panel = m.panel;
+    m.set("Selected", UiValue::Int(1));
+    right_click(&mut m, 60, 20 + 18 * 2 + 5);
+    // The selected row too.
+    right_click(&mut m, 60, 20 + 18 + 5);
+    // Below the four rows.
+    right_click(&mut m, 60, 20 + 18 * 4 + 5);
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Remove", ActionValue::Int(2)),
+            action(panel, "Remove", ActionValue::Int(1)),
+        ]
+    );
+    let list = m.element(0);
+    assert_eq!(
+        m.host
+            .root
+            .widget::<super::super::widgets::MarkupList>(list)
+            .unwrap()
+            .selected,
+        1
+    );
+    assert!(m.host.root.active_popup().is_none());
+    // The window keeps the click, on a row or off it.
+    let to_world = m
+        .host
+        .take_outputs()
+        .into_iter()
+        .any(|o| matches!(o, crate::root::UiOutput::WorldMouse { .. }));
+    assert!(!to_world);
+}
+
+#[test]
+fn a_right_click_in_a_scrolled_list_tells_the_plugins_row() {
+    // Two rows fit; the scrollbar takes the last 16 pixels.
+    let mut m = list_with_right_click(
+        r#"<list x="0" y="0" w="200" h="36" items="{Names}" selected="{Selected}" onchange="{Pick}" onrightclick="{Remove}"/>"#,
+    );
+    let panel = m.panel;
+    m.host.mouse_move(60, 5);
+    m.host.scroll(-1);
+    right_click(&mut m, 60, 18 + 5);
+    right_click(&mut m, 195, 18 + 5);
+    assert_eq!(m.take(), [action(panel, "Remove", ActionValue::Int(2))]);
+}
+
+#[test]
+fn a_right_click_in_a_sorted_list_tells_the_plugins_row_and_the_header_none() {
+    let mut m = list_with_right_click(&format!(
+        r#"<list x="0" y="0" w="300" h="108" header="true" selected="{{Selected}}" onchange="{{Pick}}" onrightclick="{{Remove}}">{LIST_COLUMNS}</list>"#
+    ));
+    let panel = m.panel;
+    // By name: Banderling (3), Drudge (1), mosswart (0), rat (2).
+    m.click(60, 9);
+    m.tick(0.016);
+    m.take();
+    right_click(&mut m, 60, 9);
+    right_click(&mut m, 60, 18 + 5);
+    // A tick box's cell is part of the row, and is not ticked.
+    right_click(&mut m, 220, 18 + 18 + 5);
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Remove", ActionValue::Int(3)),
+            action(panel, "Remove", ActionValue::Int(1)),
+        ]
+    );
+}
+
+#[test]
+fn a_right_click_in_a_folded_tree_list_tells_the_plugins_row() {
+    // mosswart holds Drudge, folded away: rat (2) is shown second.
+    let mut m = list_with_right_click(
+        r#"<list x="0" y="0" w="300" h="108" tree="true" levels="{Levels}" keys="{Keys}" collapsed="true" selected="{Selected}" onchange="{Pick}" onrightclick="{Remove}">
+             <column type="text" width="120" items="{Names}"/><column type="text" items="{Dists}"/></list>"#,
+    );
+    let panel = m.panel;
+    m.set("Levels", UiValue::IntList(vec![0, 1, 0, 0]));
+    m.set(
+        "Keys",
+        UiValue::TextList(["a", "b", "c", "d"].map(String::from).to_vec()),
+    );
+    right_click(&mut m, 60, 18 + 5);
+    assert_eq!(m.take(), [action(panel, "Remove", ActionValue::Int(2))]);
+}
+
+#[test]
+fn a_right_click_in_a_multi_select_list_tells_one_row_and_keeps_the_selection() {
+    let mut m = list_with_right_click(
+        r#"<list x="0" y="0" w="300" h="108" selectmode="multi" selected="{Selection}" onchange="{SetRows}" onrightclick="{Remove}">
+             <column type="text" width="120" items="{Names}"/><column type="text" items="{Dists}"/></list>"#,
+    );
+    let panel = m.panel;
+    m.set("Selection", UiValue::IntList(vec![0, 2]));
+    right_click(&mut m, 30, 18 + 5);
+    assert_eq!(m.take(), [action(panel, "Remove", ActionValue::Int(1))]);
+}
+
+#[test]
+fn a_list_with_a_context_menu_opens_it_instead_of_telling_the_right_click() {
+    let mut m = list_with_right_click(&format!(
+        r#"<list x="0" y="0" w="200" h="108" items="{{Names}}" selected="{{Selected}}" onchange="{{Pick}}" onrightclick="{{Remove}}">{ROW_MENU}"#
+    ));
+    let panel = m.panel;
+    m.set("RowMenu", UiValue::TextList(vec!["Use".into()]));
+    right_click(&mut m, 60, 18 + 5);
+    assert!(m.host.root.active_popup().is_some());
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Pick", ActionValue::Int(1)),
+            action(panel, "Opened", ActionValue::Int(1)),
+        ]
+    );
+}
+
+#[test]
+fn a_right_click_on_a_disabled_list_tells_nothing() {
+    let mut m = list_with_right_click(
+        r#"<list x="0" y="0" w="200" h="108" items="{Names}" selected="{Selected}" onrightclick="{Remove}"/>"#,
+    );
+    let list = m.element(0);
+    m.host.root.set_enabled(list, false);
+    right_click(&mut m, 60, 5);
+    assert_eq!(m.take(), []);
+}

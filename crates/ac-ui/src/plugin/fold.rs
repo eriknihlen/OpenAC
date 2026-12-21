@@ -82,7 +82,7 @@ fn size(ui: &UiRoot, me: ElementId) -> (f32, f32) {
 }
 
 /// Shown and enabled, with every ancestor.
-fn available(ui: &UiRoot, mut id: ElementId) -> bool {
+pub(super) fn available(ui: &UiRoot, mut id: ElementId) -> bool {
     loop {
         match ui.element(id) {
             Some(e) if e.visible && e.enabled => {}

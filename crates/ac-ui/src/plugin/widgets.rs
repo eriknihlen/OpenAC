@@ -974,6 +974,9 @@ pub struct MarkupList {
     pub markup_columns: Vec<Column>,
     /// The plugin row each shown row is.
     plugin_rows: Vec<usize>,
+    /// What a right click on a row fires, with the plugin's row (none on a
+    /// list with a context menu).
+    pub onrightclick: Option<(String, super::controls::Emit)>,
     /// It has the keyboard (a multi-select or tree list is a tab stop).
     focused: bool,
 }
@@ -1055,6 +1058,7 @@ impl MarkupList {
             all_rows: Vec::new(),
             markup_columns: Vec::new(),
             plugin_rows: Vec::new(),
+            onrightclick: None,
             focused: false,
         }
     }
@@ -1506,6 +1510,39 @@ impl MarkupList {
         }
     }
 
+    /// The plugin row at list-local (`x`, `y`); none over the header, the
+    /// scrollbar or below the rows.
+    fn plugin_row_at(&mut self, ui: &UiRoot, me: ElementId, x: f32, y: f32) -> Option<i32> {
+        self.arrange();
+        let (w, h) = self.rows_size(ui, me);
+        let y = y - self.rows_top();
+        if x < 0.0 || y < 0.0 || x >= self.content_width(w, h) {
+            return None;
+        }
+        let below = (y / self.row_height.max(1.0)).floor() as usize;
+        let shown = self.top + below;
+        if below >= self.visible(h) || shown >= self.rows.len() {
+            return None;
+        }
+        Some(i32::try_from(self.plugin_row(shown)).unwrap_or(i32::MAX))
+    }
+
+    /// A right click at list-local (`x`, `y`): tells the plugin the row
+    /// under it and changes nothing else. False when there is no handler or
+    /// no row there, or the list is disabled.
+    fn right_clicked(&mut self, ui: &UiRoot, me: ElementId, x: f32, y: f32) -> bool {
+        if self.onrightclick.is_none() || !super::fold::available(ui, me) {
+            return false;
+        }
+        let Some(row) = self.plugin_row_at(ui, me, x, y) else {
+            return false;
+        };
+        if let Some((handler, emit)) = &self.onrightclick {
+            emit.act(Some(handler), ActionValue::Int(row));
+        }
+        true
+    }
+
     /// A right click at list-local (`x`, `y`) that is about to open the
     /// list's context menu: the plugin row under it, and what the list's
     /// `onchange` is told to select that row first (nothing when it is the
@@ -1518,18 +1555,9 @@ impl MarkupList {
         x: f32,
         y: f32,
     ) -> (i32, Option<ActionValue>) {
-        self.arrange();
-        let (w, h) = self.rows_size(ui, me);
-        let y = y - self.rows_top();
-        if x < 0.0 || y < 0.0 || x >= self.content_width(w, h) {
+        let Some(row) = self.plugin_row_at(ui, me, x, y) else {
             return (-1, None);
-        }
-        let below = (y / self.row_height.max(1.0)).floor() as usize;
-        let shown = self.top + below;
-        if below >= self.visible(h) || shown >= self.rows.len() {
-            return (-1, None);
-        }
-        let row = i32::try_from(self.plugin_row(shown)).unwrap_or(i32::MAX);
+        };
         let select = match self.ext.as_mut().filter(|ext| ext.multi) {
             Some(ext) => ext
                 .pick_for_menu(row)
@@ -1583,6 +1611,9 @@ impl Widget for MarkupList {
     fn on_event(&mut self, ui: &mut UiRoot, me: ElementId, e: &UiEvent) -> bool {
         if e.target != Some(me) {
             return false;
+        }
+        if e.kind == kind::RIGHT_CLICK {
+            return self.right_clicked(ui, me, e.data1 as f32, e.data2 as f32);
         }
         if self.ext.is_some()
             && let Some(taken) = self.ext_event(ui, me, e)

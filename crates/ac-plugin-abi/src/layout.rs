@@ -227,15 +227,35 @@ mod tests {
     /// it names, and the server's corrections on the walk report: three
     /// `since`-marked fields) again, and API 1.19 (whether the server refused
     /// an ended inventory request: a `since`-marked field) again, and API
-    /// 1.20 published the same value as 1.19: it added an attribute to the
-    /// window markup, not a shape.
+    /// 1.20 and API 1.21 published the same value as 1.19: each added an
+    /// attribute to the window markup, not a shape.
     const PUBLISHED: u64 = 0x39b7_4c94_4c7a_f54a;
+
+    /// The fingerprint API 1.20 was published with.
+    const PUBLISHED_1_20: u64 = 0x39b7_4c94_4c7a_f54a;
+
+    /// API 1.20 is published: it keeps the fingerprint it was published
+    /// with, whatever later versions add. API 1.21 changed no shape, so a
+    /// plugin built for 1.20 carries the current core and every import as
+    /// it is now.
+    #[test]
+    fn api_1_20_keeps_its_published_fingerprint() {
+        let v1_20 = ApiVersion::new(1, 20);
+        let fingerprint = fingerprint_at(v1_20);
+        assert_eq!(
+            fingerprint, PUBLISHED_1_20,
+            "API 1.20's layout changed (fingerprint {fingerprint:016x}, published {PUBLISHED_1_20:016x}): \
+             mark what was added `since` the version that adds it"
+        );
+        assert_eq!(core_shape(v1_20), CORE_SHAPE);
+        assert_eq!(section_at(v1_20), LAYOUT_SECTION_BYTES.to_vec());
+    }
 
     /// The fingerprint API 1.19 was published with.
     const PUBLISHED_1_19: u64 = 0x39b7_4c94_4c7a_f54a;
 
     /// API 1.19 is published: it keeps the fingerprint it was published
-    /// with, whatever later versions add. API 1.20 changed no shape, so a
+    /// with, whatever later versions add. No version since changed a shape, so a
     /// plugin built for 1.19 carries the current core and every import as
     /// it is now.
     #[test]
