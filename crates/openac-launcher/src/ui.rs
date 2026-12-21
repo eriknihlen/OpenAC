@@ -2966,7 +2966,11 @@ fn console_body(console: &mut SessionConsole, verbose: &mut bool, ui: &mut Ui) -
     let mut send = false;
     let mut tell = None;
     // The input row, and the notice below it.
-    let below = if console.notice.is_empty() { 36.0 } else { 60.0 };
+    let below = if console.notice.is_empty() {
+        36.0
+    } else {
+        60.0
+    };
     let scrolled = egui::ScrollArea::vertical()
         .stick_to_bottom(true)
         .auto_shrink([false, false])
@@ -3039,6 +3043,10 @@ fn console_body(console: &mut SessionConsole, verbose: &mut bool, ui: &mut Ui) -
         }
         let entered =
             response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if entered {
+            // Also after an empty line, which sends nothing.
+            response.request_focus();
+        }
         if (ui
             .add_enabled(console.can_send(), egui::Button::new("Send"))
             .clicked()
@@ -3342,6 +3350,22 @@ mod tests {
     fn a_consoles_notice_fits_its_window() {
         let [early, late] = console_window_sizes("Not sent: the session is not running.", 720.0);
         assert_eq!(early, late);
+    }
+
+    #[test]
+    fn enter_on_an_empty_line_sends_nothing_and_keeps_the_cursor() {
+        let ctx = egui::Context::default();
+        let mut console = SessionConsole::new("s1", "Console");
+        console_frame(&ctx, &mut console, Vec::new());
+        ctx.memory_mut(|memory| memory.request_focus(console_input_id("s1")));
+        console_frame(&ctx, &mut console, Vec::new());
+        assert!(!console_frame(&ctx, &mut console, key(egui::Key::Enter)).0);
+        console_frame(
+            &ctx,
+            &mut console,
+            vec![egui::Event::Text("hello".to_owned())],
+        );
+        assert_eq!(console.input, "hello");
     }
 
     /// An account with one server row whose character is `character`.
