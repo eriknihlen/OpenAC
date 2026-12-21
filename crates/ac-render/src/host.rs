@@ -18,12 +18,11 @@ use crate::RenderError;
 use crate::attach::{AttachAction, AttachInput, AttachMachine, DetachReason};
 use crate::camera::OrbitOverrides;
 use crate::content::ContentSlot;
-use crate::device_release::{self, DeviceReleases};
-use crate::kept_device::KeptDevices;
-use crate::platform::{DisplayProtocol, HostOs};
+use crate::device_release::{self, ClosedWindow, DeviceReleases};
+use crate::platform::DisplayProtocol;
 use crate::renderer::{WorldSettings, WorldStats};
 use crate::scene::SceneSource;
-use crate::surface::{AdapterSummary, AttachedWindow, GraphicsOptions, WindowGpu};
+use crate::surface::{AdapterSummary, AttachedWindow, GraphicsOptions};
 
 /// What to open on attach.
 #[derive(Debug, Clone)]
@@ -426,7 +425,8 @@ impl WindowHost {
             placement: ac_host::settings::GameWindowPlacement::default(),
             placement_saver: crate::placement::PlacementSaver::default(),
             device_releases: DeviceReleases::default(),
-            kept_devices: KeptDevices::default(),
+            window_opened_at: Instant::now(),
+            windows_opened: 0,
         };
         self.event_loop.run_app(&mut app)?;
         Ok(())
@@ -481,8 +481,9 @@ struct HostApp {
     placement_saver: crate::placement::PlacementSaver,
     /// The GPU devices of closed windows, while the driver lets go of them.
     device_releases: DeviceReleases,
-    /// Those the driver might never let go of, for the next window.
-    kept_devices: KeptDevices<WindowGpu>,
+    /// When the last window opened, and how many have.
+    window_opened_at: Instant,
+    windows_opened: u32,
 }
 
 impl HostApp {
@@ -631,9 +632,6 @@ impl HostApp {
         let Some((mut spec, scene)) = self.pending.take() else {
             unreachable!("the machine opens a window only in answer to an attach command");
         };
-        for lost in self.kept_devices.take_unusable(WindowGpu::works) {
-            self.device_releases.start(lost, Instant::now());
-        }
         if let Err(error) = self.device_releases.settle(device_release::OPEN_PATIENCE) {
             self.report(HostEvent::AttachFailed(error));
             self.feed(event_loop, AttachInput::AttachFailed);
@@ -670,7 +668,6 @@ impl HostApp {
             world.as_ref(),
             &graphics,
             &self.settings,
-            &mut self.kept_devices,
         ) {
             Ok(mut window) => {
                 window.set_scene(scene);
@@ -679,6 +676,8 @@ impl HostApp {
                 window.request_redraw();
                 self.game_window.opened(window.winit_window());
                 self.window = Some(window);
+                self.window_opened_at = Instant::now();
+                self.windows_opened += 1;
             }
             Err(error) => {
                 self.report(HostEvent::AttachFailed(error));
@@ -692,12 +691,13 @@ impl HostApp {
         if let Some(window) = self.window.take() {
             self.game_window.closed();
             let (frames_presented, failure, gpu) = window.close();
-            let kind = gpu.kind();
-            if kind.may_hang_when_destroyed(HostOs::current()) && gpu.works() {
-                self.kept_devices.keep(kind, gpu);
-            } else {
-                self.device_releases.start(gpu, Instant::now());
-            }
+            let now = Instant::now();
+            let closed = ClosedWindow {
+                adapter: gpu.0.adapter_info(),
+                open_for: now.duration_since(self.window_opened_at),
+                number: self.windows_opened,
+            };
+            self.device_releases.start(gpu, closed, now);
             // The window's loaders are gone with it: the dats and caches it
             // read go too, and the next window opens them again.
             if let Some(world) = self.world.as_mut() {
@@ -806,12 +806,11 @@ impl ApplicationHandler<HostCommand> for HostApp {
             .window
             .as_mut()
             .and_then(|window| window.pending_retry(now));
-        if self.device_releases.take_overdue(now) {
-            self.report(HostEvent::GpuError(
+        for closed in self.device_releases.take_overdue(now) {
+            self.report(HostEvent::GpuError(format!(
                 "the graphics driver has not let go of the closed window's GPU device; \
-                 it is left behind until the client exits, and the session plays on"
-                    .into(),
-            ));
+                 it is left behind until the client exits, and the session plays on ({closed})"
+            )));
         }
         let wake = [
             pending,
