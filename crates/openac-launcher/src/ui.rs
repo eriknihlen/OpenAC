@@ -2965,10 +2965,12 @@ fn consoles(app: &mut LauncherApp, ctx: &egui::Context) {
 fn console_body(console: &mut SessionConsole, verbose: &mut bool, ui: &mut Ui) -> bool {
     let mut send = false;
     let mut tell = None;
+    // The input row, and the notice below it.
+    let below = if console.notice.is_empty() { 36.0 } else { 60.0 };
     let scrolled = egui::ScrollArea::vertical()
         .stick_to_bottom(true)
         .auto_shrink([false, false])
-        .max_height(ui.available_height() - 36.0)
+        .max_height(ui.available_height() - below)
         .show(ui, |ui| {
             for runs in console.lines(*verbose) {
                 ui.horizontal_wrapped(|ui| {
@@ -3332,6 +3334,14 @@ mod tests {
             let [early, late] = console_window_sizes("", width);
             assert_eq!(early, late, "{width}");
         }
+    }
+
+    /// Room for the notice comes from the lines: a taller content would
+    /// heighten the window every frame.
+    #[test]
+    fn a_consoles_notice_fits_its_window() {
+        let [early, late] = console_window_sizes("Not sent: the session is not running.", 720.0);
+        assert_eq!(early, late);
     }
 
     /// An account with one server row whose character is `character`.
