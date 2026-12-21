@@ -12,6 +12,18 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.30 (2026-12-21)
+
+- Linux with an NVIDIA card: a client gives all its GPU memory back when its
+  game window closes. Since 0.2.28 it held on to 60 to 85 MB, because giving
+  it back had made the graphics driver hang on some machines. That hang did
+  not come back in about 190 window closes on three machines. If it does, the
+  character plays on, the client has to be restarted to open its window
+  again, and its log now names the card, the driver and how long the window
+  and the computer had been on
+  ([#347](https://github.com/eriknihlen/OpenAC/issues/347), which stays open).
+  Code by eriknihlen and Claude, report by Kolossos.
+
 ## OpenAC (Rust) 0.2.29 (2026-12-21)
 
 - Plugin API 1.20: a plugin's text box can keep the cursor after Enter, so
