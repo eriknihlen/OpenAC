@@ -111,6 +111,31 @@ pub fn color_for_tag(line: &str) -> Option<u32> {
     }
 }
 
+/// Where the speaker's name stands in a line of speech, a tell or channel
+/// chat from someone else (`[say] Bob says, "hi"`), for the console to make
+/// it a link that starts a tell; `None` for any other line.
+pub fn speaker(text: &str) -> Option<std::ops::Range<usize>> {
+    let head = &text[..text.find('"')?];
+    let mut start = 0;
+    // The line's tag, and the channel's name in brackets.
+    while head[start..].starts_with('[') {
+        start += head[start..].find("] ")? + 2;
+    }
+    for relation in ["Your patron ", "Your vassal ", "Your follower "] {
+        if head[start..].starts_with(relation) {
+            start += relation.len();
+        }
+    }
+    let name = [" says to you, ", " tells you, ", " says, "]
+        .iter()
+        .find_map(|verb| head[start..].strip_suffix(verb))?;
+    let named = !name.is_empty()
+        && name != "You"
+        && name.trim() == name
+        && !name.contains([',', ':', '[', ']', '<', '>']);
+    named.then(|| start..start + name.len())
+}
+
 fn add(runs: &mut Vec<SessionConsoleRun>, text: &str, color: Option<u32>, dim: bool) {
     if !text.is_empty() {
         runs.push(SessionConsoleRun {
@@ -218,6 +243,26 @@ mod tests {
         let joined: String = runs.iter().take(2).map(|run| run.text.as_str()).collect();
         assert_eq!(joined, "beforeafter");
         assert!(runs.iter().all(|run| !run.text.contains(ESCAPE)));
+    }
+
+    #[test]
+    fn the_speaker_of_a_line_is_found_and_nobody_else() {
+        for (line, name) in [
+            ("[say] Bob says, \"hi\"", Some("Bob")),
+            ("[tell] Aunt Agatha tells you, \"hi\"", Some("Aunt Agatha")),
+            ("[General] +Bob says, \"Ann says, \"no\"\"", Some("+Bob")),
+            ("Your patron Bob says to you, \"hi\"", Some("Bob")),
+            ("[say] Åsa says, \"hej\"", Some("Åsa")),
+            ("[say] You say, \"hi\"", None),
+            ("[tell] You tell Bob, \"hi\"", None),
+            ("[tell] You think, \"hi\"", None),
+            ("[msg] Bob has logged on.", None),
+            ("[combat] You evaded Drudge!", None),
+            ("[say", None),
+            ("", None),
+        ] {
+            assert_eq!(speaker(line).map(|range| &line[range]), name, "{line}");
+        }
     }
 
     #[test]

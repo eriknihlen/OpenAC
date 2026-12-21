@@ -1,5 +1,7 @@
 //! One windowless session's console: the end of what the session has
 //! written (its log file, read again whenever it grew) and a line to send.
+//! The line is typed as in the game's chat box: the menu's channel, the
+//! lines sent before, a tell started from a name in the text.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::time::SystemTime;
@@ -13,6 +15,66 @@ pub const TAIL_BYTES: u64 = 256 * 1024;
 
 /// How many of the newest lines are drawn; the file keeps more.
 pub const MOST_LINES_SHOWN: usize = 1500;
+
+/// How many sent lines a console remembers, as the game's chat box does.
+pub const HISTORY_LIMIT: usize = 100;
+
+/// Where a line with no command in front goes: the channels the game's
+/// chat menu offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConsoleChannel {
+    /// Spoken aloud nearby.
+    #[default]
+    Say,
+    /// The General room.
+    General,
+    /// The looking-for-group room.
+    Lfg,
+    /// The Trade room.
+    Trade,
+}
+
+impl ConsoleChannel {
+    /// Every channel, in the menu's order.
+    pub const ALL: [Self; 4] = [Self::Say, Self::General, Self::Lfg, Self::Trade];
+
+    /// The menu entry.
+    pub fn menu_text(self) -> &'static str {
+        match self {
+            Self::Say => "Chat to All",
+            Self::General => "Tell to General Chat",
+            Self::Lfg => "Tell to LFG Chat",
+            Self::Trade => "Tell to Trade Chat",
+        }
+    }
+
+    /// The menu button's caption.
+    pub fn caption(self) -> &'static str {
+        match self {
+            Self::Say => "Chat",
+            Self::General => "Gen",
+            Self::Lfg => "LFG",
+            Self::Trade => "Trade",
+        }
+    }
+
+    /// `line` as it is sent. A command (`/`, `@`) and an emote (`:`, `;`)
+    /// go as typed. A plain line always names its channel: the client has
+    /// a channel of its own, which a game window opened on the session may
+    /// have changed, and the line must go where this menu says.
+    pub fn addressed(self, line: &str) -> String {
+        if line.starts_with(['/', '@', ':', ';']) {
+            return line.to_owned();
+        }
+        let verb = match self {
+            Self::Say => "/say",
+            Self::General => "/general",
+            Self::Lfg => "/lfg",
+            Self::Trade => "/trade",
+        };
+        format!("{verb} {line}")
+    }
+}
 
 /// A console window's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +91,12 @@ pub struct SessionConsole {
     pub notice: String,
     /// Open (closing the window clears it).
     pub is_open: bool,
+    /// Where a plain line goes.
+    pub channel: ConsoleChannel,
+    /// The lines sent, oldest first.
+    history: Vec<String>,
+    /// Which of them is in the input.
+    recalled: Option<usize>,
     shown_length: Option<u64>,
     shown_written_at: Option<SystemTime>,
 }
@@ -43,6 +111,9 @@ impl SessionConsole {
             input: String::new(),
             notice: String::new(),
             is_open: true,
+            channel: ConsoleChannel::default(),
+            history: Vec::new(),
+            recalled: None,
             shown_length: None,
             shown_written_at: None,
         }
@@ -112,13 +183,75 @@ impl SessionConsole {
         !self.input.trim().is_empty()
     }
 
-    /// Sends the typed line.
+    /// Puts the line sent before the one shown (the newest at first) in the
+    /// input. False with nothing sent yet.
+    pub fn recall_previous(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        let index = self
+            .recalled
+            .map_or(self.history.len() - 1, |index| index.saturating_sub(1));
+        self.recalled = Some(index);
+        self.input.clone_from(&self.history[index]);
+        true
+    }
+
+    /// Puts the line sent after the one shown in the input; past the newest
+    /// the input is emptied. False when no sent line is shown.
+    pub fn recall_next(&mut self) -> bool {
+        let Some(index) = self.recalled else {
+            return false;
+        };
+        if let Some(line) = self.history.get(index + 1) {
+            self.recalled = Some(index + 1);
+            self.input.clone_from(line);
+        } else {
+            self.recalled = None;
+            self.input.clear();
+        }
+        true
+    }
+
+    /// The player changed the input: the next recall starts at the newest.
+    pub fn input_edited(&mut self) {
+        self.recalled = None;
+    }
+
+    /// Starts a tell to `name` in the input.
+    pub fn start_tell(&mut self, name: &str) {
+        self.input = format!("@tell {name}, ");
+        self.recalled = None;
+    }
+
+    fn remember(&mut self, line: String) {
+        self.recalled = None;
+        // `/remoteac secret` carries a relay token; none of its lines is kept.
+        let verb = line.split_whitespace().next().unwrap_or_default();
+        if verb.eq_ignore_ascii_case("/remoteac") || verb.eq_ignore_ascii_case("@remoteac") {
+            return;
+        }
+        self.history.push(line);
+        if self.history.len() > HISTORY_LIMIT {
+            self.history.remove(0);
+        }
+    }
+
+    /// Sends the typed line to the menu's channel and remembers it.
     pub fn send(&mut self, orchestrator: &dyn Orchestration) {
+        let session = self.session_id.clone();
+        self.send_through(|line| orchestrator.try_send_console_line(&session, line));
+    }
+
+    /// [`Self::send`] with the way to the session: `deliver` answers
+    /// whether the session took the line.
+    pub fn send_through(&mut self, deliver: impl FnOnce(&str) -> bool) {
         let line = self.input.trim().to_owned();
         if line.is_empty() {
             return;
         }
-        if orchestrator.try_send_console_line(&self.session_id, &line) {
+        if deliver(&self.channel.addressed(&line)) {
+            self.remember(line);
             self.input.clear();
             self.notice.clear();
         } else {
@@ -157,6 +290,68 @@ mod tests {
         let mut console = SessionConsole::new("s1", "Console");
         console.output = OUTPUT.into();
         console
+    }
+
+    #[test]
+    fn a_plain_line_names_the_menus_channel_and_a_command_goes_as_typed() {
+        for (channel, sent) in [
+            (ConsoleChannel::Say, "/say hi all"),
+            (ConsoleChannel::General, "/general hi all"),
+            (ConsoleChannel::Lfg, "/lfg hi all"),
+            (ConsoleChannel::Trade, "/trade hi all"),
+        ] {
+            assert_eq!(channel.addressed("hi all"), sent);
+            for typed in ["/objects", "@tell Bob, hi", ":waves", ";waves"] {
+                assert_eq!(channel.addressed(typed), typed);
+            }
+        }
+    }
+
+    #[test]
+    fn sent_lines_are_recalled_newest_first_and_the_input_empties_past_the_newest() {
+        let mut console = console();
+        assert!(!console.recall_previous());
+        for line in ["one", "two", "three"] {
+            console.remember(line.into());
+        }
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert!(console.recall_previous());
+            seen.push(console.input.clone());
+        }
+        assert_eq!(seen, ["three", "two", "one", "one"]);
+        assert!(console.recall_next());
+        assert_eq!(console.input, "two");
+        // Typing ends the walk.
+        console.input.push('!');
+        console.input_edited();
+        assert!(!console.recall_next());
+        assert_eq!(console.input, "two!");
+        assert!(console.recall_previous());
+        assert_eq!(console.input, "three");
+        assert!(console.recall_next());
+        assert_eq!(console.input, "");
+        assert!(!console.recall_next());
+    }
+
+    #[test]
+    fn the_history_is_bounded_and_never_holds_a_relay_secret() {
+        let mut console = console();
+        for index in 0..HISTORY_LIMIT + 5 {
+            console.remember(format!("line {index}"));
+        }
+        assert_eq!(console.history.len(), HISTORY_LIMIT);
+        assert_eq!(console.history[0], "line 5");
+        console.remember("/remoteac secret token".into());
+        console.remember("@REMOTEAC secert token".into());
+        assert!(!console.history.iter().any(|line| line.contains("token")));
+    }
+
+    #[test]
+    fn a_tell_starts_with_the_name_in_the_input() {
+        let mut console = console();
+        console.start_tell("Aunt Agatha");
+        assert_eq!(console.input, "@tell Aunt Agatha, ");
     }
 
     #[test]
