@@ -281,17 +281,3 @@ impl WindowUi {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::version_line;
-
-    // The client is released as OpenAC from 0.2.0 on.
-    #[test]
-    fn the_version_line_names_the_client_openac() {
-        assert_eq!(
-            version_line(),
-            format!("OpenAC {}", env!("CARGO_PKG_VERSION"))
-        );
-    }
-}

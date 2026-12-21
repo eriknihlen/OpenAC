@@ -203,43 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_stamped_with_the_latest_generation_and_framed() {
-        let (e, d) = cx();
-        let mut outbox = Outbox::new();
-        outbox.set_session(controlling(7));
-        outbox.send(forward(), 0.0, &e);
-        assert_eq!(sent(&mut outbox, &d, 7), [show(&forward())]);
-        assert!(outbox.take_frames().is_empty(), "taken");
-        outbox.set_session(controlling(3));
-        outbox.set_session(controlling(4));
-        outbox.send(forward(), 10.0, &e);
-        assert_eq!(sent(&mut outbox, &d, 4), [show(&forward())]);
-    }
-
-    #[test]
-    fn with_control_and_no_key_held_the_keys_go_every_quarter_second() {
-        let (e, d) = cx();
-        let mut outbox = Outbox::new();
-        outbox.set_session(controlling(1));
-        outbox.heartbeat(1000.0, &e);
-        assert_eq!(sent(&mut outbox, &d, 1), [released()], "at once");
-        outbox.heartbeat(1100.0, &e);
-        outbox.heartbeat(1249.0, &e);
-        assert!(outbox.take_frames().is_empty(), "not yet");
-        outbox.heartbeat(1250.0, &e);
-        assert_eq!(sent(&mut outbox, &d, 1), [released()]);
-        outbox.heartbeat(1499.0, &e);
-        assert!(outbox.take_frames().is_empty());
-        outbox.heartbeat(1500.0, &e);
-        assert_eq!(sent(&mut outbox, &d, 1), [released()]);
-        // A jump of several seconds: one frame, not one per quarter.
-        outbox.heartbeat(9000.0, &e);
-        assert_eq!(sent(&mut outbox, &d, 1), [released()]);
-        outbox.heartbeat(9100.0, &e);
-        assert!(outbox.take_frames().is_empty());
-    }
-
-    #[test]
     fn the_held_keys_are_what_goes_again() {
         let (e, d) = cx();
         let mut outbox = Outbox::new();

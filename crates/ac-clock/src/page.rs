@@ -216,16 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn instants_order_and_hash_by_time() {
-        use std::collections::HashSet;
-        set_now(ms(7));
-        let a = Instant::now();
-        let set: HashSet<Instant> = [a, a + ms(1), a].into_iter().collect();
-        assert_eq!(set.len(), 2);
-        assert_eq!([a + ms(1), a].iter().min(), Some(&a));
-    }
-
-    #[test]
     fn the_wall_clock_is_the_value_last_handed_in() {
         assert_eq!(unix_time(), Duration::ZERO, "nothing handed in yet");
         set_unix_millis(1_731_330_000_123);

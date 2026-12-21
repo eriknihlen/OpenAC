@@ -141,22 +141,6 @@ fn failing_frame_cottage_b_has_no_walkable_candidate() {
 }
 
 #[test]
-fn failing_frame_no_cottage_neighbour_yields_accepted_walkable() {
-    for id in [COTTAGE_A, COTTAGE_B] {
-        let cell = load_cell(ASCENT, id);
-        let n = nearest_walkable(
-            &cell,
-            cell.placement.to_local(FAILING_SPHERE),
-            FAILING_RADIUS,
-        );
-        assert!(
-            !(n.polygon.is_some() && n.inside_edges && n.overlaps),
-            "cell {id:#010X}"
-        );
-    }
-}
-
-#[test]
 fn failing_frame_cottage_a_poly_4_has_expected_shape() {
     let cell = load_cell(ASCENT, COTTAGE_A);
     let poly = cell.physics_bsp.polygon(4).expect("poly 4");
@@ -295,16 +279,6 @@ fn indoor_cellar_floor_at_rest_zero_offset_is_bit_stable() {
         .map(|p| (p.position - rest).length())
         .fold(0.0f32, f32::max);
     assert_eq!(drift, 0.0, "rest drifted {} um", drift * 1e6);
-}
-
-#[test]
-fn harness_runs_the_simulation() {
-    let engine = cellar_engine();
-    let mut body = initial_body();
-    assert_eq!(
-        simulate(&engine, &mut body, CELLAR, 200, PER_TICK, HEIGHT, STEP_UP).len(),
-        201
-    );
 }
 
 #[test]

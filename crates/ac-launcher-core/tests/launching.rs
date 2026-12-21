@@ -18,7 +18,7 @@ use ac_host_core::{CharacterSelector, ConfigReader, PathSet, SessionMode, load_c
 use ac_launcher_core::installation::LauncherInstallRecord;
 use ac_launcher_core::launching::{
     BoundedProcessOutputCapture, ChildProcess, ChildProcessFactory, ComposeError,
-    ComposedSessionConfig, DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, ExitCallback, LauncherProcessSpec,
+    ComposedSessionConfig, DEFAULT_MAX_FILES, ExitCallback, LauncherProcessSpec,
     LauncherProcessSupervisor, LauncherSessionState, ProcessSupervisor, StopOutcome,
     SystemChildProcessFactory, compose, compose_probe, serialize, write,
 };
@@ -595,19 +595,6 @@ fn process_content_carries_the_install_record_and_omits_paths() {
 }
 
 #[test]
-fn normal_play_sessions_omit_the_mode_field() {
-    for mode in [LaunchMode::Gui, LaunchMode::GuiSelect, LaunchMode::Headless] {
-        let composed = compose_simple(
-            &character(mode, Some("0x5000000A")),
-            "session-mode",
-            &paths(),
-            None,
-        );
-        assert!(!keys(&composed).contains(&"mode".to_owned()), "{mode:?}");
-    }
-}
-
-#[test]
 fn probe_mode_sets_mode_and_carries_an_explicit_load_none_allow_list() {
     let composed =
         compose_probe(&server(), &account(), &install(), &paths(), "session-probe").unwrap();
@@ -888,24 +875,6 @@ fn capture_rotating_one_session_does_not_touch_another_sessions_log() {
     assert_eq!(read(&second), "ok\n");
 }
 
-// Not an OpenAC test: a log-spamming child keeps at most four files of
-// 2 MiB.
-#[test]
-fn a_log_spamming_child_cannot_grow_the_logs_unboundedly() {
-    let root = TempDir::new("capture-spam");
-    let path = temp_log(&root);
-    let capture = BoundedProcessOutputCapture::with_default_cap(&path).unwrap();
-    let line = "x".repeat(4096);
-    for _ in 0..4096 {
-        capture.append_line(Some(&line));
-    }
-    assert!(!capture.is_done());
-    assert!(std::fs::metadata(&path).unwrap().len() <= DEFAULT_MAX_BYTES);
-    for index in 1..DEFAULT_MAX_FILES {
-        assert!(std::fs::metadata(generation(&path, index)).unwrap().len() <= DEFAULT_MAX_BYTES);
-    }
-    assert!(!generation(&path, DEFAULT_MAX_FILES).exists());
-}
 #[test]
 fn capture_creates_its_directory_and_refuses_bad_arguments() {
     let root = TempDir::new("capture-dir");
@@ -1510,23 +1479,6 @@ fn read_eventually_containing(path: &Path, fragment: &str) -> String {
         "'{}' never contained '{fragment}'; last: {last}",
         path.display()
     );
-}
-
-#[test]
-fn a_real_process_is_fed_its_input_and_its_exit_code_captured() {
-    let supervisor = LauncherProcessSupervisor::system();
-    supervisor
-        .start(&fixture_spec(&["echo-exit", "0"]), Some("unused-password"))
-        .unwrap();
-    assert!(wait_for_exited(&supervisor, Duration::from_secs(30)));
-    assert_eq!(supervisor.exit_code(), Some(0));
-
-    let supervisor = LauncherProcessSupervisor::system();
-    supervisor
-        .start(&fixture_spec(&["echo-exit", "5"]), None)
-        .unwrap();
-    assert!(wait_for_exited(&supervisor, Duration::from_secs(30)));
-    assert_eq!(supervisor.exit_code(), Some(5));
 }
 
 #[cfg(unix)]

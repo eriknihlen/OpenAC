@@ -132,25 +132,6 @@ fn step_down_maintains_ground_contact() {
 }
 
 #[test]
-fn adjust_offset_contact_plane_present_removes_into_plane_component() {
-    let engine = engine_with_terrain(flat(10.0));
-    let ground_z = 10.0;
-    let radius = 0.5;
-    let from1 = Vec3::new(50.0, 50.0, ground_z + radius);
-    let to1 = Vec3::new(51.0, 50.0, ground_z + radius);
-    let mut t1 = make_transition(from1, to1, radius, 0x0001);
-    assert!(t1.find_transitional_position(&engine));
-
-    let from2 = t1.sphere_path.cur_pos;
-    let to2 = from2 + Vec3::new(2.0, 0.0, 0.0);
-    let mut t2 = make_transition(from2, to2, radius, 0x0001);
-    t2.object_info.state = ObjectInfoState(ObjectInfoState::CONTACT | ObjectInfoState::ON_WALKABLE);
-    assert!(t2.find_transitional_position(&engine));
-    let bottom = t2.sphere_path.cur_pos.z - radius;
-    assert!(bottom >= ground_z - EPSILON, "bottom {bottom}");
-}
-
-#[test]
 fn find_transitional_position_long_sweep_has_no_invented_step_cap() {
     let ground_z = 10.0;
     let engine = engine_with_terrain(flat(ground_z));

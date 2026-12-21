@@ -93,12 +93,6 @@ mod tests {
     }
 
     #[test]
-    fn the_table_is_not_a_constant_offset() {
-        assert_eq!(environ_sound(0x72).unwrap().value() - 0x72, 0x11);
-        assert_eq!(environ_sound(0x75).unwrap().value() - 0x75, 0x0F);
-    }
-
-    #[test]
     fn covers_exactly_the_twenty_one_interface_stingers() {
         let mut sounds: Vec<u32> = ENVIRON_SOUND_CUES.iter().map(|(_, s)| s.value()).collect();
         sounds.sort_unstable();

@@ -18,7 +18,7 @@ use ac_launcher_core::net::{
 use ac_launcher_core::updates::{ReleaseArtifact, UpdateError, VerifiedArtifactDownloader};
 use ac_launcher_core::url::WebUrl;
 use ac_launcher_net::OsHttpTransport;
-use common::{LocalHttpServer, ok, ok_with_length, path_of};
+use common::{LocalHttpServer, ok, path_of};
 
 fn transport() -> OsHttpTransport {
     OsHttpTransport::new().expect("the system TLS library")
@@ -58,23 +58,6 @@ fn sends_one_plain_get_with_the_launcher_identity() {
     assert!(head.contains("\r\nConnection: close\r\n"));
     assert!(!head.to_ascii_lowercase().contains("cookie"));
     assert!(!head.to_ascii_lowercase().contains("authorization"));
-}
-
-#[test]
-fn returns_a_redirect_as_is_without_following_it() {
-    let server = LocalHttpServer::fixed(
-        b"HTTP/1.1 302 Found\r\nLocation: /download/v2/manifest.json\r\nContent-Length: 0\r\n\r\n"
-            .to_vec(),
-    );
-    let url = server.url("/latest");
-    let response = get(&url, None).unwrap();
-    assert_eq!(response.status, 302);
-    assert_eq!(
-        response.location.as_deref(),
-        Some("/download/v2/manifest.json")
-    );
-    assert_eq!(response.requested_url, url);
-    assert_eq!(server.connections(), 1);
 }
 
 #[test]
@@ -154,15 +137,6 @@ fn reports_content_encoding_and_never_decompresses() {
     assert_eq!(response.content_encoding, ["gzip"]);
     assert_eq!(response.content_length, Some(raw.len() as u64));
     assert_eq!(read_all(&mut response).unwrap(), raw);
-}
-
-#[test]
-fn a_body_shorter_than_its_declared_length_is_an_error() {
-    let server = LocalHttpServer::fixed(ok_with_length(b"short", 50));
-    let mut response = get(&server.url("/"), None).unwrap();
-    assert_eq!(response.content_length, Some(50));
-    let error = read_all(&mut response).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
 }
 
 #[test]

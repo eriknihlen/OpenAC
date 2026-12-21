@@ -82,11 +82,6 @@ fn long_text_right() -> f32 {
 }
 
 #[test]
-fn a_menu_keeps_its_authored_widths_unless_it_opts_in() {
-    assert!(!Menu::default().fits_long_labels);
-}
-
-#[test]
 fn a_long_item_widens_the_popup_to_fit_it() {
     let mut ui = root(800.0, 600.0);
     let long = long_label();

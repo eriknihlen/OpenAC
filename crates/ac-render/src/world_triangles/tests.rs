@@ -104,21 +104,6 @@ fn a_triangle_with_a_corner_that_is_not_a_number_is_dropped() {
     assert_eq!(out.len(), 3);
 }
 
-#[test]
-fn a_triangle_out_of_range_is_not_drawn() {
-    let out = draw(
-        &[triangle(
-            Vec3::new(300.0, 0.0, 0.0),
-            Vec3::new(310.0, 0.0, 0.0),
-            Vec3::new(300.0, 10.0, 0.0),
-            RED,
-        )],
-        Vec3::ZERO,
-        None,
-    );
-    assert!(out.is_empty());
-}
-
 // Every corner is past the range; its long edge passes 50 m away.
 #[test]
 fn a_large_triangle_reaching_into_range_is_drawn() {
@@ -133,6 +118,18 @@ fn a_large_triangle_reaching_into_range_is_drawn() {
         None,
     );
     assert_eq!(out.len(), 3);
+    // A small triangle wholly out of range is not drawn.
+    let out = draw(
+        &[triangle(
+            Vec3::new(300.0, 0.0, 0.0),
+            Vec3::new(310.0, 0.0, 0.0),
+            Vec3::new(300.0, 10.0, 0.0),
+            RED,
+        )],
+        Vec3::ZERO,
+        None,
+    );
+    assert!(out.is_empty());
 }
 
 #[test]

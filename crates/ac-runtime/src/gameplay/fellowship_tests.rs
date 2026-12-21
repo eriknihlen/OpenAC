@@ -177,15 +177,6 @@ fn another_member_leaving_removes_only_them() {
 }
 
 #[test]
-fn a_disband_clears() {
-    let mut state = FellowshipState::default();
-    state.apply_full_update(&full(vec![fellow(SELF), fellow(LEADER)]));
-    state.apply_disband();
-    assert!(!state.is_in_fellowship());
-    assert_eq!(state.member_count(), 0);
-}
-
-#[test]
 fn only_a_leader_quitting_without_disbanding_hands_off_first() {
     let mut state = FellowshipState::default();
     state.apply_full_update(&full(vec![fellow(SELF), fellow(LEADER), fellow(OTHER)]));

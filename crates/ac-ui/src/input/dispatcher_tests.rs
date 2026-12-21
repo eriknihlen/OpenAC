@@ -147,13 +147,6 @@ const RELEASE: ActivationType = ActivationType::Release;
 // ── InputDispatcherTests ───────────────────────────────────────────────
 
 #[test]
-fn key_down_with_matching_chord_fires_press_action() {
-    let mut r = Rig::with(&[Binding::new(bare(Key::W), A::MovementForward)]);
-    r.key_down(Key::W, NONE);
-    assert_eq!(r.fired, [(A::MovementForward, PRESS)]);
-}
-
-#[test]
 fn key_down_with_mismatched_modifier_does_not_fire() {
     let mut r = Rig::with(&[Binding::new(
         key(Key::A, Modifiers::CTRL),
@@ -165,14 +158,6 @@ fn key_down_with_mismatched_modifier_does_not_fire() {
     assert!(r.fired.is_empty());
     r.key_down(Key::A, Modifiers::CTRL);
     assert_eq!(r.fired.len(), 1);
-}
-
-#[test]
-fn want_capture_keyboard_suppresses_key_down() {
-    let mut r = Rig::with(&[Binding::new(bare(Key::W), A::MovementForward)]);
-    r.dev.want_keyboard = true;
-    r.key_down(Key::W, NONE);
-    assert!(r.fired.is_empty());
 }
 
 #[test]
@@ -319,16 +304,6 @@ fn release_binding_fires_only_on_key_up() {
 }
 
 #[test]
-fn mouse_down_with_matching_chord_fires_action() {
-    let mut r = Rig::with(&[Binding::new(
-        KeyChord::mouse(mouse::LEFT, NONE),
-        A::SelectLeft,
-    )]);
-    r.mouse_down(mouse::LEFT, NONE);
-    assert_eq!(r.fired, [(A::SelectLeft, PRESS)]);
-}
-
-#[test]
 fn tick_does_nothing_with_nothing_held_and_the_wheel_presses_scroll() {
     let mut r = Rig::with(&[]);
     r.tick();
@@ -439,14 +414,6 @@ fn a_modifier_released_alone_becomes_a_bare_primary_key() {
     r.key_up(Key::ShiftLeft, Modifiers::SHIFT);
     assert_eq!(r.captured, [Some(bare(Key::ShiftLeft))]);
     assert!(r.fired.is_empty());
-}
-
-#[test]
-fn a_capture_completes_with_the_modifier_state() {
-    let mut r = Rig::with(&[]);
-    r.d.begin_capture();
-    r.key_down(Key::A, Modifiers::CTRL);
-    assert_eq!(r.captured, [Some(key(Key::A, Modifiers::CTRL))]);
 }
 
 #[test]

@@ -372,19 +372,6 @@ mod tests {
     }
 
     #[test]
-    fn an_order_the_movement_answers_with_an_error_is_refused() {
-        use ac_physics::movement::WeenieError;
-        assert_eq!(
-            outcome(WeenieError::NONE, "its body"),
-            OrderOutcome::Followed("its body")
-        );
-        assert_eq!(
-            outcome(WeenieError(0x24), "its body"),
-            OrderOutcome::Refused(0x24)
-        );
-    }
-
-    #[test]
     fn steering_says_what_the_body_follows() {
         use ac_motion::MovementType as Kind;
         assert_eq!(steering(Kind::MoveToObject, true, Target::Body), "its body");

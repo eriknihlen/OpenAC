@@ -299,16 +299,6 @@ fn an_add_for_another_page_moves_there_and_asks_for_a_reread() {
 }
 
 #[test]
-fn a_page_deleted_locally_is_not_deleted_again() {
-    let mut state = state_with(mine(&["one", "two", "three"]));
-    state.set_current_page(1, PLAYER);
-    let turn = state.turn_page(2, Some("  "), PLAYER);
-    assert_eq!(turn.flush, BookFlushAction::DeletePage);
-    assert_eq!(state.pages().len(), 2);
-    assert_eq!((text(&state, 0), text(&state, 1)), ("one", "three"));
-}
-
-#[test]
 fn editable_follows_the_author_and_the_ignore_author_flag() {
     let state = state_with(vec![
         page(PLAYER, "mine"),

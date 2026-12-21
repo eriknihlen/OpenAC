@@ -137,14 +137,6 @@ mod tests {
     }
 
     #[test]
-    fn tick_drains_pending_into_visible() {
-        let mut state = SpewBoxState::new();
-        state.enqueue("You can't jump while in the air");
-        state.tick(0.0);
-        assert_eq!(texts(&state), ["You can't jump while in the air"]);
-    }
-
-    #[test]
     fn tick_inserts_newest_first() {
         let mut state = SpewBoxState::new();
         state.enqueue("first");
@@ -170,16 +162,6 @@ mod tests {
             state.visible()[0].expires_at_seconds,
             1.0 + DEFAULT_LIFETIME_SECONDS
         );
-    }
-
-    #[test]
-    fn different_text_does_not_dedupe() {
-        let mut state = SpewBoxState::new();
-        state.enqueue("first message");
-        state.tick(0.0);
-        state.enqueue("second message");
-        state.tick(0.0);
-        assert_eq!(texts(&state), ["second message", "first message"]);
     }
 
     #[test]

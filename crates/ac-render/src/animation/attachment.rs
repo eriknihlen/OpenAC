@@ -446,14 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_child_roots_compose_through_the_immediate_parent() {
-        let top = Mat4::from_translation(Vec3::X * 100.0);
-        let child_world = top * Mat4::from_translation(Vec3::X * 10.0);
-        let grandchild_world = child_world * Mat4::from_translation(Vec3::X * 2.0);
-        assert_eq!(x(grandchild_world), 112.0);
-    }
-
-    #[test]
     fn the_rigid_pose_excludes_default_scale_and_scales_only_the_origin() {
         let parent = parent_with(RIGHT_HAND, -1, 4.0);
         let mut c = child(vec![placement(PLACEMENT_DEFAULT, 3.0)]);

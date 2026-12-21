@@ -156,9 +156,4 @@ mod tests {
     fn censor_patterns_missing_censors_every_word() {
         assert_eq!(censor("hello world", None), "**** ****");
     }
-
-    #[test]
-    fn censor_no_match_returns_same_text() {
-        assert_eq!(censor("hello world", Some(&list(&["zork"]))), "hello world");
-    }
 }

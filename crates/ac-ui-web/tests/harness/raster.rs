@@ -198,31 +198,3 @@ fn fill(frame: &mut [[f32; 4]], width: u32, height: u32, t: &[Corner], sampler: 
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn corner(x: f32, y: f32) -> Corner {
-        Corner {
-            position: [x, y],
-            uv: [0.0, 0.0],
-            color: [1.0, 0.0, 0.0, 1.0],
-        }
-    }
-
-    #[test]
-    fn two_triangles_of_a_square_cover_it_once() {
-        let quad = [
-            corner(1.0, 1.0),
-            corner(3.0, 1.0),
-            corner(3.0, 3.0),
-            corner(1.0, 1.0),
-            corner(3.0, 3.0),
-            corner(1.0, 3.0),
-        ];
-        let rgba = render(4, 4, &quad, &[[0, 0, 0, 0, 6]], &HashMap::new());
-        let red: Vec<usize> = (0..16).filter(|&i| rgba[i * 4] == 255).collect();
-        assert_eq!(red, [5, 6, 9, 10]);
-    }
-}

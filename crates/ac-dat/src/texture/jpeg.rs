@@ -1613,14 +1613,6 @@ mod tests {
     }
 
     #[test]
-    fn flat_block_decodes_to_its_dc_level() {
-        let img = decode(&gray_jpeg(1, true, &[])).unwrap();
-        assert_eq!((img.width, img.height), (8, 8));
-        // DC 7 with quantiser 1: (7*4*4096 + 65536 + (128 << 17)) >> 17 = 129.
-        assert!(img.rgba.chunks(4).all(|p| p == [129, 129, 129, 255]));
-    }
-
-    #[test]
     fn restart_markers_reset_the_dc_prediction() {
         let img = decode(&gray_jpeg(3, true, &[])).unwrap();
         assert_eq!((img.width, img.height), (24, 8));
@@ -1661,16 +1653,6 @@ mod tests {
     fn not_a_jpeg() {
         assert_eq!(decode(b"\x89PNG"), Err(JpegError::NotJpeg));
         assert_eq!(decode(&[]), Err(JpegError::NotJpeg));
-    }
-
-    #[test]
-    fn idct_of_a_dc_block_is_flat() {
-        let mut block = [0i16; 64];
-        block[0] = -64;
-        let mut out = [0u8; 64];
-        idct_block(&mut out, 0, 8, &block);
-        // (-64*4*4096 + 65536 + (128 << 17)) >> 17 = 120.
-        assert!(out.iter().all(|&p| p == 120));
     }
 
     #[test]

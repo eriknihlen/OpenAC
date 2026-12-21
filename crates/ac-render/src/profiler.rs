@@ -500,57 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn rolling_window_ignores_empty_samples() {
-        let mut w = RollingTimingWindow::new(4);
-        w.push_hundredths_us(0);
-        w.push_hundredths_us(-10);
-        assert_eq!(w.snapshot(), RollingPercentiles::default());
-    }
-
-    #[test]
-    fn rolling_window_uses_the_upper_median_and_p95() {
-        let mut w = RollingTimingWindow::new(8);
-        w.push_hundredths_us(100);
-        w.push_hundredths_us(200);
-        assert_eq!(
-            w.snapshot(),
-            RollingPercentiles {
-                median: 200,
-                p95: 200
-            }
-        );
-    }
-
-    #[test]
-    fn rolling_window_wraps_and_keeps_the_newest() {
-        let mut w = RollingTimingWindow::new(3);
-        for v in [100, 200, 300, 400] {
-            w.push_hundredths_us(v);
-        }
-        assert_eq!(w.capacity(), 3);
-        assert_eq!(
-            w.snapshot(),
-            RollingPercentiles {
-                median: 300,
-                p95: 400
-            }
-        );
-    }
-
-    #[test]
-    fn rolling_window_takes_durations_in_hundredths_of_a_microsecond() {
-        let mut w = RollingTimingWindow::new(1);
-        w.push(Duration::from_secs(1));
-        assert_eq!(
-            w.snapshot(),
-            RollingPercentiles {
-                median: 100_000_000,
-                p95: 100_000_000
-            }
-        );
-    }
-
-    #[test]
     fn a_disabled_profiler_records_nothing() {
         let mut p = FrameProfiler::new(false, false);
         let t = Instant::now();

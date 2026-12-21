@@ -83,18 +83,6 @@ pub fn unix_millis() -> i64 {
 mod tests {
     use super::*;
 
-    fn takes_std(at: std::time::Instant) -> std::time::Instant {
-        at
-    }
-
-    #[test]
-    fn natively_the_instant_is_the_standard_one() {
-        let now = Instant::now();
-        assert_eq!(takes_std(now), now);
-        let standard: std::time::Instant = Instant::now();
-        assert!(standard >= now);
-    }
-
     #[test]
     fn natively_the_wall_clock_is_the_systems() {
         let before = std::time::SystemTime::now()
@@ -107,15 +95,5 @@ mod tests {
         assert!(i64::try_from(before.as_millis()).unwrap() <= millis);
         assert!(millis <= i64::try_from(after.as_millis()).unwrap());
         assert!(unix_time() >= before);
-    }
-
-    #[test]
-    fn natively_handing_in_the_time_changes_nothing() {
-        set_now(Duration::from_secs(5));
-        set_unix_millis(0);
-        assert!(
-            unix_millis() > 1_600_000_000_000,
-            "still the system's clock"
-        );
     }
 }

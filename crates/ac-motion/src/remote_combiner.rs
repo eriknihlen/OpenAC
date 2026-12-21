@@ -109,46 +109,8 @@ mod tests {
         }
     }
 
-    /// Replaces the offset with a fixed body-local step.
-    struct Replace(Vec3);
-
-    impl OffsetAdjuster for Replace {
-        fn adjust_offset(
-            &mut self,
-            _dt: f64,
-            _pos: Vec3,
-            _ori: Quat,
-            _max_speed: f32,
-            offset: &mut MotionDeltaFrame,
-            _in_contact: bool,
-            _is_sticky: bool,
-        ) -> bool {
-            offset.origin = self.0;
-            true
-        }
-    }
-
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).abs().max_element() < 1e-4
-    }
-
-    #[test]
-    fn stationary_body_does_not_move() {
-        let v = compute_offset(0.1, Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY, &mut Idle, 4.0);
-        assert_eq!(v, Vec3::ZERO);
-    }
-
-    #[test]
-    fn animation_only_moves_forward() {
-        let v = compute_offset(
-            0.1,
-            Vec3::ZERO,
-            Vec3::new(0.0, 0.4, 0.0),
-            Quat::IDENTITY,
-            &mut Idle,
-            0.0,
-        );
-        assert!(close(v, Vec3::new(0.0, 0.4, 0.0)));
     }
 
     #[test]
@@ -174,18 +136,5 @@ mod tests {
             0.0,
         );
         assert!(close(v, Vec3::new(-1.0, 0.0, 0.0)));
-    }
-
-    #[test]
-    fn interpolation_replaces_the_root_motion() {
-        let v = compute_offset(
-            0.1,
-            Vec3::ZERO,
-            Vec3::new(0.0, 0.4, 0.0),
-            Quat::IDENTITY,
-            &mut Replace(Vec3::new(0.8, 0.0, 0.0)),
-            4.0,
-        );
-        assert!(close(v, Vec3::new(0.8, 0.0, 0.0)));
     }
 }

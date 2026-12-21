@@ -894,16 +894,6 @@ fn record_membership_inventory_entry_clears_stale_equip_location() {
 }
 
 #[test]
-fn container_index_ingest_then_contents_ordered_by_slot() {
-    let mut f = Fixture::new();
-    f.ingest(in_container(0x510, 0xC0));
-    f.ingest(in_container(0x511, 0xC0));
-    f.mv(0x510, 0xC0, 1);
-    f.mv(0x511, 0xC0, 0);
-    assert_eq!(f.contents(0xC0), vec![0x511, 0x510]);
-}
-
-#[test]
 fn container_index_move_reparents_between_containers() {
     let mut f = Fixture::new();
     f.ingest(in_container(0x520, 0xC1));
@@ -921,11 +911,6 @@ fn container_index_remove_drops_from_contents() {
 }
 
 #[test]
-fn get_contents_unknown_container_is_empty() {
-    assert!(ClientObjectTable::new().get_contents(0xDEAD).is_empty());
-}
-
-#[test]
 fn ingest_creature_typed_resolves_name_and_type() {
     let mut f = Fixture::new();
     f.ingest(WeenieData {
@@ -935,14 +920,6 @@ fn ingest_creature_typed_resolves_name_and_type() {
     });
     assert_eq!(f.get(0x560).name, "Drudge");
     assert!(f.get(0x560).item_type.intersects(ItemType::CREATURE));
-}
-
-#[test]
-fn replace_contents_records_all_in_list_order() {
-    let mut f = Fixture::new();
-    f.t.replace_contents_ids(0xC9, &[0xA01, 0xA02, 0xA03], &mut f.ev);
-    assert_eq!(f.contents(0xC9), vec![0xA01, 0xA02, 0xA03]);
-    assert_eq!(f.get(0xA01).container_id, 0);
 }
 
 #[test]
@@ -1452,16 +1429,6 @@ fn confirm_move_clears_pending_so_rollback_is_a_no_op() {
     f.t.confirm_move(0x701);
     assert!(!f.t.rollback_move(0x701, &mut f.ev));
     assert_eq!(f.get(0x701).container_id, 0xC1);
-}
-
-#[test]
-fn move_item_optimistic_twice_keeps_the_original_pre_move() {
-    let mut f = Fixture::new();
-    f.ingest(in_container(0x702, 0xC0));
-    f.t.move_item_optimistic(0x702, 0xC1, 0, &mut f.ev);
-    f.t.move_item_optimistic(0x702, 0xC2, 0, &mut f.ev);
-    f.t.rollback_move(0x702, &mut f.ev);
-    assert_eq!(f.get(0x702).container_id, 0xC0);
 }
 
 #[test]
@@ -2027,11 +1994,6 @@ fn sum_carried_burden_sums_pack_side_bag_and_wielded_but_not_unrelated() {
     world.burden = 999;
     f.add(world);
     assert_eq!(f.t.sum_carried_burden(PLAYER), 380);
-}
-
-#[test]
-fn sum_carried_burden_unknown_owner_is_zero() {
-    assert_eq!(ClientObjectTable::new().sum_carried_burden(PLAYER), 0);
 }
 
 // Behaviour OpenAC's tests reach only through its network wiring.

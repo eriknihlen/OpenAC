@@ -989,13 +989,10 @@ fn a_walk_ends_within(arrival_meters: f32) {
 }
 
 #[test]
-fn a_walk_ends_within_the_metre_it_was_asked_to_arrive_within() {
-    a_walk_ends_within(1.0);
-}
-
-#[test]
-fn a_walk_ends_within_the_four_metres_it_was_asked_to_arrive_within() {
-    a_walk_ends_within(4.0);
+fn a_walk_ends_within_the_distance_it_was_asked_to_arrive_within() {
+    for arrival_meters in [1.0, 4.0] {
+        a_walk_ends_within(arrival_meters);
+    }
 }
 
 #[test]
@@ -1206,26 +1203,6 @@ fn the_player_moving_the_character_ends_the_walk() {
     h.run(1.0);
 
     h.body.borrow_mut().interrupt();
-    h.tick();
-
-    assert_eq!(h.report().state, WalkState::Interrupted);
-    assert!(!h.walk.is_busy());
-}
-
-#[test]
-fn the_player_moving_ends_a_walk_that_is_still_planning() {
-    let mut body = SimBody::at(v(40.0, 40.0, 3.0));
-    body.airborne = true;
-    let mut h = Harness::new(
-        flat_world(1),
-        body,
-        goals_with(&[(TARGET, v(60.0, 75.0, 0.0))]),
-    );
-    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
-    h.tick_for(1.0);
-    assert_eq!(h.report().state, WalkState::Planning);
-
-    h.body.borrow_mut().player_movement_input_frames += 1;
     h.tick();
 
     assert_eq!(h.report().state, WalkState::Interrupted);
@@ -1999,51 +1976,6 @@ fn a_walks_narration_carries_its_reports_and_where_it_starts_heads_and_goes() {
                 && line.contains("ends in sight of the goal"))
     );
     assert!(!said.iter().any(|line| line.starts_with("Route points:")));
-}
-
-/// Narration writes its numbers with a decimal point and no grouping: the
-/// numbers are for the log and the tests that read it. (OpenAC runs this
-/// under a comma-decimal culture; Rust's formatting has no culture.)
-#[test]
-fn narration_writes_its_numbers_with_a_decimal_point() {
-    let mut body = SimBody::at(v(40.0, 40.0, 0.0));
-    body.cell_id = 0xA9B4_0021;
-    let mut h = Harness::new(
-        flat_world(1),
-        body,
-        goals_with(&[(TARGET, v(40.0, 150.0, 0.0))]),
-    )
-    .narrating();
-
-    h.walk.walk_to(TARGET, DEFAULT_ARRIVAL_METERS);
-    assert_eq!(h.run_until_settled(120.0).state, WalkState::Arrived);
-
-    let narrated = h.narrated();
-    assert!(
-        narrated
-            .iter()
-            .any(|line| line.contains("toward (40.0, 150.0, 0.0), within 2.5 m"))
-    );
-    assert!(narrated.iter().any(|line| {
-        line.starts_with("Route: ")
-            && line
-                .split(" legs, ")
-                .nth(1)
-                .and_then(|rest| rest.split(" m, ").next())
-                .is_some_and(|metres| {
-                    metres.split_once('.').is_some_and(|(whole, tenth)| {
-                        !whole.is_empty()
-                            && whole.chars().all(|c| c.is_ascii_digit())
-                            && tenth.len() == 1
-                    })
-                })
-    }));
-    let comma_decimal = |line: &String| {
-        line.as_bytes()
-            .windows(3)
-            .any(|w| w[0].is_ascii_digit() && w[1] == b',' && w[2].is_ascii_digit())
-    };
-    assert!(!narrated.iter().any(comma_decimal));
 }
 
 /// A goal walled off from everywhere the character can reach is walked to

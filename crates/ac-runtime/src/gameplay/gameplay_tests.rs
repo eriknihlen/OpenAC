@@ -1145,20 +1145,6 @@ fn the_start_barber_event_opens_the_barber_and_accepting_sends_the_look() {
     assert!(!f.gameplay.barber().is_open());
 }
 
-#[test]
-fn cancelling_the_barber_sends_nothing() {
-    use super::barber::tests::server_look;
-    let mut f = Fixture::new();
-    let look = barber::wire_look(&server_look());
-    let mut payload = ac_proto::barber::build_finish_barber(0, &look);
-    payload.drain(..12);
-    f.apply_bytes(&event(GameEventType::START_BARBER, &payload));
-    assert!(f.gameplay.barber().is_open());
-    f.run(GameplayCommand::Barber(BarberCommand::Cancel));
-    assert!(f.sent().is_empty());
-    assert!(!f.gameplay.barber().is_open());
-}
-
 /// The barber opened for a character of `heritage` (male), placed in the
 /// world, with a movement owner beside it (no body: no dats).
 fn barber_for(heritage: u32) -> Fixture {

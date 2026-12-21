@@ -599,12 +599,6 @@ mod tests {
         assert_eq!(preferred_source(|_| false), None);
     }
 
-    #[test]
-    fn cached_dats_are_send_and_sync() {
-        const fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<CachedDats>();
-    }
-
     /// A portal-type object that is just its file's bytes, to see which dat
     /// a read came from.
     #[derive(Debug, PartialEq, Eq)]

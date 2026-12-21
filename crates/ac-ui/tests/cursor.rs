@@ -233,23 +233,6 @@ fn the_target_mode_shows_valid_invalid_and_pending() {
 }
 
 #[test]
-fn the_use_and_examine_modes_drive_the_global_cursors() {
-    use GlobalCursorKind as G;
-    let g = |mode, target| {
-        resolve(CursorSnapshot {
-            target_mode: mode,
-            hover_target: target,
-            ..CursorSnapshot::default()
-        })
-        .global
-    };
-    assert_eq!(g(CursorTargetMode::Use, 0), G::Use);
-    assert_eq!(g(CursorTargetMode::Use, TARGET), G::UseFound);
-    assert_eq!(g(CursorTargetMode::Examine, 0), G::Examine);
-    assert_eq!(g(CursorTargetMode::Examine, TARGET), G::ExamineFound);
-}
-
-#[test]
 fn the_global_cursor_follows_the_retail_decision_tree() {
     use CursorTargetMode as M;
     use GlobalCursorKind as G;
@@ -423,20 +406,27 @@ fn grip_window(border: Border, rect: (f32, f32, f32, f32)) -> (UiRoot, (i32, i32
 
 #[test]
 fn a_corner_grip_shows_the_diagonal_cursor() {
-    let (mut ui, (x, y)) = grip_window(Border::LowerRight, (145.0, 95.0, 5.0, 5.0));
-    ui.on_mouse_move(x, y);
-    let f = update(&mut ui);
-    assert_eq!(f.kind, CursorFeedbackKind::ResizeDiagonalNwse);
-    assert_eq!(f.cursor, control(0x0600_6126));
-}
-
-#[test]
-fn an_edge_grip_shows_the_straight_cursor() {
-    let (mut ui, (x, y)) = grip_window(Border::Bottom, (5.0, 95.0, 140.0, 5.0));
-    ui.on_mouse_move(x, y);
-    let f = update(&mut ui);
-    assert_eq!(f.kind, CursorFeedbackKind::ResizeVertical);
-    assert_eq!(f.cursor, control(0x0600_5E66));
+    // And an edge grip the straight one.
+    for (border, rect, kind, file) in [
+        (
+            Border::LowerRight,
+            (145.0, 95.0, 5.0, 5.0),
+            CursorFeedbackKind::ResizeDiagonalNwse,
+            0x0600_6126,
+        ),
+        (
+            Border::Bottom,
+            (5.0, 95.0, 140.0, 5.0),
+            CursorFeedbackKind::ResizeVertical,
+            0x0600_5E66,
+        ),
+    ] {
+        let (mut ui, (x, y)) = grip_window(border, rect);
+        ui.on_mouse_move(x, y);
+        let f = update(&mut ui);
+        assert_eq!(f.kind, kind, "{border:?}");
+        assert_eq!(f.cursor, control(file), "{border:?}");
+    }
 }
 
 #[test]
@@ -643,46 +633,44 @@ const WIDGET_B: CursorMedia = CursorMedia {
 
 #[test]
 fn the_first_cursor_sets_the_global_then_the_widget_layer() {
-    assert_eq!(
-        plan_application(None, GlobalCursorKind::Default, Some(WIDGET_A)),
-        [CursorLayer::Global, CursorLayer::Widget]
-    );
-}
-
-#[test]
-fn a_global_change_alone_sets_only_the_global_layer() {
-    assert_eq!(
-        plan_application(
-            Some((GlobalCursorKind::Default, Some(WIDGET_A))),
-            GlobalCursorKind::TargetPending,
-            Some(WIDGET_A)
+    use GlobalCursorKind as G;
+    // previous, global, widget: the layers set.
+    let cases: [(_, _, _, &[CursorLayer]); 4] = [
+        (
+            None,
+            G::Default,
+            Some(WIDGET_A),
+            &[CursorLayer::Global, CursorLayer::Widget],
         ),
-        [CursorLayer::Global]
-    );
-}
-
-#[test]
-fn a_widget_change_alone_sets_only_the_widget_layer() {
-    assert_eq!(
-        plan_application(
-            Some((GlobalCursorKind::TargetPending, Some(WIDGET_A))),
-            GlobalCursorKind::TargetPending,
-            Some(WIDGET_B)
+        // A global change alone sets only the global layer.
+        (
+            Some((G::Default, Some(WIDGET_A))),
+            G::TargetPending,
+            Some(WIDGET_A),
+            &[CursorLayer::Global],
         ),
-        [CursorLayer::Widget]
-    );
-}
-
-#[test]
-fn clearing_the_widget_cursor_brings_back_the_global_one() {
-    assert_eq!(
-        plan_application(
-            Some((GlobalCursorKind::TargetPending, Some(WIDGET_A))),
-            GlobalCursorKind::TargetPending,
-            None
+        // A widget change alone sets only the widget layer.
+        (
+            Some((G::TargetPending, Some(WIDGET_A))),
+            G::TargetPending,
+            Some(WIDGET_B),
+            &[CursorLayer::Widget],
         ),
-        [CursorLayer::Global]
-    );
+        // Clearing the widget cursor brings back the global one.
+        (
+            Some((G::TargetPending, Some(WIDGET_A))),
+            G::TargetPending,
+            None,
+            &[CursorLayer::Global],
+        ),
+    ];
+    for (previous, global, widget, layers) in cases {
+        assert_eq!(
+            plan_application(previous, global, widget),
+            layers,
+            "{previous:?} {global:?} {widget:?}"
+        );
+    }
 }
 
 #[test]

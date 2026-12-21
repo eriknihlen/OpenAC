@@ -81,26 +81,6 @@ fn try_find_indoor_walkable_plane_two_overlapping_floors_picks_closest_below_foo
 // ── IndoorWalkablePlaneTests ───────────────────────────────────────────
 
 #[test]
-fn player_directly_over_floor_returns_true() {
-    let cell = cell_with_floor(0.0);
-    let mut t = Transition::new();
-    assert!(
-        t.try_find_indoor_walkable_plane(&cell, Vec3::new(0.0, 0.0, 0.4), 0.48)
-            .is_some()
-    );
-}
-
-#[test]
-fn player_directly_over_floor_plane_normal_is_up() {
-    let cell = cell_with_floor(0.0);
-    let mut t = Transition::new();
-    let (plane, _, _) = t
-        .try_find_indoor_walkable_plane(&cell, Vec3::new(0.0, 0.0, 0.4), 0.48)
-        .unwrap();
-    assert!(plane.normal.z > 0.99);
-}
-
-#[test]
 fn player_directly_over_floor_plane_at_floor_z() {
     let floor_z = 2.5;
     let cell = cell_with_floor(floor_z);

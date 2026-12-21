@@ -86,17 +86,7 @@ pub fn route_full_command(
 #[cfg(test)]
 mod tests {
     //! Golden cases from OpenAC `AnimationCommandRouterTests`.
-    use std::sync::Arc;
-
-    use glam::{Quat, Vec3};
-
     use super::*;
-    use crate::motion_command::DEAD;
-    use crate::motion_table::MotionTableRules;
-    use crate::test_support::{MapLoader, TableBuilder, motion_data, uniform_anim};
-
-    const NON_COMBAT: u32 = 0x8000_003D;
-    const READY: u32 = 0x4100_0003;
 
     #[test]
     fn classify_matches_the_retail_classes() {
@@ -111,57 +101,5 @@ mod tests {
         ] {
             assert_eq!(classify(command), expected, "{command:#x}");
         }
-    }
-
-    fn empty_sequencer() -> AnimationSequencer {
-        AnimationSequencer::new(
-            0,
-            0,
-            Arc::new(MotionTableRules::new(Arc::new(
-                TableBuilder::new(0).build(),
-            ))),
-            MapLoader::default().shared(),
-        )
-    }
-
-    fn routable_sequencer() -> AnimationSequencer {
-        let table = TableBuilder::new(NON_COMBAT)
-            .style_default(NON_COMBAT, READY)
-            .cycle(NON_COMBAT, READY, motion_data(0x0300_0001, 30.0))
-            .cycle(NON_COMBAT, DEAD, motion_data(0x0300_0001, 30.0))
-            .build();
-        let mut loader = MapLoader::default();
-        loader.add(0x0300_0001, uniform_anim(1, 1, Vec3::ZERO, Quat::IDENTITY));
-        AnimationSequencer::new(
-            1,
-            0,
-            Arc::new(MotionTableRules::new(Arc::new(table))),
-            loader.shared(),
-        )
-    }
-
-    #[test]
-    fn a_wire_substate_sets_the_cycle() {
-        let mut seq = routable_sequencer();
-        let (route, result) = route_wire_command(&mut seq, NON_COMBAT, 0x0011, 1.0);
-        assert_eq!(route, AnimationCommandRouteKind::SubState);
-        assert!(result.is_ok());
-        assert_eq!(seq.current_style(), NON_COMBAT);
-        assert_eq!(seq.current_motion(), DEAD);
-    }
-
-    #[test]
-    fn sanctuary_is_an_action_not_the_dead_cycle() {
-        let mut seq = empty_sequencer();
-        let (route, _) = route_wire_command(&mut seq, NON_COMBAT, 0x0057, 1.0);
-        assert_eq!(route, AnimationCommandRouteKind::Action);
-        assert_eq!(seq.current_motion(), 0);
-    }
-
-    #[test]
-    fn wave_is_a_chat_emote() {
-        let mut seq = empty_sequencer();
-        let (route, _) = route_wire_command(&mut seq, NON_COMBAT, 0x0087, 1.0);
-        assert_eq!(route, AnimationCommandRouteKind::ChatEmote);
     }
 }

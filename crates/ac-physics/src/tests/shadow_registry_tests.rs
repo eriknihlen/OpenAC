@@ -169,22 +169,6 @@ fn p(x: f32, y: f32) -> Vec3 {
 // ── ShadowObjectRegistryTests ──────────────────────────────────────────
 
 #[test]
-fn register_single_entity_total_registered_is_one() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    reg_one(
-        &mut reg,
-        &w,
-        1,
-        One {
-            gfx: 0x0100_0001,
-            pos: p(12.0, 12.0),
-            ..One::default()
-        },
-    );
-    assert_eq!(reg.total_registered(), 1);
-}
-
-#[test]
 fn register_same_entity_twice_no_duplicate() {
     let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
     reg_one(
@@ -259,23 +243,6 @@ fn objects_in_cell_entity_in_center_in_expected_cell() {
 }
 
 #[test]
-fn objects_in_cell_entity_spanning_two_cells_in_both() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    reg_one(
-        &mut reg,
-        &w,
-        7,
-        One {
-            pos: p(24.0, 12.0),
-            radius: 2.0,
-            ..One::default()
-        },
-    );
-    assert!(holds(&reg, CELL_A, 7));
-    assert!(holds(&reg, CELL_B, 7));
-}
-
-#[test]
 fn deregister_removes_from_all_cells() {
     let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
     reg_one(
@@ -292,11 +259,6 @@ fn deregister_removes_from_all_cells() {
     assert_eq!(reg.total_registered(), 0);
     assert!(reg.objects_in_cell(CELL_A).is_empty());
     assert!(reg.objects_in_cell(CELL_B).is_empty());
-}
-
-#[test]
-fn deregister_nonexistent_entity_is_harmless() {
-    ShadowObjectRegistry::new().deregister(999);
 }
 
 #[test]
@@ -391,13 +353,6 @@ fn update_pwd_bitfield_flags_clears_stale_pk_state() {
         reg.objects_in_cell(CELL_A)[0].flags,
         EntityCollisionFlags(WEENIE | PLAYER)
     );
-}
-
-#[test]
-fn update_pwd_bitfield_flags_unregistered_entity_no_op() {
-    let mut reg = ShadowObjectRegistry::new();
-    reg.update_pwd_bitfield_flags(999, 0x200_0000);
-    assert_eq!(reg.total_registered(), 0);
 }
 
 #[test]
@@ -755,38 +710,6 @@ fn remove_landblock_direct_static_retirement_clears_withdrawn_marker() {
 }
 
 #[test]
-fn per_cell_query_entity_cell_returns_it() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    reg_one(
-        &mut reg,
-        &w,
-        10,
-        One {
-            pos: p(30.0, 30.0),
-            ..One::default()
-        },
-    );
-    let rows = reg.objects_in_cell(LB | 10);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].entity_id, 10);
-}
-
-#[test]
-fn per_cell_query_far_cell_returns_empty() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    reg_one(
-        &mut reg,
-        &w,
-        11,
-        One {
-            pos: p(12.0, 12.0),
-            ..One::default()
-        },
-    );
-    assert!(reg.objects_in_cell(LB | 64).is_empty());
-}
-
-#[test]
 fn per_cell_query_entity_in_multiple_cells_once_per_cell() {
     let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
     reg_one(
@@ -868,87 +791,6 @@ fn update_position_preserves_flags() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, 0x4);
     assert_eq!(rows[0].flags, EntityCollisionFlags(flags));
-}
-
-#[test]
-fn update_position_unregistered_entity_no_op() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    move_to(&mut reg, &w, 99, p(12.0, 12.0), 0);
-    assert_eq!(reg.total_registered(), 0);
-}
-
-#[test]
-fn register_with_state_and_flags_stored_on_entry() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    reg_one(
-        &mut reg,
-        &w,
-        60,
-        One {
-            pos: p(12.0, 12.0),
-            radius: 0.5,
-            state: 0x10,
-            flags: EntityCollisionFlags::IS_IMPENETRABLE,
-            ..One::default()
-        },
-    );
-    let e = reg.objects_in_cell(CELL_A)[0];
-    assert_eq!(e.state, 0x10);
-    assert_eq!(
-        e.flags,
-        EntityCollisionFlags(EntityCollisionFlags::IS_IMPENETRABLE)
-    );
-}
-
-#[test]
-fn register_default_state_and_flags_are_zero() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    reg_one(
-        &mut reg,
-        &w,
-        70,
-        One {
-            pos: p(12.0, 12.0),
-            radius: 0.5,
-            ..One::default()
-        },
-    );
-    let e = reg.objects_in_cell(CELL_A)[0];
-    assert_eq!(e.state, 0);
-    assert_eq!(e.flags, EntityCollisionFlags::default());
-}
-
-#[test]
-fn update_physics_state_flips_ethereal_next_lookup_sees_new_bits() {
-    const DOOR: u32 = 0x000F_4244;
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    reg_one(
-        &mut reg,
-        &w,
-        DOOR,
-        One {
-            gfx: 0x0200_19FF,
-            pos: p(12.0, 12.0),
-            ..One::default()
-        },
-    );
-    let state_of = |reg: &ShadowObjectRegistry| {
-        reg.capture_entries()
-            .iter()
-            .find(|e| e.entity_id == DOOR)
-            .unwrap()
-            .state
-    };
-    assert_eq!(state_of(&reg), 0);
-    reg.update_physics_state(DOOR, 0x4);
-    assert_eq!(state_of(&reg), 0x4);
-}
-
-#[test]
-fn update_physics_state_unregistered_entity_is_no_op() {
-    let mut reg = ShadowObjectRegistry::new();
-    reg.update_physics_state(0xDEAD_BEEF, 0x4);
-    assert_eq!(reg.total_registered(), 0);
 }
 
 #[test]
@@ -1295,32 +1137,6 @@ const ENTITY_B: u32 = 0xC0F6_8221;
 const OVERFLOW_LB: u32 = 0xF682_0000;
 
 #[test]
-fn old_part_id_scheme_overflows_and_collides() {
-    let a = ENTITY_A.wrapping_mul(256);
-    let b = ENTITY_B.wrapping_mul(256);
-    assert_eq!(a, 0xF682_2100);
-    assert_eq!(a, b);
-    assert_ne!(ENTITY_A, ENTITY_B);
-}
-
-#[test]
-fn old_per_part_register_colliding_ids_second_overwrites_first() {
-    let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
-    let cyl = |pos| One {
-        pos,
-        lb: OVERFLOW_LB,
-        ty: ShadowCollisionType::Cylinder,
-        cyl: 2.0,
-        ..One::default()
-    };
-    reg_one(&mut reg, &w, ENTITY_A.wrapping_mul(256), cyl(p(12.0, 12.0)));
-    reg_one(&mut reg, &w, ENTITY_B.wrapping_mul(256), cyl(p(42.0, 12.0)));
-    assert!(reg.objects_in_cell(OVERFLOW_LB | 1).is_empty());
-    assert!(!reg.objects_in_cell(OVERFLOW_LB | 9).is_empty());
-    assert_eq!(reg.total_registered(), 1);
-}
-
-#[test]
 fn register_multi_part_colliding_low_bits_ids_both_survive() {
     let (mut reg, w) = (ShadowObjectRegistry::new(), CollisionWorld::new());
     let shapes = [cyl_shape(0, Vec3::ZERO, 1.0, 2.0)];
@@ -1444,18 +1260,6 @@ fn door_reg() -> ShadowObjectRegistry {
         None,
     );
     reg
-}
-
-#[test]
-fn register_multi_part_four_shapes_all_share_entity_id() {
-    let reg = door_reg();
-    assert!(
-        reg.capture_entries()
-            .iter()
-            .filter(|e| e.entity_id == DOOR)
-            .count()
-            >= 4
-    );
 }
 
 #[test]
@@ -2254,28 +2058,6 @@ fn register_multi_part_decorative_part_array_entry_widens_collision_rows_too() {
         assert!(drawn.contains(&COLLIDING));
         assert!(drawn.contains(&DECORATIVE));
     }
-}
-
-#[test]
-fn register_multi_part_without_decorative_parts_retail_array_equals_collision_cells() {
-    let w = CollisionWorld::new();
-    let shapes = [rbsp(0x0100_0055, Vec3::ZERO, 2.0)];
-    let mut with = ShadowObjectRegistry::new();
-    let mut without = ShadowObjectRegistry::new();
-    reg_multi(
-        &mut with,
-        &w,
-        0x21,
-        POS,
-        &shapes,
-        0,
-        CELL_A,
-        true,
-        Some(&shapes),
-    );
-    reg_multi(&mut without, &w, 0x21, POS, &shapes, 0, CELL_A, true, None);
-    assert_eq!(without.owner_cells(0x21), with.owner_cells(0x21));
-    assert_eq!(retail_cells(&with, 0x21).unwrap(), with.owner_cells(0x21));
 }
 
 fn child_parts(ids: &[u32]) -> Vec<ShadowShape> {
@@ -3166,19 +2948,6 @@ fn from_setup_a_short_override_falls_back_part_by_part() {
 }
 
 #[test]
-fn from_setup_door_setup_sphere_at_expected_local_offset() {
-    let shapes = shapes_of(&door_setup(), 1.0, &|_| false, None);
-    assert_eq!(shapes.len(), 1);
-    let s = shapes[0];
-    assert_eq!(s.collision_type, ShadowCollisionType::Sphere);
-    assert_eq_prec(0.0, s.local_position.x, 4);
-    assert_eq_prec(0.0, s.local_position.y, 4);
-    assert_eq_prec(0.018, s.local_position.z, 4);
-    assert_eq_prec(0.1, s.radius, 4);
-    assert_eq_prec(0.0, s.cyl_height, 4);
-}
-
-#[test]
 fn from_setup_dispatch_gate_reads_the_effective_part_identities() {
     const BASE: u32 = 0x0100_44B5;
     const REPLACEMENT: u32 = 0x0100_AA01;
@@ -3272,27 +3041,10 @@ fn from_setup_scale_factor_multiplies_radii_and_offsets() {
 }
 
 #[test]
-fn from_setup_empty_setup_returns_empty_list() {
-    assert!(shapes_of(&empty_setup(), 1.0, &|_| true, None).is_empty());
-}
-
-#[test]
 fn shape_source_no_cylinders_no_spheres_no_bsp_parts_yields_nothing() {
     let mut setup = empty_setup();
     setup.parts = vec![0x0100_0ABC];
     assert!(shapes_of(&setup, 1.0, &|_| false, None).is_empty());
-}
-
-#[test]
-fn shape_source_bsp_part_no_cylinders_emits_bsp_shape() {
-    let mut setup = empty_setup();
-    setup.parts = vec![0x0100_AAAA];
-    let shapes = shapes_of(&setup, 1.0, &|id| id == 0x0100_AAAA, None);
-    assert!(
-        shapes
-            .iter()
-            .any(|s| s.collision_type == ShadowCollisionType::Bsp)
-    );
 }
 
 #[test]

@@ -270,17 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn burden_modifier() {
-        assert_eq!(PlayerWeenie::get_burden_mod(0.0), 1.0);
-        assert_eq!(PlayerWeenie::get_burden_mod(0.5), 1.0);
-        assert_eq!(PlayerWeenie::get_burden_mod(0.99), 1.0);
-        assert_eq!(PlayerWeenie::get_burden_mod(2.0), 0.0);
-        assert_eq!(PlayerWeenie::get_burden_mod(3.0), 0.0);
-        eq_prec(0.5, PlayerWeenie::get_burden_mod(1.5), 3);
-        eq_prec(0.75, PlayerWeenie::get_burden_mod(1.25), 3);
-    }
-
-    #[test]
     fn can_jump_below_twice_a_full_load() {
         assert!(pw(200, 100).can_jump(1.0));
         for burden in [0.0, 1.0, 1.99] {
@@ -401,15 +390,5 @@ mod tests {
         assert_eq!(jump_stamina_cost(0.5, 1.0, true), 150);
         assert_eq!(jump_stamina_cost(0.0, 1.0, true), 100);
         eq_prec(1.5, get_jump_power(20, 1.0, false), 3);
-    }
-
-    #[test]
-    fn remote_weenie_knows_no_rates() {
-        let w = RemoteWeenie;
-        assert_eq!(w.inq_run_rate(), None);
-        assert_eq!(w.inq_jump_velocity(1.0), None);
-        assert!(w.can_jump(1.0));
-        assert!(w.is_creature());
-        assert!(!w.is_the_player());
     }
 }

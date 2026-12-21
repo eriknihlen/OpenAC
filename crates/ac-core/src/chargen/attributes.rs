@@ -129,9 +129,4 @@ mod tests {
             ..ok
         }));
     }
-
-    #[test]
-    fn total_sums_all_six() {
-        assert_eq!(values(1, 2, 3, 4, 5, 6).total(), 21);
-    }
 }

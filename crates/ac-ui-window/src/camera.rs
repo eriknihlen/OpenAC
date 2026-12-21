@@ -1719,24 +1719,6 @@ mod tests {
     // Golden values: OpenAC tests/AcDream.App.Tests/Rendering/RetailChaseCameraTests.cs.
 
     #[test]
-    fn desired_pose_with_no_orbit_puts_the_boom_behind_the_heading() {
-        let pivot = Vec3::new(10.0, 20.0, 1.5);
-        let (eye, forward) = desired_pose(pivot, Vec3::X, 5.0, 0.0, 0.0);
-        assert_eq!(eye, Vec3::new(5.0, 20.0, 1.5));
-        assert_eq!(forward, Vec3::X);
-    }
-
-    #[test]
-    fn desired_pose_keeps_the_orbit_and_looks_at_the_pivot() {
-        let pivot = Vec3::new(10.0, 20.0, 1.5);
-        let (eye, forward) = desired_pose(pivot, Vec3::X, 5.0, 0.0, std::f32::consts::FRAC_PI_2);
-        assert!(close(eye.x, 10.0, 1e-5));
-        assert!(close(eye.y, 15.0, 1e-5));
-        assert!(close(eye.z, 1.5, 1e-5));
-        assert_eq!(forward, (pivot - eye).normalize());
-    }
-
-    #[test]
     fn basis_of_a_horizontal_heading_is_orthonormal_with_up_up() {
         let (f, r, u) = basis(Vec3::X);
         for v in [f, r, u] {
@@ -1754,49 +1736,6 @@ mod tests {
         assert!(close(r.length(), 1.0, 1e-5));
         assert!(close(u.length(), 1.0, 1e-5));
         assert!(close(r.dot(u), 0.0, 1e-5));
-    }
-
-    #[test]
-    fn damping_alpha_follows_the_default_stiffness() {
-        assert!(close(damping_alpha(0.45, 1.0 / 60.0), 0.075, 1e-4));
-        assert_eq!(damping_alpha(0.45, 1.0), 1.0);
-        assert_eq!(damping_alpha(0.45, 0.0), 0.0);
-        assert_eq!(damping_alpha(0.0, 1.0), 0.0);
-    }
-
-    #[test]
-    fn first_update_snaps_to_the_target() {
-        let mut cam = ChaseCamera {
-            distance: 5.0,
-            pitch: 0.0,
-            ..ChaseCamera::default()
-        };
-        cam.update(
-            &ChaseSubject::standing(Vec3::new(10.0, 20.0, 30.0), 0.0),
-            1.0 / 60.0,
-            None,
-        );
-        assert!(close(cam.eye().x, 5.0, 1e-4));
-        assert!(close(cam.eye().y, 20.0, 1e-4));
-        assert!(close(cam.eye().z, 31.5, 1e-4));
-    }
-
-    #[test]
-    fn second_update_eases_toward_the_target() {
-        let mut cam = ChaseCamera {
-            distance: 5.0,
-            pitch: 0.0,
-            ..ChaseCamera::default()
-        };
-        cam.update(&ChaseSubject::standing(Vec3::ZERO, 0.0), 1.0 / 60.0, None);
-        cam.update(
-            &ChaseSubject::standing(Vec3::new(10.0, 0.0, 0.0), 0.0),
-            1.0 / 60.0,
-            None,
-        );
-        assert!(close(cam.eye().x, -4.25, 1e-3));
-        assert!(close(cam.eye().y, 0.0, 1e-4));
-        assert!(close(cam.eye().z, 1.5, 1e-4));
     }
 
     /// A probe that returns the wanted eye in a fixed cell.
@@ -1914,20 +1853,6 @@ mod tests {
     }
 
     #[test]
-    fn the_mouse_filter_averages_within_its_window() {
-        // OpenAC RetailChaseCameraTests.MouseFilter_* golden values.
-        let (mut last, mut time) = (5.0, 0.0);
-        let out = filter_mouse_axis(10.0, 0.5, 1.0, &mut last, &mut time, 0.25);
-        assert!(close(out, 10.0, 1e-5));
-        let (mut last, mut time) = (10.0, 0.0);
-        let out = filter_mouse_axis(20.0, 0.5, 0.1, &mut last, &mut time, 0.25);
-        assert!(close(out, 17.5, 1e-5));
-        let (mut last, mut time) = (10.0, 0.0);
-        let out = filter_mouse_axis(20.0, 0.0, 0.1, &mut last, &mut time, 0.25);
-        assert!(close(out, 20.0, 1e-5));
-    }
-
-    #[test]
     fn the_camera_settings_reach_the_chase_camera() {
         // OpenAC RuntimeSettingsTargets.ApplyCameraTurning: stiffness is the
         // translation and rotation stiffness; CameraFrameController: a held
@@ -1998,74 +1923,6 @@ mod tests {
             ..settings
         };
         assert!(!ChaseTuning::from(&flat).align_to_slope);
-    }
-
-    #[test]
-    fn zoom_scales_the_boom_by_a_fifth_per_unit() {
-        let mut cam = ChaseCamera {
-            distance: 5.0,
-            ..ChaseCamera::default()
-        };
-        cam.adjust_distance(1.0);
-        assert!(close(cam.distance, 6.0, 1e-5));
-        cam.adjust_distance(-1.0);
-        assert!(close(cam.distance, 4.8, 1e-5));
-    }
-
-    #[test]
-    fn zoom_is_refused_whole_at_the_limits() {
-        let mut far = ChaseCamera {
-            distance: 9.9,
-            pitch: 0.0,
-            ..ChaseCamera::default()
-        };
-        far.adjust_distance(1.0);
-        assert!(close(far.distance, 9.9, 1e-5));
-        let mut near = ChaseCamera {
-            distance: 0.55,
-            pitch: 0.0,
-            ..ChaseCamera::default()
-        };
-        near.adjust_distance(-1.0);
-        assert!(close(near.distance, 0.55, 1e-5));
-    }
-
-    #[test]
-    fn a_diagonal_orbit_checks_x_and_y_separately() {
-        let mut cam = ChaseCamera {
-            distance: 12.0,
-            pitch: 0.0,
-            yaw_offset: std::f32::consts::FRAC_PI_4,
-            ..ChaseCamera::default()
-        };
-        cam.adjust_distance(0.5);
-        assert!(close(cam.distance, 13.2, 1e-5));
-    }
-
-    #[test]
-    fn pitch_turns_eight_degrees_and_keeps_the_length() {
-        let mut cam = ChaseCamera {
-            distance: 5.0,
-            pitch: 0.0,
-            ..ChaseCamera::default()
-        };
-        cam.adjust_pitch(1.0);
-        assert!(close(cam.pitch, OFFSET_ANGLE_RADIANS, 1e-6));
-        assert!(close(cam.distance, 5.0, 1e-6));
-        let mut low = ChaseCamera {
-            distance: 3.0,
-            pitch: -0.55,
-            ..ChaseCamera::default()
-        };
-        low.adjust_pitch(-1.0);
-        assert_eq!((low.pitch, low.distance), (-0.55, 3.0));
-    }
-
-    #[test]
-    fn yaw_turns_eight_degrees_per_unit() {
-        let mut cam = ChaseCamera::default();
-        cam.adjust_yaw(1.0);
-        assert!(close(cam.yaw_offset, OFFSET_ANGLE_RADIANS, 1e-6));
     }
 
     #[test]

@@ -176,19 +176,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn low_word_classes() {
-        assert!(inbound_valid_cell_id(0x0101_0001));
-        assert!(inbound_valid_cell_id(0x0101_0040));
-        assert!(!inbound_valid_cell_id(0x0101_0041));
-        assert!(!inbound_valid_cell_id(0x0101_00FF));
-        assert!(inbound_valid_cell_id(0x0101_0100));
-        assert!(inbound_valid_cell_id(0x0101_FFFD));
-        assert!(!inbound_valid_cell_id(0x0101_FFFE));
-        assert!(inbound_valid_cell_id(0x0101_FFFF));
-        assert!(!inbound_valid_cell_id(0x0101_0000));
-    }
-
-    #[test]
     fn landblock_255_is_off_the_map_on_either_axis() {
         assert!(inbound_valid_cell_id(0xFE00_0001));
         assert!(!inbound_valid_cell_id(0xFF00_0001));
@@ -319,6 +306,7 @@ mod tests {
             (0xA9B4_FFFF, true),
             (0xA9B4_0000, false),
             (0xA9B4_0041, false),
+            (0xA9B4_00FF, false),
             (0xA9B4_FFFE, false),
         ] {
             assert_eq!(inbound_valid_cell_id(id), expected, "{id:#010X}");

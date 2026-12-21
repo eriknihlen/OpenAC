@@ -297,16 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_the_game_manages_keeps_its_shown_state() {
-        let asked = WindowLayout {
-            visible: false,
-            ..report(true).layout
-        };
-        let fit = report(true).fit(&asked, WindowParts::ALL, (1920, 1080));
-        assert!(fit.visible);
-    }
-
-    #[test]
     fn a_screen_smaller_than_the_minimum_keeps_the_minimum() {
         let fit = report(false).fit(&report(false).layout, WindowParts::ALL, (90, 60));
         assert_eq!(

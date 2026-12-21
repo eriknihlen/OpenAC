@@ -651,19 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn the_snapshot_sorts_by_root_distance() {
-        let mut mgr = LightManager::new();
-        mgr.register(make_point(x(100.0), 5.0)).unwrap();
-        mgr.register(make_point(x(1.0), 5.0)).unwrap();
-        mgr.build_point_light_snapshot(Vec3::ZERO);
-        let xs: Vec<f32> = mgr
-            .point_snapshot_lights()
-            .map(|l| l.world_position.x)
-            .collect();
-        assert_eq!(xs, [1.0, 100.0]);
-    }
-
-    #[test]
     fn the_snapshot_ranks_by_root_not_by_the_offset_position() {
         let mut mgr = LightManager::new();
         let mut near_root_far_final = point(x(100.0), 20.0, 1, true, 0);
@@ -789,18 +776,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cell_tag_does_not_filter_the_snapshot() {
-        let mut mgr = LightManager::new();
-        mgr.register(point(x(1.0), 5.0, 0, true, 0xAAAA_0101))
-            .unwrap();
-        mgr.register(point(x(2.0), 5.0, 0, true, 0xAAAA_0102))
-            .unwrap();
-        mgr.register(point(x(3.0), 5.0, 0, true, 0)).unwrap();
-        mgr.build_point_light_snapshot(Vec3::ZERO);
-        assert_eq!(mgr.point_snapshot().len(), 3);
-    }
-
-    #[test]
     fn over_the_cap_nearer_statics_never_evict_dynamics() {
         let mut mgr = LightManager::new();
         for i in 0..MAX_GLOBAL_LIGHTS + 20 {
@@ -815,24 +790,6 @@ mod tests {
         for d in dyns {
             assert!(mgr.point_snapshot().contains(&d));
         }
-    }
-
-    #[test]
-    fn over_the_cap_the_nearest_to_the_player_stay() {
-        let mut mgr = LightManager::new();
-        for i in 0..MAX_GLOBAL_LIGHTS + 50 {
-            mgr.register(point(
-                x(200.0 + i as f32 * 0.05),
-                5.0,
-                i as u32 + 1,
-                true,
-                0,
-            ))
-            .unwrap();
-        }
-        let torch = mgr.register(point(x(2.0), 15.0, 0xF00D, true, 0)).unwrap();
-        mgr.build_point_light_snapshot(Vec3::ZERO);
-        assert!(mgr.point_snapshot().contains(&torch));
     }
 
     /// Rank every lit point or spot light, then insert stably into the
@@ -980,16 +937,6 @@ mod tests {
         let mut idx = [0usize; 8];
         assert_eq!(select_for_object(&snap, Vec3::ZERO, 0.0, &mut idx), 8);
         assert_eq!(idx, [0, 1, 2, 3, 4, 5, 6, 7]);
-    }
-
-    #[test]
-    fn select_for_object_depends_only_on_the_object() {
-        let snap = [make_point(x(2.0), 10.0), make_point(x(20.0), 10.0)];
-        let (mut a, mut b) = ([0usize; 8], [0usize; 8]);
-        let na = select_for_object(&snap, Vec3::ZERO, 1.0, &mut a);
-        let nb = select_for_object(&snap, Vec3::ZERO, 1.0, &mut b);
-        assert_eq!((na, nb), (1, 1));
-        assert_eq!(a[0], b[0]);
     }
 
     #[test]

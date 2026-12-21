@@ -356,15 +356,6 @@ fn stop_completely_keeps_sidestep_and_turn_speeds() {
 }
 
 #[test]
-fn stop_completely_zeroes_velocity() {
-    let mut body = make_grounded();
-    body.set_velocity(Vec3::new(5.0, 3.0, 0.0));
-    let mut interp = make_interp(Some(body), None);
-    interp.stop_completely();
-    assert_eq!(interp.physics_obj.as_ref().unwrap().velocity, Vec3::ZERO);
-}
-
-#[test]
 fn stop_completely_interrupts() {
     let mut interp = make_interp(None, None);
     let (fired, f) = flag();

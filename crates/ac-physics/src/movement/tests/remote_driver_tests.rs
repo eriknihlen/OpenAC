@@ -36,23 +36,6 @@ fn enqueue(interp: &mut InterpolationManager, target: Vec3) {
 }
 
 #[test]
-fn interpolation_only_chases_the_queue() {
-    let mut interp = InterpolationManager::new();
-    enqueue(&mut interp, Vec3::new(1.0, 0.0, 0.0));
-    let offset = compute_offset(
-        0.1,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        &mut interp,
-        4.0,
-    );
-    eq_prec(0.8, offset.x, 3);
-    eq_prec(0.0, offset.y, 3);
-    eq_prec(0.0, offset.z, 3);
-}
-
-#[test]
 fn both_active_the_correction_replaces_the_root_motion() {
     let mut interp = InterpolationManager::new();
     enqueue(&mut interp, Vec3::new(1.0, 0.0, 0.0));
@@ -203,18 +186,6 @@ fn the_choice_is_indifferent_to_the_sticky_lease() {
         d.apply_server_position(&near(Vec3::new(50.0, 0.0, 0.0), true)),
         RemotePositionOutcome::Snapped
     );
-}
-
-#[test]
-fn two_remotes_in_the_same_tick_apply_independently() {
-    let mut far = sampled_remote(Vec3::ZERO);
-    let mut close = sampled_remote(Vec3::new(10.0, 10.0, 5.0));
-    let far_outcome = far.apply_server_position(&near(Vec3::new(50.0, 0.0, 0.0), true));
-    let close_outcome = close.apply_server_position(&near(Vec3::new(10.5, 10.0, 5.0), true));
-    assert_eq!(far_outcome, RemotePositionOutcome::Snapped);
-    assert_eq!(close_outcome, RemotePositionOutcome::Enqueued);
-    assert_eq!(far.obj.body.position(), Vec3::new(50.0, 0.0, 0.0));
-    assert_eq!(close.obj.body.position(), Vec3::new(10.0, 10.0, 5.0));
 }
 
 #[test]

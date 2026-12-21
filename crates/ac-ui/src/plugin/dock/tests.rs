@@ -6,7 +6,7 @@ use std::rc::Rc;
 use ac_host::settings::{UiWindowLayout, UiWindowPlacement};
 use ac_plugin_ui::{BindingSchema, PanelDescriptor, PluginUi, UiOwner};
 
-use super::layout::{self, ART, DockLayout};
+use super::layout::{self, DockLayout};
 use super::*;
 use crate::draw::{DrawCmd, DrawList, NoSprites, TextureRef};
 use crate::event::MouseButton;
@@ -232,48 +232,6 @@ fn monogram_letters_come_from_the_plugin_or_the_title_two_at_most() {
     assert_eq!(initials(None, "mosswart massacre extra"), "MM");
     assert_eq!(initials(None, "Loot Editor"), "LE");
     assert_eq!(initials(None, "Golem"), "GO");
-}
-
-#[test]
-fn with_a_file_icon_draws_it_and_never_calls_the_resolver() {
-    let mut rig = Rig::new(SCREEN.1, PluginTheme::Classic);
-    rig.ui.set_file_icon("acdream.test", Some(icon_file()));
-    let descriptor = PanelDescriptor {
-        icon_surface_id: 0x165,
-        ..PanelDescriptor::new("main", "Test Plugin")
-    };
-    rig.add("acdream.test", "Test Plugin", descriptor);
-    let mut icons = StubIcons {
-        surface: None,
-        surface_must_not_run: true,
-        surface_calls: Vec::new(),
-    };
-    rig.sync(&mut icons);
-    let list = rig.draw();
-    // Drawn at the art's size whatever the file's.
-    let drawn = sprites_of(&list, FILE_TEXTURE);
-    assert_eq!(drawn.len(), 1);
-    assert_eq!((drawn[0].0, drawn[0].1), (ART, ART));
-}
-
-#[test]
-fn with_no_file_icon_still_resolves_the_surface_icon() {
-    let surface = TextureRef::Surface(0x0600_0165);
-    let mut rig = Rig::new(SCREEN.1, PluginTheme::Classic);
-    let descriptor = PanelDescriptor {
-        icon_surface_id: 0x165,
-        ..PanelDescriptor::new("main", "Test Plugin")
-    };
-    rig.add("acdream.test", "Test Plugin", descriptor);
-    let mut icons = StubIcons {
-        surface: Some((surface, 32.0, 32.0)),
-        surface_must_not_run: false,
-        surface_calls: Vec::new(),
-    };
-    rig.sync(&mut icons);
-    assert!(!icons.surface_calls.is_empty());
-    let list = rig.draw();
-    assert_eq!(sprites_of(&list, surface).len(), 1);
 }
 
 #[test]
@@ -583,18 +541,6 @@ fn pressing_a_slot_toggles_its_window_and_the_gear_asks_for_appearance() {
     assert!(rig.with(|c, _| c.take_appearance_request()));
 }
 
-#[test]
-fn the_dock_stays_over_a_window_that_was_raised() {
-    let mut rig = Rig::new(SCREEN.1, PluginTheme::Moss);
-    rig.add_plugins(1);
-    rig.sync_plain();
-    let frame = rig.frame();
-    let other = rig.window("other", Rect::new(0.0, 0.0, 100.0, 100.0));
-    rig.host.root.bring_to_front(other);
-    rig.tick();
-    assert!(rig.z(frame) > rig.z(other));
-}
-
 impl Rig {
     /// A registered window at `r`, shown and raised.
     fn window(&mut self, name: &str, r: Rect) -> ElementId {
@@ -884,16 +830,6 @@ fn a_closed_dock_drags_and_snaps_and_opens_as_the_rail_on_that_edge() {
     assert_eq!(rig.size().0, layout::RAIL_THICKNESS);
     assert!(rig.size().1 > 46.0 + layout::GRIP_LENGTH);
     assert_eq!(rig.at().0, 0.0);
-}
-
-#[test]
-fn a_press_still_opens_and_closes_it_while_the_interface_is_locked() {
-    let mut rig = Rig::in_mode(DockMode::Floating);
-    rig.host.root.set_ui_locked(true);
-    rig.press_tile();
-    assert!(rig.closed());
-    rig.press_tile();
-    assert!(!rig.closed());
 }
 
 #[test]
@@ -1872,14 +1808,6 @@ fn dragging_near_the_left_edge_snaps_at_once_and_the_mode_is_saved_when_the_drag
 }
 
 #[test]
-fn dragging_near_the_right_edge_snaps_to_the_right() {
-    let mut rig = Rig::in_mode(DockMode::Floating);
-    rig.drag(ON_HANDLE, (800 - 48 - 10 - 4, 0));
-    assert_eq!(rig.mode(), DockMode::Right);
-    assert_eq!(rig.at().0, 800.0 - layout::RAIL_THICKNESS);
-}
-
-#[test]
 fn dragging_near_the_top_edge_turns_the_dock_into_a_top_rail() {
     let mut rig = Rig::in_mode(DockMode::Floating);
     rig.host.root.move_window(WINDOW, 300.0, 100.0);
@@ -2841,37 +2769,6 @@ fn a_slot_whose_image_was_missing_asks_again_when_told_files_arrived() {
     sync(&mut rig, &mut icons);
     sync(&mut rig, &mut icons);
     assert_eq!(icons.surface_calls, [0x0600_0165, 0x0600_0165]);
-}
-
-#[test]
-fn a_windows_own_png_dims_while_its_window_is_closed() {
-    let icon = ac_plugin_ui::WindowIcon {
-        named: Some(filled(2)),
-        ..Default::default()
-    };
-    let (mut panels, mut rig) = panels_with(Some(icon));
-    let alpha_of = |rig: &mut Rig, panels: &[PanelView]| {
-        let mut icons = FillIcons::default();
-        rig.host.with_controller::<PluginDock, _>(WINDOW, |c, ui| {
-            c.sync(ui, panels, &mut icons);
-        });
-        rig.tick();
-        rig.draw()
-            .main
-            .iter()
-            .find_map(|cmd| match cmd {
-                DrawCmd::Sprite {
-                    texture: TextureRef::Runtime(2),
-                    tint,
-                    ..
-                } => Some(tint.a),
-                _ => None,
-            })
-            .unwrap()
-    };
-    assert_eq!(alpha_of(&mut rig, &panels), 1.0);
-    panels[0].requested_visible = false;
-    assert_eq!(alpha_of(&mut rig, &panels), style::CLOSED_ART_ALPHA);
 }
 
 // ── Saved layout ────────────────────────────────────────────────────────

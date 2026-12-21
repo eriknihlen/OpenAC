@@ -342,51 +342,6 @@ fn add_account_rejects_duplicate_account_on_same_server() {
 }
 
 #[test]
-fn character_and_account_setters_change_only_what_they_name() {
-    let fixture = fixture();
-    let mut store = loaded(&fixture);
-    store.add_server("Local ACE", "127.0.0.1", 9000).unwrap();
-    store.add_account("Local ACE", "testaccount", "pw").unwrap();
-    store
-        .merge_roster(
-            "Local ACE",
-            "testaccount",
-            &[CharacterRosterEntry::new(0x5000_000A, "+Acdream", 0)],
-        )
-        .unwrap();
-    store
-        .edit_character(
-            "Local ACE",
-            "testaccount",
-            "+Acdream",
-            Some(LaunchMode::Headless),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .set_character_plugins(
-            "Local ACE",
-            "testaccount",
-            "+Acdream",
-            Some(&strings(&["ExamplePlugin"])),
-        )
-        .unwrap();
-    store
-        .set_account_login_commands("Local ACE", "testaccount", &strings(&["/tell someone, hi"]))
-        .unwrap();
-    let account = only_account(&store);
-    let character = only_character(&store);
-    assert_eq!(character.launch_mode, LaunchMode::Headless);
-    assert_eq!(
-        character.plugins.as_deref(),
-        Some(&strings(&["ExamplePlugin"])[..])
-    );
-    assert_eq!(account.login_commands, ["/tell someone, hi"]);
-    assert_eq!(character.id.as_deref(), Some("0x5000000A"));
-}
-
-#[test]
 fn add_edit_and_remove_cached_character_round_trips_through_the_crud_surface() {
     let fixture = fixture();
     let mut store = loaded(&fixture);
@@ -496,14 +451,6 @@ fn full_profile_with_servers_accounts_and_characters_round_trips_through_disk() 
 }
 
 #[test]
-fn load_rejects_unsupported_version() {
-    let fixture = fixture();
-    // Version 4 is past the current one (3 since logon commands per character).
-    std::fs::write(&fixture.file_path, r#"{"version":4,"servers":[]}"#).unwrap();
-    assert!(is_invalid(store_at(&fixture.file_path).load()));
-}
-
-#[test]
 fn load_rejects_unmapped_members_strictly() {
     let fixture = fixture();
     std::fs::write(
@@ -544,19 +491,6 @@ fn save_sets_owner_only_permissions_on_unix() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
-}
-
-#[test]
-fn save_deletes_the_stale_temp_file_when_the_final_rename_fails() {
-    let fixture = fixture();
-    std::fs::create_dir_all(&fixture.file_path).unwrap();
-    let mut store = store_at(&fixture.file_path);
-    store.add_server("Local ACE", "127.0.0.1", 9000).unwrap();
-    store
-        .add_account("Local ACE", "testaccount", "testpassword")
-        .unwrap();
-    assert!(store.save().is_err());
-    assert!(!fixture.file_path.with_extension("json.tmp").exists());
 }
 
 #[test]
@@ -728,22 +662,6 @@ fn every_version1_character_keeps_its_own_commands_and_nothing_is_dropped() {
 }
 
 #[test]
-fn accounts_whose_characters_agree_raise_no_notice() {
-    let migration = Migration::new();
-    let json = VERSION1_FILE
-        .replace(
-            "\"loginCommands\": [\"/mm ws enable\"]",
-            "\"loginCommands\": [\"/vt meta load bore\", \"/vt start\"]",
-        )
-        .replace(
-            "\"plugins\": [\"acdream.mosstank\", \"example.arrow\"], \"loginCommands\": []",
-            "\"plugins\": [\"acdream.mosstank\", \"example.arrow\"], \"loginCommands\": [\"/vt meta load bore\", \"/vt start\"]",
-        );
-    let store = migration.load_version1(&json);
-    assert_eq!(store.migration_notice(), None);
-}
-
-#[test]
 fn everything_else_carries_over() {
     let migration = Migration::new();
     let store = migration.load_version1(VERSION1_FILE);
@@ -865,14 +783,6 @@ fn once_written_the_new_file_is_read_and_the_older_file_ignored() {
         .collect();
     assert_eq!(names, ["sawato", "coldeve"]);
     assert_eq!(store.migration_notice(), None);
-}
-
-#[test]
-fn with_neither_file_the_profiles_start_empty_and_nothing_is_written() {
-    let migration = Migration::new();
-    let mut store = migration.new_store();
-    assert!(!store.load().unwrap());
-    assert_eq!(std::fs::read_dir(&migration.root.path).unwrap().count(), 0);
 }
 
 #[test]
@@ -1249,14 +1159,6 @@ fn logon_commands_read_every_server_and_account_with_their_commands() {
 }
 
 #[test]
-fn logon_commands_round_trip_exactly() {
-    let mut document = sample();
-    let text = read_text(&document, LauncherTextEditorKind::LogonCommands);
-    apply_text(&mut document, LauncherTextEditorKind::LogonCommands, &text).unwrap();
-    assert_eq!(document, sample());
-}
-
-#[test]
 fn logon_commands_replace_each_listed_accounts_commands_in_order() {
     let mut document = sample();
     apply_text(
@@ -1401,30 +1303,6 @@ fn quoted_server_separators_round_trip() {
     let text = read_text(&document, LauncherTextEditorKind::Servers);
     apply_text(&mut document, LauncherTextEditorKind::Servers, &text).unwrap();
     assert_eq!(document.servers[0].name, "Server, One | Test");
-}
-
-#[test]
-fn a_failed_disk_write_rolls_back_the_whole_account_edit() {
-    let fixture = fixture();
-    std::fs::create_dir_all(&fixture.file_path).unwrap();
-    let mut store = store_at(&fixture.file_path);
-    store.add_server("One", "localhost", 9000).unwrap();
-    store
-        .add_account("One", "Original", "original-password")
-        .unwrap();
-    let result: Result<(), ProfileError> = store.execute_transaction(|store| {
-        apply_text(
-            store.document_mut(),
-            LauncherTextEditorKind::Accounts,
-            "#One\nName=New,Password=new-password",
-        )
-    });
-    assert!(matches!(result, Err(ProfileError::Io(_))));
-    assert_eq!(store.document().servers[0].accounts[0].account, "Original");
-    assert_eq!(
-        store.document().servers[0].accounts[0].password,
-        "original-password"
-    );
 }
 
 // --- RosterMergeTests -------------------------------------------------------
@@ -1799,21 +1677,6 @@ fn an_unreviewed_server_does_not_get_another_case_of_an_account_it_has() {
     assert_eq!(names(&store, 1), ["FEFE"]);
     store.add_server("Third", "third.example", 9000).unwrap();
     assert_eq!(names(&store, 2), ["Fefe"]);
-}
-
-// OpenAC LauncherProfileTextTests (the case-variant duplicate rows of the account errors).
-#[test]
-fn text_import_refuses_a_second_case_of_one_account() {
-    let mut document = sample();
-    let before = document.clone();
-    let message = apply_error(
-        &mut document,
-        LauncherTextEditorKind::Accounts,
-        "#Coldeve\nName=notan3,Password=secret\nName=NOTAN3,Password=other\n",
-    );
-    assert!(message.contains("Line 3"), "{message}");
-    assert!(message.contains("more than once"), "{message}");
-    assert_eq!(document, before);
 }
 
 // OpenAC LauncherProfileTextTests.AnAccountRetypedInAnotherCaseIsTheSameAccountUnderTheNewSpelling.

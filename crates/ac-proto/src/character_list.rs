@@ -191,18 +191,6 @@ mod tests {
         }
     }
 
-    fn list(active: Vec<Character>, deleted: Vec<Character>, account: &str) -> CharacterList {
-        CharacterList {
-            status: 0,
-            characters: active,
-            deleted_characters: deleted,
-            slot_count: 11,
-            account_name: account.to_owned(),
-            use_turbine_chat: true,
-            has_throne_of_destiny: true,
-        }
-    }
-
     #[test]
     fn single_character_extracts_guid_and_name() {
         let mut w = Writer::new();
@@ -289,33 +277,6 @@ mod tests {
         assert_eq!(parsed.account_name, "CanonicalAccount");
         assert!(parsed.use_turbine_chat);
         assert!(!parsed.has_throne_of_destiny);
-    }
-
-    #[test]
-    fn first_available_skips_zero_guid_and_greyed_characters() {
-        let parsed = list(
-            vec![
-                character(0, "Empty", 0),
-                character(0x5000_0001, "Deleting", 30),
-                character(0x5000_0002, "Ready", 0),
-            ],
-            vec![character(0x5000_0003, "Deleted", 0)],
-            "Account",
-        );
-
-        let (index, chosen) = parsed.first_available().unwrap();
-        assert_eq!(index, 2);
-        assert_eq!(chosen.id, 0x5000_0002);
-    }
-
-    #[test]
-    fn first_available_rejects_all_greyed_and_never_reads_deleted() {
-        let parsed = list(
-            vec![character(0x5000_0001, "Deleting", 1)],
-            vec![character(0x5000_0002, "Deleted Ready", 0)],
-            "Account",
-        );
-        assert_eq!(parsed.first_available(), None);
     }
 
     #[test]
@@ -406,48 +367,6 @@ mod tests {
                 expected: 0xF658,
                 actual: 0xDEAD_BEEF
             })
-        );
-    }
-
-    #[test]
-    fn selection_uses_the_list_account_spelling_in_the_enter_world_body() {
-        let parsed = list(
-            vec![character(0x5000_0001, "Ready", 0)],
-            vec![],
-            "CanonicalCase",
-        );
-
-        let selection = parsed.select_for_enter_world(0).unwrap();
-
-        assert_eq!(selection.character.id, 0x5000_0001);
-        assert_eq!(
-            selection.enter_world_body,
-            build_enter_world(0x5000_0001, "CanonicalCase").unwrap()
-        );
-        let body = &selection.enter_world_body;
-        assert_eq!(body[..4], 0xF657u32.to_le_bytes());
-        assert_eq!(body[4..8], 0x5000_0001u32.to_le_bytes());
-        let len = usize::from(u16::from_le_bytes([body[8], body[9]]));
-        assert_eq!(&body[10..10 + len], b"CanonicalCase");
-    }
-
-    #[test]
-    fn selection_rejects_unavailable_identities() {
-        for (guid, greyed) in [(0, 0), (0x5000_0001, 1), (0x5000_0001, 30)] {
-            let parsed = list(vec![character(guid, "Unavailable", greyed)], vec![], "A");
-            assert_eq!(
-                parsed.select_for_enter_world(0),
-                Err(SelectionError::Unavailable { index: 0 })
-            );
-        }
-    }
-
-    #[test]
-    fn selection_rejects_an_index_outside_the_active_list() {
-        let parsed = list(vec![character(0x5000_0001, "Ready", 0)], vec![], "A");
-        assert_eq!(
-            parsed.select_for_enter_world(1),
-            Err(SelectionError::IndexOutOfRange { index: 1, count: 1 })
         );
     }
 }

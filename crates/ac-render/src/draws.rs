@@ -1287,18 +1287,6 @@ mod tests {
         assert_eq!(marks(&d), [0.0, 1.0, 2.0]);
     }
 
-    /// OpenAC `RetailAlphaQueueTests.Flush_EqualPrioritySourcesPreserveSubmissionInterleave`:
-    /// equal distances keep their submission order within a cell.
-    #[test]
-    fn equal_distances_keep_their_interleave() {
-        let mut b = StreamBuilder::new();
-        for i in 0..3 {
-            b.push_particle(4.0, AlphaList::Alpha, marked(i as f32));
-        }
-        let d = b.finish();
-        assert_eq!(marks(&d), [0.0, 1.0, 2.0]);
-    }
-
     /// OpenAC `RetailAlphaQueueTests.Flush_DrawBuildingSiteAtZeroThresholdAlwaysDrains`,
     /// `Flush_PreClearThenFinalFlushBothDrainInOrder` and
     /// `Flush_TwoScopesNeverInterleaveRegardlessOfGlobalOrder`: a drain

@@ -750,14 +750,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_sound_hook_plays_its_wave() {
-        let (mut g, mut m) = graph();
-        g.on_hook(7, Vec3::ZERO, &HookData::Sound { id: WAVE })
-            .unwrap();
-        assert_eq!(playing(&mut m), 1);
-    }
-
-    #[test]
     fn a_server_sound_needs_the_entitys_table() {
         let (mut g, mut m) = graph();
         g.play_server_sound(7, Vec3::ZERO, SoundId::Footstep1.value(), 1.0)

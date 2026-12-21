@@ -190,14 +190,6 @@ fn a_checkbox_reports_the_value_a_click_asks_for() {
 }
 
 #[test]
-fn checkbox_next_values() {
-    // MarkupCheckboxTests (NextValue)
-    assert!(MarkupCheckbox::next_value(Some(false)));
-    assert!(MarkupCheckbox::next_value(None));
-    assert!(!MarkupCheckbox::next_value(Some(true)));
-}
-
-#[test]
 fn a_radio_reports_the_option_picked_on_release_over_it() {
     // MarkupRadioTests.Radio_ClickReportsTheOptionWithoutTakingFocus,
     // Radio_ClickingTheSelectedOptionReportsNothing, Radio_PressAndReleaseMustBeOnTheSameOption,

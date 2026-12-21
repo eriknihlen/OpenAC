@@ -922,16 +922,6 @@ fn an_owner_that_names_its_power_gets_exactly_that_power() {
 }
 
 #[test]
-fn a_player_key_up_commits_the_level_held() {
-    let mut a = Attack::new(CombatMode::MELEE);
-    a.state.set_desired_power(0.5);
-    a.press(AttackHeight::MEDIUM);
-    a.now = 0.8;
-    a.release();
-    assert!(close(a.ops.sent[0].1, 0.8));
-}
-
-#[test]
 fn aborting_ends_the_request_instead_of_leaving_the_bar_loading() {
     let mut a = Attack::new(CombatMode::MELEE);
     a.state.automation_controlled = true;

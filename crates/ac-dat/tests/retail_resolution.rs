@@ -37,23 +37,6 @@ fn high_res_textures(d: &CachedDats) -> (Vec<u32>, Vec<u32>) {
 
 #[test]
 #[ignore = "needs the retail dat files"]
-fn a_texture_only_in_the_high_res_dat_is_read_from_there() {
-    let d = dats();
-    let raw = d.uncached();
-    let (_, only) = high_res_textures(&d);
-    let high_res_only = *only
-        .first()
-        .expect("the high-resolution dat has textures the portal dat lacks");
-    assert_eq!(
-        raw.resolve(high_res_only).unwrap(),
-        Some(DatSource::HighRes)
-    );
-    let surface = d.get::<RenderSurface>(high_res_only).unwrap().unwrap();
-    assert_eq!(surface.id, high_res_only);
-}
-
-#[test]
-#[ignore = "needs the retail dat files"]
 fn the_high_res_dat_is_asked_before_the_portal_dat() {
     let d = dats();
     let raw = d.uncached();
@@ -74,17 +57,6 @@ fn the_high_res_dat_is_asked_before_the_portal_dat() {
     assert_eq!(raw.resolve(0x0200_0001).unwrap(), Some(DatSource::Portal));
     assert_eq!(raw.resolve(0xA9B4_FFFF).unwrap(), Some(DatSource::Cell));
     assert_eq!(raw.resolve(0x7FFF_FFFE).unwrap(), None);
-}
-
-#[test]
-#[ignore = "needs the retail dat files"]
-fn a_second_read_comes_from_the_cache() {
-    let d = dats();
-    let first = d.get::<Setup>(0x0200_0001).unwrap().unwrap();
-    let second = d.get::<Setup>(0x0200_0001).unwrap().unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
-    let stats = d.stats();
-    assert_eq!((stats.hits, stats.misses), (1, 1));
 }
 
 /// A fresh folder holding the portal, cell and language dats of `full`

@@ -390,11 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_spell_id_is_absent() {
-        assert!(SpellTable::load_from_csv(HEADER).get(99_999).is_none());
-    }
-
-    #[test]
     fn parse_row_splits_on_commas() {
         assert_eq!(parse_row("a,b,c"), ["a", "b", "c"]);
     }

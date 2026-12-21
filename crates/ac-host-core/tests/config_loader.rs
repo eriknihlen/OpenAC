@@ -65,30 +65,14 @@ fn valid_character_options_block_parses_exact_declared_names() {
 
 #[test]
 fn unknown_option_name_fails_load_naming_the_offending_key() {
-    let message = invalid_message(load(&with_bot(
-        r#""characterOptions":{"NotARealOption":true}"#,
-    )));
-    assert!(message.contains("NotARealOption"));
-}
-
-#[test]
-fn presentation_only_tier_three_option_name_fails_load() {
-    let message = invalid_message(load(&with_bot(r#""characterOptions":{"ShowHelm":true}"#)));
-    assert!(message.contains("ShowHelm"));
-}
-
-#[test]
-fn numeric_key_fails_load_instead_of_aliasing_into_an_allowed_id() {
-    let message = invalid_message(load(&with_bot(r#""characterOptions":{"15":true}"#)));
-    assert!(message.contains("15"));
-}
-
-#[test]
-fn comma_combined_key_fails_load_instead_of_or_combining_into_an_allowed_id() {
-    let message = invalid_message(load(&with_bot(
-        r#""characterOptions":{"ToggleRun,AutoTarget":true}"#,
-    )));
-    assert!(message.contains("ToggleRun,AutoTarget"));
+    // A presentation-only option, a numeric key and a comma-combined key are
+    // unknown names too: none of them aliases into an allowed option.
+    for key in ["NotARealOption", "ShowHelm", "15", "ToggleRun,AutoTarget"] {
+        let message = invalid_message(load(&with_bot(&format!(
+            r#""characterOptions":{{"{key}":true}}"#
+        ))));
+        assert!(message.contains(key), "{key}: {message}");
+    }
 }
 
 #[test]
@@ -106,12 +90,6 @@ fn non_bool_value_fails_load() {
         r#""characterOptions":{"IgnoreAllegianceRequests":"yes"}"#,
     ));
     assert!(result.is_err());
-}
-
-#[test]
-fn absent_character_options_block_is_a_no_op() {
-    let config = load(&configuration_with(&[session("bot", "BOT_PASSWORD", None)])).unwrap();
-    assert!(single(&config).character_options.is_none());
 }
 
 #[test]
@@ -205,49 +183,38 @@ fn presence_aware_validation_keeps_unmapped_member_rejection() {
 }
 
 #[test]
-fn presence_aware_validation_keeps_typed_value_rejection() {
-    let json = PROBE.replace("\"mode\": \"probe\"", "\"mode\": { \"value\": \"probe\" }");
-    assert!(is_json_error(&load(&json)));
-}
-
-#[test]
 fn probe_session_declaring_character_fails_load_naming_the_field() {
-    let json = PROBE.replace(
-        "\"mode\": \"probe\",",
-        "\"mode\": \"probe\", \"character\": { \"index\": 0 },",
-    );
-    let message = invalid_message(load(&json));
-    assert!(message.contains("probe"));
-    assert!(message.contains("character"));
-}
-
-#[test]
-fn probe_session_declaring_policy_fails_load_naming_the_field() {
-    let json = PROBE.replace(
-        "\"mode\": \"probe\",",
-        "\"mode\": \"probe\", \"policy\": { \"id\": \"idle\" },",
-    );
-    let message = invalid_message(load(&json));
-    assert!(message.contains("probe"));
-    assert!(message.contains("policy"));
+    for (field, declared) in [
+        ("character", "\"character\": { \"index\": 0 },"),
+        ("policy", "\"policy\": { \"id\": \"idle\" },"),
+    ] {
+        let json = PROBE.replace(
+            "\"mode\": \"probe\",",
+            &format!("\"mode\": \"probe\", {declared}"),
+        );
+        let message = invalid_message(load(&json));
+        assert!(message.contains("probe"), "{field}: {message}");
+        assert!(message.contains(field), "{field}: {message}");
+    }
 }
 
 #[test]
 fn play_session_missing_character_still_fails_load() {
-    let json = r#"{"version":1,"sessions":[{"id":"play-missing-character",
+    let missing_character = r#"{"version":1,"sessions":[{"id":"play-missing-character",
         "endpoint":{"host":"127.0.0.1","port":9000},"account":"account",
         "policy":{"id":"idle"},
         "credential":{"provider":"environment","reference":"PLAY_PASSWORD"}}]}"#;
-    assert!(invalid_message(load(json)).contains("requires a character selector"));
-}
-
-#[test]
-fn play_session_missing_policy_still_fails_load() {
-    let json = r#"{"version":1,"sessions":[{"id":"play-missing-policy",
+    let missing_policy = r#"{"version":1,"sessions":[{"id":"play-missing-policy",
         "endpoint":{"host":"127.0.0.1","port":9000},"account":"account",
         "character":{"index":0},
         "credential":{"provider":"environment","reference":"PLAY_PASSWORD"}}]}"#;
-    assert!(invalid_message(load(json)).contains("requires a non-empty policy id"));
+    for (json, expected) in [
+        (missing_character, "requires a character selector"),
+        (missing_policy, "requires a non-empty policy id"),
+    ] {
+        let message = invalid_message(load(json));
+        assert!(message.contains(expected), "{expected}: {message}");
+    }
 }
 
 #[test]
@@ -329,15 +296,6 @@ fn policy_role_and_enum_names_ignore_case() {
 // --- pluginTags and pluginSettings (inert until plugins arrive) -------------
 
 #[test]
-fn plugin_tags_parse_and_round_trip() {
-    let config = load(&with_bot(r#""pluginTags":["tank","group-a"]"#)).unwrap();
-    assert_eq!(
-        single(&config).plugin_tags.as_deref(),
-        Some(&["tank".to_owned(), "group-a".to_owned()][..])
-    );
-}
-
-#[test]
 fn a_blank_plugin_tag_is_rejected() {
     invalid_message(load(&with_bot(r#""pluginTags":["tank"," "]"#)));
 }
@@ -370,18 +328,6 @@ fn plugin_settings_with_all_six_keys_parses_and_round_trips() {
 }
 
 #[test]
-fn plugin_settings_with_some_keys_missing_parses_the_ones_present() {
-    let config = load(&with_bot(
-        r#""pluginSettings":{"edwards.tank":{"startMacro":"true"}}"#,
-    ))
-    .unwrap();
-    let by_plugin = single(&config).plugin_settings.as_ref().unwrap();
-    assert_eq!(by_plugin.len(), 1);
-    let only = &by_plugin["edwards.tank"];
-    assert_eq!(only.keys().collect::<Vec<_>>(), ["startMacro"]);
-}
-
-#[test]
 fn plugin_settings_with_two_plugins_sharing_a_key_name_parses_each_separately() {
     let config = load(&with_bot(
         r#""pluginSettings":{
@@ -394,20 +340,6 @@ fn plugin_settings_with_two_plugins_sharing_a_key_name_parses_each_separately() 
     assert_eq!(by_plugin.len(), 2);
     assert_eq!(by_plugin["edwards.tank"]["startMacro"], "true");
     assert_eq!(by_plugin["acdream.other"]["startMacro"], "false");
-}
-
-#[test]
-fn absent_plugin_settings_block_parses_as_none() {
-    let config = load(&configuration_with(&[session("bot", "BOT_PASSWORD", None)])).unwrap();
-    assert!(single(&config).plugin_settings.is_none());
-}
-
-#[test]
-fn misspelled_plugin_settings_property_name_fails_load() {
-    let result = load(&with_bot(
-        r#""pluginSetting":{"edwards.tank":{"startMacro":"true"}}"#,
-    ));
-    assert!(is_json_error(&result));
 }
 
 #[test]
@@ -530,6 +462,9 @@ fn absent_launch_contract_fields_fall_back_to_pinned_defaults() {
     assert!(session.login_commands.is_none());
     assert_eq!(session.login_command_delay_ms, 500);
     assert!(session.status_file.is_none());
+    assert!(session.character_options.is_none());
+    assert!(session.plugin_settings.is_none());
+    assert_eq!(session.remote, None);
 }
 
 #[test]
@@ -576,23 +511,6 @@ fn document_sample_from_building_and_running_loads() {
     assert_eq!(session.id, "bot-1");
     assert_eq!(session.account, "youraccount");
     assert_eq!(session.credential.reference, "ACDREAM_BOT_PASSWORD");
-}
-
-#[test]
-fn documented_plugin_fragments_load() {
-    let config = load(&with_bot(
-        r#""pluginTags": ["tank", "group-a"],
-        "pluginSettings": {
-          "acdream.example": { "startMacro": "true", "profile": "tank" }
-        }"#,
-    ))
-    .unwrap();
-    let session = single(&config);
-    assert_eq!(session.plugin_tags.as_ref().unwrap().len(), 2);
-    assert_eq!(
-        session.plugin_settings.as_ref().unwrap()["acdream.example"]["profile"],
-        "tank"
-    );
 }
 
 #[test]
@@ -795,12 +713,6 @@ fn a_remote_block_can_be_kept_but_switched_off() {
     assert!(is_json_error(&load(&with_bot(
         r#""remote":{"url":"wss://relay.example/ws","enabled":"yes","credential":{"provider":"file","reference":"t"}}"#,
     ))));
-}
-
-#[test]
-fn a_session_without_a_remote_block_has_no_remote() {
-    let config = load(&with_bot(r#""pluginTags":["a"]"#)).unwrap();
-    assert_eq!(single(&config).remote, None);
 }
 
 #[test]

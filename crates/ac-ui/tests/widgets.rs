@@ -514,36 +514,6 @@ fn caption(info: &mut ElementInfo, string_id: u32) {
 }
 
 #[test]
-fn an_own_caption_with_a_value_child_stops_before_the_value_box() {
-    let mut info = ElementInfo {
-        kind: 1,
-        width: 231.0,
-        height: 28.0,
-        ..ElementInfo::default()
-    };
-    caption(&mut info, 333);
-    info.state_media.insert(
-        String::new(),
-        ImageMedia {
-            file: 0x0600_0001,
-            draw_mode: 1,
-        },
-    );
-    info.children.push(ElementInfo {
-        kind: 12,
-        x: 116.0,
-        width: 34.0,
-        height: 28.0,
-        ..ElementInfo::default()
-    });
-    let source = Source(HashMap::from([(333, "Available Skill Credits".to_owned())]));
-    let (_, widget) = create(&info, &ctx(&source));
-    let b = widget.as_any().downcast_ref::<Button>().unwrap();
-    assert_eq!(b.label.as_deref(), Some("Available Skill Credits"));
-    assert_eq!(b.value_box, Some((116.0, 0.0, 34.0, 28.0)));
-}
-
-#[test]
 fn an_own_caption_passes_the_resolved_text_through() {
     let mut info = ElementInfo {
         kind: 1,

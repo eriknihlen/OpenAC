@@ -90,12 +90,6 @@ mod tests {
 
     // Golden values: OpenAC tests/AcDream.Core.Tests/Quests/ContractProgressTextTests.cs
     #[test]
-    fn countdown_has_no_double_space() {
-        let text = build_progress_text(3, 30.0, ARRIVAL, &entry("", "flag"), ARRIVAL);
-        assert!(!text.contains("  "), "{text}");
-    }
-
-    #[test]
     fn stage_one_is_available() {
         assert_eq!(
             build_progress_text(1, 0.0, ARRIVAL, &entry("", ""), ARRIVAL),

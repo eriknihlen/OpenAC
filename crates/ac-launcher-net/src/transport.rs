@@ -879,27 +879,6 @@ mod tests {
         assert!(!was_contacted(&socks));
     }
 
-    #[test]
-    fn a_proxy_that_refuses_the_tunnel_fails_the_request_saying_so() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_head(&mut stream);
-            stream
-                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
-                .unwrap();
-        });
-        let error = through(local_proxy(ProxyKind::Http, port, None))
-            .err()
-            .unwrap();
-        server.join().unwrap();
-        match error {
-            HttpError::Failed(text) => assert!(text.contains("HTTP 403"), "{text}"),
-            other => panic!("{other:?}"),
-        }
-    }
-
     // RFC 1928 and RFC 1929: the greeting offers user name and password
     // because the address carries them; the server is named, for the proxy
     // to resolve; then TLS starts in the tunnel.

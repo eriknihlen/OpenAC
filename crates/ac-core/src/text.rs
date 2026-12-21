@@ -284,8 +284,9 @@ mod tests {
     // (RetailDurationText cases).
     #[test]
     fn duration_formats_largest_unit_first_and_always_shows_seconds() {
-        let cases: [(f64, &str); 8] = [
+        let cases: [(f64, &str); 9] = [
             (0.0, "0s"),
+            (30.0, "30s"), // DeltaTimeHasNoTrailingSpace
             (45.0, "45s"),
             (60.0, "1m 0s"),
             (3600.0, "1h 0s"),
@@ -297,12 +298,6 @@ mod tests {
         for (seconds, expected) in cases {
             assert_eq!(format_duration(seconds), expected, "{seconds}");
         }
-    }
-
-    // OpenAC ContractProgressTextTests.DeltaTimeHasNoTrailingSpace.
-    #[test]
-    fn duration_has_no_trailing_space() {
-        assert_eq!(format_duration(30.0), "30s");
     }
 
     // OpenAC ContractProgressTextTests.DeltaTimeTruncatesTowardZeroLikeRetailsFtol.

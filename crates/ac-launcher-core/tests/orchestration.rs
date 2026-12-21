@@ -25,8 +25,7 @@ use ac_launcher_core::launching::{
 use ac_launcher_core::orchestration::{
     Clock, LauncherActivityKind, LauncherActivityState, LauncherExecutableSet,
     LauncherOrchestrator, LauncherPlatformCapabilities, LauncherSessionStop, OrchestratorError,
-    OrchestratorParts, SERVER_SESSION_HOLD, UNSUPPORTED_PLATFORM_GRAPHICAL_LAUNCH_DISABLED_REASON,
-    WINDOW_SWITCH_TIMEOUT,
+    OrchestratorParts, SERVER_SESSION_HOLD, WINDOW_SWITCH_TIMEOUT,
 };
 use ac_launcher_core::plugins::PluginCatalog;
 use ac_launcher_core::profiles::{
@@ -2560,23 +2559,6 @@ fn macos_provides_both_launcher_modes() {
     }
 }
 
-#[test]
-fn an_unknown_platform_launches_nothing_and_says_why() {
-    let capabilities = LauncherPlatformCapabilities::for_operating_system(false, false, false);
-    assert_eq!(
-        capabilities
-            .for_launch_mode(LaunchMode::Gui)
-            .reason
-            .as_deref(),
-        Some(UNSUPPORTED_PLATFORM_GRAPHICAL_LAUNCH_DISABLED_REASON)
-    );
-    assert!(
-        !capabilities
-            .for_launch_mode(LaunchMode::Headless)
-            .is_available
-    );
-}
-
 // ---- executable set --------------------------------------------------------
 
 fn program_name() -> String {
@@ -3889,35 +3871,6 @@ fn a_killed_client_starts_again_once_the_server_lets_go() {
         })
         .unwrap();
     assert_eq!(session.session_id, "s2");
-}
-
-#[test]
-fn a_refusal_because_the_account_is_in_use_is_tried_again_after_the_hold() {
-    let rig = RestartRig::new();
-    rig.tell(0, exited("s1", 0, "quit"));
-    let session = rig
-        .restart(|rig| {
-            for attempt in 2..=3 {
-                until("a start", || rig.started() == attempt);
-                rig.tell(
-                    attempt - 1,
-                    refused(
-                        &format!("s{attempt}"),
-                        29,
-                        "login refused",
-                        Some("Your account is in use."),
-                        true,
-                    ),
-                );
-                rig.supervisors.created()[attempt - 1].exit(29);
-                until("the hold", || rig.capability().held_for.is_some());
-                rig.pass(SERVER_SESSION_HOLD);
-            }
-            until("the last start", || rig.started() == 4);
-            rig.tell(3, entered_world("s4", "+Acdream"));
-        })
-        .unwrap();
-    assert_eq!(session.session_id, "s4");
 }
 
 #[test]

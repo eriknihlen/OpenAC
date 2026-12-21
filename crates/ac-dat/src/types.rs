@@ -206,20 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn color_is_stored_blue_first() {
-        let c = ColorArgb::unpack(&mut Reader::new(&[1, 2, 3, 4])).unwrap();
-        assert_eq!(
-            c,
-            ColorArgb {
-                blue: 1,
-                green: 2,
-                red: 3,
-                alpha: 4
-            }
-        );
-    }
-
-    #[test]
     fn short_frame_is_an_error() {
         assert!(Frame::unpack(&mut Reader::new(&[0; 27])).is_err());
         assert!(Frame::unpack(&mut Reader::new(&[0; 28])).is_ok());

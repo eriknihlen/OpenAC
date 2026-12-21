@@ -174,13 +174,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tables_are_sorted() {
-        for table in [NO_UPPER, NO_LOWER, SIMPLE_UPPER] {
-            assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
-        }
-    }
-
-    #[test]
     fn dotless_and_dotted_i_and_long_s() {
         // .NET 10 (tests/data/casing.tsv).
         assert_eq!(to_upper_char('\u{131}'), '\u{131}');

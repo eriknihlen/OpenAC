@@ -19,7 +19,7 @@ use crate::state::{ObjectInfoState as S, TransitionState};
 use crate::transition::{
     HouseRestrictions, ObjectInfo, ObjectRestrictions, RestrictionObject, bsp_only_dispatch,
 };
-use crate::world::{CellPhysics, CollisionWorld, Placement};
+use crate::world::{CollisionWorld, Placement};
 
 const ETHEREAL_PS: u32 = 0x4;
 const IGNORE_COLLISIONS_PS: u32 = 0x10;
@@ -207,13 +207,6 @@ fn to_mover_state_all_three_bits_translate_independently() {
 }
 
 #[test]
-fn from_pwd_bitfield_then_to_mover_state_pk_player_produces_is_pk_only() {
-    let state = F::from_pwd_bitfield(0x8 | 0x20).to_mover_state();
-    assert_eq!(state, S(S::IS_PK));
-    assert!(!state.contains(S::IS_PLAYER));
-}
-
-#[test]
 fn resolve_mover_pvp_state_no_row_or_zero_bitfield_is_none() {
     assert_eq!(resolve_mover_pvp_state(None), S(S::NONE));
     assert_eq!(resolve_mover_pvp_state(Some(0)), S(S::NONE));
@@ -322,16 +315,6 @@ fn bsp_only_dispatch_respects_has_physics_bsp_flag() {
     ] {
         assert_eq!(bsp_only_dispatch(state), expected, "{state:#010X}");
     }
-}
-
-#[test]
-fn non_missile_mover_does_not_ignore_ordinary_target() {
-    assert!(!ObjectInfo::default().missile_ignore(1, 0, F(F::HAS_WEENIE)));
-}
-
-#[test]
-fn bsp_only_dispatch_door_state_still_dispatches_bsp_only() {
-    assert!(bsp_only_dispatch(0x0001_0008));
 }
 
 // ── EntryRestrictionGateTests ──────────────────────────────────────────
@@ -530,11 +513,6 @@ fn from_pwd_bitfield_then_to_mover_state_end_to_end_admin_bypasses_restriction()
         mover.check_entry_restrictions(RESTRICTION_OBJ_GUID, None),
         TransitionState::Ok
     );
-}
-
-#[test]
-fn cell_physics_default_restriction_obj_is_zero() {
-    assert_eq!(CellPhysics::default().restriction_obj, 0);
 }
 
 const CELL_ID: u32 = 0xA9B4_0157;

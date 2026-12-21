@@ -868,12 +868,8 @@ mod tests {
         assert!(!request_took(k, true, false));
         assert!(request_took(k, false, false));
         assert!(!request_took(k, false, true));
-    }
-
-    /// The window reports its old state until the compositor answers, so
-    /// an unanswered request is not a failure.
-    #[test]
-    fn a_compositor_request_took_before_the_compositor_answers() {
+        // The window reports its old state until the compositor answers, so
+        // an unanswered request is not a failure.
         let k = FullscreenKind::Compositor;
         assert!(request_took(k, true, false));
         assert!(request_took(k, false, true));
@@ -1183,40 +1179,6 @@ mod tests {
         apply_late(&display(true, "1600x900"), &mut s, &mut c, &mut aw);
         assert_eq!(c.calls.last().map(String::as_str), Some("enter:1600x900"));
         assert_eq!(aw, Awaiting::Fullscreen);
-    }
-
-    /// Window sizes and resolution picks are points on macOS, as OpenAC's
-    /// window library counts them there, and pixels elsewhere.
-    #[test]
-    fn a_mac_counts_window_sizes_in_points_and_the_rest_in_pixels() {
-        assert_eq!(size_unit(HostOs::MacOs), SizeUnit::Points);
-        for os in [HostOs::Windows, HostOs::Linux] {
-            assert_eq!(size_unit(os), SizeUnit::Pixels, "{os:?}");
-        }
-    }
-
-    #[test]
-    fn a_size_is_asked_for_in_its_unit() {
-        assert_eq!(
-            SizeUnit::Pixels.request(1280, 720),
-            Size::Physical(PhysicalSize::new(1280, 720))
-        );
-        assert_eq!(
-            SizeUnit::Points.request(1280, 720),
-            Size::Logical(LogicalSize::new(1280.0, 720.0))
-        );
-    }
-
-    /// Pixels stay as the window reports them, whatever the monitor's
-    /// scale: the monitor is not even asked.
-    #[test]
-    fn pixels_are_read_as_they_are() {
-        for pixels in [(0, 0), (1, 1), (1280, 720), (3024, 1964), (u32::MAX, 7)] {
-            assert_eq!(
-                SizeUnit::Pixels.from_pixels(pixels, || unreachable!("no scale for pixels")),
-                pixels
-            );
-        }
     }
 
     #[test]

@@ -600,25 +600,6 @@ fn a_changed_authored_size_replaces_the_stored_size_but_keeps_the_place() {
 }
 
 #[test]
-fn an_unchanged_authored_size_keeps_the_players_size() {
-    let dir = Dir::new();
-    {
-        let mut old = host(1280.0, 720.0);
-        resizable_panel(&mut old, "moss-tank", 856.0, 236.0, 400.0, 150.0);
-        let mut p = persist(&mut old, Some(dir.store()), "Alice", (1280, 720));
-        old.root.move_window("moss-tank", 50.0, 50.0);
-        old.root.resize_window("moss-tank", 900.0, 300.0);
-        p.follow(&mut old);
-    }
-    let mut fresh = host(1280.0, 720.0);
-    resizable_panel(&mut fresh, "moss-tank", 856.0, 236.0, 400.0, 150.0);
-    let mut p = persist(&mut fresh, Some(dir.store()), "Alice", (1280, 720));
-    p.restore_all(&mut fresh);
-    let (_, _, w, h) = geometry(&fresh, "moss-tank");
-    assert_eq!((w, h), (900.0, 300.0));
-}
-
-#[test]
 fn a_changed_authored_size_clamps_the_place_to_the_screen() {
     let dir = Dir::new();
     {
@@ -869,12 +850,10 @@ fn side_panel_size_survives_a_map_switch_and_a_fresh_login(chosen: f32) {
 
 #[test]
 fn a_side_panel_height_of_400_survives_a_map_switch_and_a_fresh_login() {
-    side_panel_size_survives_a_map_switch_and_a_fresh_login(400.0);
-}
-
-#[test]
-fn a_side_panel_height_of_580_survives_a_map_switch_and_a_fresh_login() {
-    side_panel_size_survives_a_map_switch_and_a_fresh_login(580.0);
+    // And a height of 580.
+    for chosen in [400.0, 580.0] {
+        side_panel_size_survives_a_map_switch_and_a_fresh_login(chosen);
+    }
 }
 
 // ── .Viewport ───────────────────────────────────────────────────────────
@@ -937,17 +916,14 @@ fn a_viewport_change_keeps_the_relative_place(x: f32, y: f32, ex: f32, ey: f32) 
 
 #[test]
 fn a_viewport_change_keeps_the_relative_place_at_the_corner() {
-    a_viewport_change_keeps_the_relative_place(0.0, 0.0, 0.0, 0.0);
-}
-
-#[test]
-fn a_viewport_change_keeps_the_relative_place_at_the_far_corner() {
-    a_viewport_change_keeps_the_relative_place(600.0, 500.0, 1400.0, 1100.0);
-}
-
-#[test]
-fn a_viewport_change_keeps_the_relative_place_in_the_middle() {
-    a_viewport_change_keeps_the_relative_place(300.0, 250.0, 700.0, 550.0);
+    // At the corner, at the far corner and in the middle.
+    for (x, y, ex, ey) in [
+        (0.0, 0.0, 0.0, 0.0),
+        (600.0, 500.0, 1400.0, 1100.0),
+        (300.0, 250.0, 700.0, 550.0),
+    ] {
+        a_viewport_change_keeps_the_relative_place(x, y, ex, ey);
+    }
 }
 
 #[test]

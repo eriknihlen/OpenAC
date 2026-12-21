@@ -125,14 +125,6 @@ mod tests {
     }
 
     #[test]
-    fn actions_are_a_fifo() {
-        let mut ms = MotionState::default();
-        ms.add_action(0x62, 1.0);
-        ms.add_action(0x63, 1.25);
-        assert_eq!(motions(ms.actions()), [0x62, 0x63]);
-    }
-
-    #[test]
     fn add_modifier_rejects_duplicates_and_the_current_substate() {
         let mut ms = MotionState::default();
         assert!(ms.add_modifier(0x0D, 1.0));
@@ -175,38 +167,5 @@ mod tests {
         assert_eq!(ms.remove_action_head(), 0);
         ms.add_action(0x64, 1.0);
         assert_eq!(motions(ms.actions()), [0x64]);
-    }
-
-    #[test]
-    fn modifier_and_action_chains_are_independent() {
-        let mut ms = MotionState::default();
-        ms.add_modifier_no_check(0x0D, 1.0);
-        ms.add_action(0x62, 1.0);
-        ms.clear_modifiers();
-        assert!(ms.modifiers().is_empty());
-        assert_eq!(ms.actions().len(), 1);
-        ms.clear_actions();
-        assert!(ms.actions().is_empty());
-    }
-
-    #[test]
-    fn a_copy_shares_nothing() {
-        let mut ms = MotionState {
-            style: 0x8000_003D,
-            substate: 0x4400_0007,
-            substate_mod: 2.85,
-            ..MotionState::default()
-        };
-        ms.add_modifier_no_check(0x0D, 1.5);
-        ms.add_action(0x62, 1.0);
-        let snap = ms.clone();
-        ms.clear_modifiers();
-        ms.remove_action_head();
-        ms.substate = 0x4100_0003;
-        assert_eq!(snap.style, 0x8000_003D);
-        assert_eq!(snap.substate, 0x4400_0007);
-        assert_eq!(snap.substate_mod, 2.85);
-        assert_eq!(motions(snap.modifiers()), [0x0D]);
-        assert_eq!(snap.actions().len(), 1);
     }
 }

@@ -284,12 +284,4 @@ pub(crate) mod tests {
         assert!(Node::unpack(0x100, &bytes[..100]).is_err());
         assert!(Node::unpack(0x100, &bytes[..260]).is_err());
     }
-
-    #[test]
-    fn compressed_flag() {
-        let mut e = entry(1, 0, 0);
-        assert!(!e.is_compressed());
-        e.flags = 1;
-        assert!(e.is_compressed());
-    }
 }

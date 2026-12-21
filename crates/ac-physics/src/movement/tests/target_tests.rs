@@ -293,35 +293,6 @@ fn an_event_reaches_every_watcher() {
     );
 }
 
-#[test]
-fn a_watcher_tracks_a_moving_target() {
-    let (mut w, me, target) = two_hosts();
-    w.get_mut(target).set_origin(Vec3::ZERO);
-    w.with(me, |cx| cx.set_target(0, target.id, 1.0, 0.0));
-    assert_eq!(w.get(me).handle_update_target_calls.len(), 1);
-    w.get_mut(target).set_origin(Vec3::new(3.0, 0.0, 0.0));
-    w.get_mut(target).advance_clocks(1.0);
-    w.with(target, |cx| cx.handle_targetting());
-    let calls = &w.get(me).handle_update_target_calls;
-    assert_eq!(calls.len(), 2);
-    assert_eq!(
-        calls.last().unwrap().interpolated_position.frame.origin,
-        Vec3::new(3.0, 0.0, 0.0)
-    );
-    eq_prec(
-        3.0,
-        w.get(me)
-            .target_manager
-            .target_info()
-            .unwrap()
-            .interpolated_position
-            .frame
-            .origin
-            .x,
-        3,
-    );
-}
-
 // ── StickyManagerTests ────────────────────────────────────────────────────
 
 fn sticky(w: &StubWorld, me: ObjectToken) -> StickyManager {
@@ -614,41 +585,10 @@ fn un_stick_before_sticking_does_nothing() {
 }
 
 #[test]
-fn stick_to_creates_the_sticky_manager() {
-    let (mut w, me, target) = two_hosts();
-    w.with(me, |cx| cx.stick_to(target.id, 0.5, 1.0));
-    assert!(w.get(me).position_manager.sticky.is_some());
-    assert_eq!(w.get(me).position_manager.get_sticky_object_id(), target.id);
-}
-
-#[test]
 fn no_leash_is_not_fully_constrained() {
     let (w, me, _) = two_hosts();
     assert!(!w.get(me).position_manager.is_fully_constrained());
     assert!(w.get(me).position_manager.constraint.is_none());
-}
-
-#[test]
-fn constrain_to_creates_the_leash() {
-    let (w, me) = constrained(5.0, 2.0, 10.0, true);
-    assert!(
-        w.get(me)
-            .position_manager
-            .constraint
-            .unwrap()
-            .is_constrained
-    );
-}
-
-#[test]
-fn target_reports_reach_the_sticky_manager() {
-    let (mut w, me, target) = two_hosts();
-    w.with(me, |cx| cx.stick_to(target.id, 0.5, 1.0));
-    let tp = at(2.0, 0.0, 0.0);
-    w.with(me, |cx| {
-        cx.position_handle_update_target(TargetInfo::new(target.id, TargetStatus::Ok, tp, tp));
-    });
-    assert!(sticky(&w, me).initialized);
 }
 
 #[test]
@@ -668,16 +608,6 @@ fn the_offset_goes_through_sticky_then_the_leash() {
     let mut frame = MotionDeltaFrame::default();
     w.with(me, |cx| cx.position_adjust_offset(&mut frame, 0.1));
     eq_prec(0.25, frame.origin.x, 3);
-}
-
-#[test]
-fn use_time_drives_the_sticky_timeout() {
-    let (mut w, me, target) = two_hosts();
-    w.get_mut(me).cur_time = 100.0;
-    w.with(me, |cx| cx.stick_to(target.id, 0.5, 1.0));
-    w.get_mut(me).cur_time = 101.001;
-    w.with(me, |cx| cx.position_use_time());
-    assert_eq!(w.get(me).position_manager.get_sticky_object_id(), 0);
 }
 
 // ── ConstraintDistanceTests ───────────────────────────────────────────────

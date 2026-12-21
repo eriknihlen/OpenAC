@@ -37,9 +37,11 @@ fn ok_continues_iteration_does_not_mutate() {
 
 #[test]
 fn collided_halts_and_sets_collided_with_environment_when_not_in_contact() {
-    let mut t = make_transition(false);
-    assert!(t.apply_other_cell_result(TransitionState::Collided));
-    assert!(t.collision_info.collided_with_environment);
+    for state in [TransitionState::Collided, TransitionState::Adjusted] {
+        let mut t = make_transition(false);
+        assert!(t.apply_other_cell_result(state), "{state:?}");
+        assert!(t.collision_info.collided_with_environment, "{state:?}");
+    }
 }
 
 #[test]
@@ -47,13 +49,6 @@ fn collided_does_not_set_collided_with_environment_when_in_contact() {
     let mut t = make_transition(true);
     assert!(t.apply_other_cell_result(TransitionState::Collided));
     assert!(!t.collision_info.collided_with_environment);
-}
-
-#[test]
-fn adjusted_halts_and_sets_collided_with_environment_when_not_in_contact() {
-    let mut t = make_transition(false);
-    assert!(t.apply_other_cell_result(TransitionState::Adjusted));
-    assert!(t.collision_info.collided_with_environment);
 }
 
 #[test]

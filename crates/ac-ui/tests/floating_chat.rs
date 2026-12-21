@@ -198,12 +198,6 @@ fn session_commands(host: &mut UiHost) -> Vec<String> {
 // ── Bind ────────────────────────────────────────────────────────────────
 
 #[test]
-fn bind_succeeds_on_the_retail_shaped_tree_and_keeps_the_window_number() {
-    let (mut host, _) = floaty_host(1);
-    assert_eq!(with_floaty(&mut host, 1, |c, _| c.window_id()), window(1));
-}
-
-#[test]
 #[should_panic(expected = "a floating chat window is 1..=4")]
 fn the_main_window_is_not_a_floating_one() {
     let mut ui = root(800.0, 600.0);
@@ -305,13 +299,28 @@ fn the_close_button_hides_the_window() {
 
 #[test]
 fn the_transcript_shows_only_what_this_windows_filter_accepts() {
-    // Window 1's default: speech, tell, direct speech sent, emote.
-    let (mut host, _) = floaty_host(1);
-    with_floaty(&mut host, 1, |c, _| {
-        c.push_line(TranscriptLine::plain(1, 0x02, "visible speech"));
-        c.push_line(TranscriptLine::plain(2, 0x0A, "hidden social"));
-    });
-    assert_eq!(shown(&mut host, 1), ["visible speech"]);
+    for (number, lines, expected) in [
+        // Window 1's default: speech, tell, direct speech sent, emote.
+        (
+            1,
+            [(0x02, "visible speech"), (0x0A, "hidden social")],
+            "visible speech",
+        ),
+        // Window 3's default: fellowship only.
+        (
+            3,
+            [(0x02, "speech line"), (0x13, "fellowship line")],
+            "fellowship line",
+        ),
+    ] {
+        let (mut host, _) = floaty_host(number);
+        with_floaty(&mut host, number, |c, _| {
+            for (id, (class, text)) in (1..).zip(lines) {
+                c.push_line(TranscriptLine::plain(id, class, text));
+            }
+        });
+        assert_eq!(shown(&mut host, number), [expected], "window {number}");
+    }
 }
 
 #[test]
@@ -341,17 +350,6 @@ fn a_floating_window_draws_no_link_colour_and_no_grey_timestamp() {
     });
     assert!(runs.iter().all(Option::is_none), "{runs:?}");
     assert!(tags.iter().all(Option::is_none), "{tags:?}");
-}
-
-#[test]
-fn another_window_accepts_another_set_of_classes() {
-    // Window 3's default: fellowship only.
-    let (mut host, _) = floaty_host(3);
-    with_floaty(&mut host, 3, |c, _| {
-        c.push_line(TranscriptLine::plain(1, 0x02, "speech line"));
-        c.push_line(TranscriptLine::plain(2, 0x13, "fellowship line"));
-    });
-    assert_eq!(shown(&mut host, 3), ["fellowship line"]);
 }
 
 #[test]

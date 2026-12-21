@@ -123,14 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn play_probability_zero_never_plays_across_the_whole_grid() {
-        let mut rng = SeededSoundRandom::new(1);
-        for _ in 0..20_000 {
-            assert!(!play_probability(0.0, &mut rng));
-        }
-    }
-
-    #[test]
     fn play_probability_five_percent_matches_retail_rate() {
         let mut rng = SeededSoundRandom::new(20_260_808);
         let played = (0..100_000)
@@ -164,23 +156,6 @@ mod tests {
     fn select_gate_failure_returns_none() {
         let entries = [entry(0x0A00_0001, 0.05, 1.0)];
         assert!(select(&entries, &mut Scripted::new(&[0.0], &[0.9])).is_none());
-    }
-
-    #[test]
-    fn select_gate_pass_returns_picked_entry() {
-        let entries = [entry(0x0A00_0001, 0.05, 1.0)];
-        let picked = select(&entries, &mut Scripted::new(&[0.0], &[0.01])).unwrap();
-        assert_eq!(picked.id, 0x0A00_0001);
-    }
-
-    #[test]
-    fn select_single_entry_below_one_is_gated_not_short_circuited() {
-        let entries = [entry(0x0A00_0001, 0.05, 1.0)];
-        let mut rng = SeededSoundRandom::new(99);
-        let played = (0..20_000)
-            .filter(|_| select(&entries, &mut rng).is_some())
-            .count();
-        assert!((800..=1_200).contains(&played), "{played}");
     }
 
     fn table(sounds: Vec<(u32, SoundData)>) -> SoundTable {

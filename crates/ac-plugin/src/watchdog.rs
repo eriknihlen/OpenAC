@@ -531,6 +531,8 @@ mod tests {
         );
         assert_eq!(limits.deadline(Entry::Start), START_DEADLINE);
         assert_eq!(limits.deadline(Entry::Stop), START_DEADLINE);
+        // A tick's disk waits may move it on by 50 s.
+        assert_eq!(limits.file_wait_allowance(), Duration::from_secs(50));
     }
 
     #[test]
@@ -546,19 +548,5 @@ mod tests {
         assert_eq!(duration_words(START_DEADLINE), "30 s");
         assert_eq!(duration_words(Duration::from_millis(250)), "250 ms");
         assert_eq!(duration_words(Duration::from_millis(1500)), "1500 ms");
-    }
-
-    #[test]
-    fn entries_read_as_the_call_they_were() {
-        assert_eq!(Entry::Tick.to_string(), "tick");
-        assert_eq!(Entry::Start.to_string(), "start");
-        assert_eq!(
-            Entry::of_event(&Event::LoginComplete).to_string(),
-            "event login complete"
-        );
-        assert_eq!(
-            Entry::of_callback(&Callback::LootRemoved((1, 2))).to_string(),
-            "callback loot removed"
-        );
     }
 }

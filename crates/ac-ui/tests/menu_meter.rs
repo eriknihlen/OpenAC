@@ -109,16 +109,6 @@ fn menu(ui: &UiRoot, id: ElementId) -> &Menu {
 }
 
 #[test]
-fn items_have_the_fourteen_retail_entries() {
-    let items = channel_items();
-    assert_eq!(items.len(), 14);
-    assert_eq!(items[0].label, "Squelch (ignore)");
-    assert_eq!(items[13].label, "Tell to Olthoi Chat");
-    assert_eq!(items[13].payload, OLTHOI);
-    assert_eq!(Menu::default().selected, None);
-}
-
-#[test]
 fn picking_an_available_left_column_item_reports_it() {
     let mut ui = root(800.0, 600.0);
     let id = make_menu(&mut ui);

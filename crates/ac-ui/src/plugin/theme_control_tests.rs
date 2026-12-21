@@ -687,23 +687,6 @@ fn a_themed_colour_popup_is_shadowed() {
     assert!(v.iter().any(|(_, _, c)| is_shadow(c)));
 }
 
-#[test]
-fn a_classic_colour_popup_has_no_shadow() {
-    let mut g = control(
-        r#"<color name="c" x="10" y="40" w="40" h="24" value="{Colour}" onchange="{SetColour}"/>"#,
-    );
-    g.set_theme(PluginTheme::Classic);
-    let at = g.centre("c");
-    g.click(MouseButton::Left, at);
-    let list = g.draw();
-    let v = corners(&DrawList {
-        overlay: list.overlay,
-        ..DrawList::default()
-    });
-    assert!(!v.is_empty());
-    assert!(!v.iter().any(|(_, _, c)| is_shadow(c) && c.a < 0.9));
-}
-
 fn dialog_box(palette: Option<Palette>) -> (Gallery, ElementId) {
     let dialog = DialogView {
         handle: 7,

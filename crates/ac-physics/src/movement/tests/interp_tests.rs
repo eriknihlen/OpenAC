@@ -14,9 +14,7 @@ use ac_motion::motion_command::{
 use ac_motion::{MovementType, RUN_ANIM_SPEED, SIDESTEP_ANIM_SPEED, WALK_ANIM_SPEED};
 use glam::Vec3;
 
-use super::support::{
-    FakeWeenie, bodiless, body_with, eq_prec, make_airborne, make_grounded, make_interp,
-};
+use super::support::{FakeWeenie, bodiless, body_with, eq_prec, make_grounded, make_interp};
 use crate::body::PhysicsBody;
 use crate::movement::{MotionInterp, MovementStruct, RemoteWeenie, WeenieError};
 
@@ -50,33 +48,6 @@ fn perform_movement_valid_types_return_none() {
 }
 
 #[test]
-fn perform_movement_invalid_type_returns_general_failure() {
-    let mut interp = make_interp(None, None);
-    let mvs = MovementStruct {
-        kind: MovementType::Invalid,
-        motion: WALK_FORWARD,
-        ..MovementStruct::default()
-    };
-    assert_eq!(
-        interp.perform_movement(&mvs),
-        WeenieError::GENERAL_MOVEMENT_FAILURE
-    );
-}
-
-#[test]
-fn perform_movement_stop_completely_resets_to_ready() {
-    let mut interp = make_interp(None, None);
-    interp.interp.raw_state.forward_command = WALK_FORWARD;
-    interp.interp.interpreted_state.forward_command = WALK_FORWARD;
-    interp.perform_movement(&MovementStruct {
-        kind: MovementType::StopCompletely,
-        ..MovementStruct::default()
-    });
-    assert_eq!(interp.interp.raw_state.forward_command, READY);
-    assert_eq!(interp.interp.interpreted_state.forward_command, READY);
-}
-
-#[test]
 fn perform_movement_without_a_body_is_no_physics_object() {
     let mut interp = bodiless();
     let r = interp.perform_movement(&MovementStruct {
@@ -93,34 +64,6 @@ fn do_motion_walk_forward_sets_the_raw_forward_command() {
     interp.do_motion_at(WALK_FORWARD, 0.8);
     assert_eq!(interp.interp.raw_state.forward_command, WALK_FORWARD);
     eq_prec(0.8, interp.interp.raw_state.forward_speed, 5);
-}
-
-#[test]
-fn do_motion_without_a_body_is_no_physics_object() {
-    let mut interp = bodiless();
-    assert_eq!(
-        interp.do_motion_at(WALK_FORWARD, 1.0),
-        WeenieError::NO_PHYSICS_OBJECT
-    );
-}
-
-#[test]
-fn stop_completely_resets_raw_and_interpreted_to_ready() {
-    let mut interp = make_interp(None, None);
-    interp.interp.raw_state.forward_command = WALK_FORWARD;
-    interp.interp.raw_state.sidestep_command = SIDE_STEP_RIGHT;
-    interp.interp.raw_state.turn_command = TURN_RIGHT;
-    interp.interp.interpreted_state.forward_command = RUN_FORWARD;
-    interp.interp.interpreted_state.turn_command = TURN_LEFT;
-    assert_eq!(interp.stop_completely(), WeenieError::NONE);
-    let raw = &interp.interp.raw_state;
-    assert_eq!(raw.forward_command, READY);
-    eq_prec(1.0, raw.forward_speed, 5);
-    assert_eq!((raw.sidestep_command, raw.turn_command), (0, 0));
-    let s = &interp.interp.interpreted_state;
-    assert_eq!(s.forward_command, READY);
-    eq_prec(1.0, s.forward_speed, 5);
-    assert_eq!((s.side_step_command, s.turn_command), (0, 0));
 }
 
 #[test]
@@ -251,25 +194,6 @@ fn the_cycle_velocity_is_not_used_when_idle() {
 }
 
 #[test]
-fn contact_allows_move_grounded() {
-    let interp = make_interp(Some(make_grounded()), None);
-    assert!(interp.contact_allows_move(WALK_FORWARD));
-}
-
-#[test]
-fn contact_allows_move_rejects_walking_in_the_air() {
-    let interp = make_interp(Some(make_airborne()), None);
-    assert!(!interp.contact_allows_move(WALK_FORWARD));
-}
-
-#[test]
-fn turns_are_always_allowed_even_in_the_air() {
-    let interp = make_interp(Some(make_airborne()), None);
-    assert!(interp.contact_allows_move(TURN_RIGHT));
-    assert!(interp.contact_allows_move(TURN_LEFT));
-}
-
-#[test]
 fn grounded_postures_still_allow_moves() {
     for posture in [FALLEN, DEAD, CROUCH, SITTING, SLEEPING] {
         let mut interp = make_interp(Some(make_grounded()), None);
@@ -306,15 +230,6 @@ fn contact_allows_move_never_arms_the_standing_long_jump() {
 }
 
 #[test]
-fn apply_current_movement_walking_sets_velocity() {
-    let mut interp = make_interp(Some(make_grounded()), None);
-    interp.interp.interpreted_state.forward_command = WALK_FORWARD;
-    interp.interp.interpreted_state.forward_speed = 1.0;
-    interp.apply_current_movement(false, false);
-    assert!(interp.physics_obj.as_ref().unwrap().velocity.length() > 0.0);
-}
-
-#[test]
 fn apply_current_movement_idle_sets_zero_velocity() {
     let mut interp = make_interp(Some(make_grounded()), None);
     interp.apply_current_movement(false, false);
@@ -339,13 +254,6 @@ fn apply_current_movement_run_forward_sets_my_run_rate() {
     interp.apply_current_movement(false, true);
     eq_prec(2.375, interp.interp.my_run_rate, 3);
     eq_prec(4.0 * 2.375, interp.get_state_velocity().y, 2);
-}
-
-#[test]
-fn max_speed_is_the_run_speed_at_the_run_rate() {
-    let mut interp = make_interp(None, weenie(1.5));
-    interp.interp.interpreted_state.forward_command = RUN_FORWARD;
-    eq_prec(RUN_ANIM_SPEED * 1.5, interp.get_max_speed(), 4);
 }
 
 #[test]

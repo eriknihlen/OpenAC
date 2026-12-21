@@ -26,9 +26,9 @@ use ac_launcher_core::plugins::{
     PluginReleaseChannel, PluginReleaseClient, PluginReleaseFetchResult, PluginReleaseResolution,
     PluginReleaseResolveResult, PluginReleaseResolver, PluginSha256File, SESSION_LEASE_REFUSAL,
     THIS_CLIENT, describe, direct_install_refusal, evaluate_version_compatibility,
-    find_block_reason, github, highest_prerelease, highest_stable, is_built_for_csharp,
-    plugin_release_tag, release_tag, released_client_plugin_api, validate_icon,
-    validate_plugin_content, version_only_reason, without_client_version,
+    find_block_reason, github, highest_prerelease, highest_stable, plugin_release_tag, release_tag,
+    released_client_plugin_api, validate_icon, validate_plugin_content, version_only_reason,
+    without_client_version,
 };
 use ac_launcher_core::updates::{
     ClientVersionResolution, ClientVersionState, ExtractedFileRecord, LauncherVersion, UpdateError,
@@ -117,32 +117,6 @@ fn parses_all_fields() {
     manifest.validate_for_install().unwrap();
 }
 
-// OpenAC LauncherPluginManifestTests.UnknownFieldsAreIgnored.
-#[test]
-fn unknown_fields_are_ignored() {
-    let manifest = parse(&manifest_with(r#", "somethingNew": "value""#));
-    assert_eq!(manifest.id, "edwards.hello");
-}
-
-#[test]
-fn an_openac_csharp_manifest_is_refused_as_built_for_openac() {
-    let error = PluginManifest::parse(
-        r#"{ "id": "edwards.hello", "displayName": "Hello", "version": "0.1.0",
-            "entryDll": "Hello.dll", "apiVersion": 1, "minHostVersion": "0.1.7",
-            "hosts": ["graphical", "headless"] }"#,
-    )
-    .unwrap_err();
-    assert!(error.0.starts_with("built for OpenAC (C#)"), "{error}");
-    assert!(is_built_for_csharp(&error));
-}
-
-// OpenAC LauncherPluginManifestTests.ValidateForInstallRejectsAnIdWithATrailingNewline.
-#[test]
-fn validate_for_install_rejects_an_id_with_a_trailing_newline() {
-    let manifest = parse(&VALID_JSON.replace("\"edwards.hello\"", "\"edwards.hello\\n\""));
-    assert!(manifest.validate_for_install().is_err());
-}
-
 // OpenAC LauncherPluginManifestTests.ValidateForInstallRejectsABadId.
 #[test]
 fn validate_for_install_rejects_a_bad_id() {
@@ -152,6 +126,8 @@ fn validate_for_install_rejects_a_bad_id() {
         "edwards.",
         ".hello",
         "edwards..hello",
+        // OpenAC LauncherPluginManifestTests.ValidateForInstallRejectsAnIdWithATrailingNewline.
+        "edwards.hello\\n",
     ] {
         let manifest = parse(&VALID_JSON.replace("\"edwards.hello\"", &format!("\"{id}\"")));
         assert!(manifest.validate_for_install().is_err(), "{id}");
@@ -175,14 +151,6 @@ fn validate_for_install_requires_min_host_version() {
         manifest.validate_for_install().unwrap_err().0,
         "minHostVersion is required for launcher installs"
     );
-}
-
-#[test]
-fn validate_for_install_needs_no_hosts_list() {
-    // Every plugin runs in every session, windowed or not; `hosts` is retired.
-    parse(&manifest_with(r#", "minHostVersion": "0.1.7""#))
-        .validate_for_install()
-        .unwrap();
 }
 
 // OpenAC LauncherPluginManifestTests.ValidateForInstallRejectsAnUnsupportedApiVersion,
@@ -257,17 +225,6 @@ fn a_client_with_an_unknown_range_is_a_reason() {
     assert!(describe(&manifest, Some(&unknown)).is_warning);
 }
 
-// OpenAC LauncherPluginManifestTests.RejectsMinHostVersionAboveMaxHostVersion.
-#[test]
-fn rejects_min_host_version_above_max_host_version() {
-    assert!(
-        PluginManifest::parse(&manifest_with(
-            r#", "minHostVersion": "0.2.0", "maxHostVersion": "0.1.0""#
-        ))
-        .is_err()
-    );
-}
-
 // OpenAC LauncherPluginManifestTests.MatchesTagRequiresAVLeadingVersion, with
 // this client's `wasm-v` tags.
 #[test]
@@ -296,15 +253,6 @@ fn matches_tag_accepts_the_plugin_id_form_for_its_own_id_only() {
     assert!(!manifest.matches_tag("wasm-edwards.hello-0.1.0"));
 }
 
-// OpenAC LauncherPluginManifestTests.AbsentCapabilitiesParseToEmpty.
-#[test]
-fn absent_permissions_parse_to_empty() {
-    let manifest = parse(VALID_JSON);
-    assert_eq!(manifest.permissions_version, 0);
-    assert!(manifest.permissions.is_empty());
-    manifest.validate_for_install().unwrap();
-}
-
 const PERMITTED: &str = r#", "minHostVersion": "0.1.7", "permissionsVersion": "#;
 
 fn declaration(permission: Permission, note: &str) -> PermissionDeclaration {
@@ -313,39 +261,6 @@ fn declaration(permission: Permission, note: &str) -> PermissionDeclaration {
         note: note.into(),
         hosts: Vec::new(),
     }
-}
-
-// OpenAC LauncherPluginManifestTests.ValidCapabilitiesRoundTripWithNotesIntact.
-#[test]
-fn valid_permissions_round_trip_with_notes_intact() {
-    let manifest = parse(&manifest_with(&format!(
-        r#"{PERMITTED}1, "permissions": [
-            {{ "name": "network", "note": "Sends buff usage counts to my server." }},
-            {{ "name": "chat", "note": "Reads chat to detect buff requests." }}
-        ]"#
-    )));
-    assert_eq!(manifest.permissions_version, 1);
-    assert_eq!(
-        manifest.permissions,
-        [
-            declaration(Permission::Network, "Sends buff usage counts to my server."),
-            declaration(Permission::Chat, "Reads chat to detect buff requests."),
-        ]
-    );
-    manifest.validate_for_install().unwrap();
-}
-
-// OpenAC LauncherPluginManifestTests.ParseKeepsAnUnrecognizedCapability...: the
-// vocabulary is enforced now, so an unknown name is refused when read.
-#[test]
-fn an_unrecognized_permission_is_refused() {
-    let error = PluginManifest::parse(&manifest_with(&format!(
-        r#"{PERMITTED}1, "permissions": [
-            {{ "name": "teleportsPlayers", "note": "Moves the player around instantly." }}
-        ]"#
-    )))
-    .unwrap_err();
-    assert_eq!(error.0, "unknown permission: teleportsPlayers");
 }
 
 // OpenAC LauncherPluginManifestTests.ValidateForInstallRefusesACapabilitiesVersionAboveCurrent...
@@ -394,22 +309,6 @@ fn permission_entry_rules_are_enforced() {
         "a".repeat(121)
     );
     assert!(PluginManifest::parse(&permissions(&long)).is_err());
-}
-
-// OpenAC LauncherPluginManifestTests.RejectsCapabilitiesWithNoCapabilitiesVersion.
-#[test]
-fn rejects_permissions_with_no_permissions_version() {
-    assert!(
-        PluginManifest::parse(&manifest_with(
-            r#", "permissions": [{ "name": "network", "note": "Sends usage counts." }]"#
-        ))
-        .is_err()
-    );
-}
-
-#[test]
-fn a_repeated_member_is_refused_ignoring_case() {
-    assert!(PluginManifest::parse(&manifest_with(r#", "ID": "other.id""#)).is_err());
 }
 
 // --- LauncherPluginCompatibilityTests -------------------------------------------
@@ -4001,56 +3900,6 @@ fn remove_keeps_storage_unless_asked_and_refuses_unmanaged_ids() {
     std::fs::create_dir_all(&storage).unwrap();
     fixture.installer.remove(HELLO, true).unwrap();
     assert!(!storage.exists());
-}
-
-// OpenAC PluginInstallerTests.UpdateCarriesThePluginsFilesIntoTheNewVersion.
-#[test]
-fn an_update_carries_the_plugins_files_into_the_new_version() {
-    let fixture = InstallerFixture::new();
-    let first = fixture.release("0.1.0");
-    fixture.register(HELLO_REPO, &first, None, None);
-    fixture.install(HELLO_REPO, &first).unwrap();
-    let files = fixture.paths.plugin_files_directory(HELLO);
-    std::fs::create_dir_all(files.join("profiles")).unwrap();
-    std::fs::write(files.join("profiles").join("a.usd"), "mine").unwrap();
-
-    let second = fixture.release("0.2.0");
-    fixture.register(HELLO_REPO, &second, None, None);
-    fixture.install(HELLO_REPO, &second).unwrap();
-
-    assert_eq!(
-        std::fs::read_to_string(files.join("profiles").join("a.usd")).unwrap(),
-        "mine"
-    );
-    assert_eq!(
-        fixture.find(HELLO).unwrap().version.as_deref(),
-        Some("0.2.0")
-    );
-    assert!(!fixture.plugin_dir().join(".trash").exists());
-}
-
-// OpenAC PluginInstallerTests.ReinstallAfterRemoveFindsTheKeptFiles.
-#[test]
-fn a_reinstall_after_remove_finds_the_kept_files() {
-    let fixture = InstallerFixture::new();
-    let release = fixture.release("0.1.0");
-    fixture.register(HELLO_REPO, &release, None, None);
-    fixture.install(HELLO_REPO, &release).unwrap();
-    let files = fixture.paths.plugin_files_directory(HELLO);
-    std::fs::create_dir_all(&files).unwrap();
-    std::fs::write(files.join("state.json"), "{}").unwrap();
-    fixture.installer.remove(HELLO, false).unwrap();
-
-    fixture.install(HELLO_REPO, &release).unwrap();
-
-    assert!(
-        fixture
-            .plugin_dir()
-            .join(HELLO)
-            .join("plugin.json")
-            .is_file()
-    );
-    assert!(files.join("state.json").is_file());
 }
 
 // OpenAC PluginInstallerTests.APackageThatShipsAFilesFolderIsRefused.

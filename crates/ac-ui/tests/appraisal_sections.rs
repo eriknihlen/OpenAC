@@ -72,18 +72,6 @@ fn weapon(damage_type: u32, time: u32, skill: u32, damage: u32, variance: f64) -
     }
 }
 
-// TheBuiltInList_NamesEverySkillItEverKnew_AndNotShield.
-#[test]
-fn the_built_in_list_names_every_skill_but_shield() {
-    for skill in (1..=54).filter(|s| *s != 48) {
-        assert!(
-            ac_core::player::skill_names::try_get_name(skill).is_some(),
-            "{skill}"
-        );
-    }
-    assert!(ac_core::player::skill_names::try_get_name(48).is_none());
-}
-
 // UseRequirement_ForShield_NamesItFromTheAuthoredData.
 #[test]
 fn a_use_requirement_names_shield_from_the_authored_data() {

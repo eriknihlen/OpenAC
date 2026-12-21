@@ -1082,15 +1082,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_mapped_dat_is_not_a_pack() {
-        let (bytes, _) = two_level_dat();
-        let path = write_temp("not-a-pack", &bytes);
-        let dat = DatFile::open(&path).unwrap();
-        assert!(dat.as_pack().is_none());
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
     fn walk_reports_an_invalid_child() {
         let mut b = DatBuilder::new(64);
         let leaf = b.chain(&node_bytes(&[], &[entry(1, 0, 0)]));

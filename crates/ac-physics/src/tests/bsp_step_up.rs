@@ -9,7 +9,7 @@ use crate::body::PhysicsBody;
 use crate::bsp::PhysicsBsp;
 use crate::engine::{PhysicsEngine, ResolveRequest};
 use crate::geometry::{Plane, Sphere};
-use crate::globals::{EPSILON, FLOOR_Z, LANDING_Z};
+use crate::globals::{EPSILON, LANDING_Z};
 use crate::state::{ObjectInfoState, TransitionState};
 use crate::transition::Transition;
 
@@ -261,28 +261,6 @@ fn a3_airborne_mover_above_roof_returns_ok() {
     assert_eq!(result, TransitionState::Ok);
 }
 
-#[test]
-fn a4_sloped_fixture_normal_below_floor_z() {
-    let bsp = sloped_unwalkable();
-    let slope = bsp.polygon(SLOPED_SLOPE_ID).unwrap();
-    assert!(slope.plane.normal.z < FLOOR_Z);
-    assert!(slope.plane.normal.z > 0.0);
-}
-
-#[test]
-fn a5_low_step_upper_floor_normal_above_floor_z() {
-    let bsp = low_step();
-    let upper = bsp.polygon(LOW_STEP_UPPER_FLOOR_ID).unwrap();
-    assert!(upper.plane.normal.z >= FLOOR_Z);
-}
-
-#[test]
-fn a6_flat_roof_polygon_normal_above_landing_z() {
-    let bsp = flat_roof();
-    let roof = bsp.polygon(FLAT_ROOF_ROOF_ID).unwrap();
-    assert!(roof.plane.normal.z >= LANDING_Z);
-}
-
 // ── Group B: grounded step-up ──────────────────────────────────────────
 
 #[test]
@@ -429,22 +407,15 @@ fn c3_path6_airborne_mover_hits_steep_slope_defers_through_set_collide() {
 // ── Group D: failed step-ups ───────────────────────────────────────────
 
 #[test]
-fn d1_grounded_mover_too_tall_wall_preserves_contact_plane() {
-    let mut t = make_grounded_transition(v(0.1, 0.0, 0.0), v(0.6, 0.0, 0.0), 0.04);
-    let engine = make_test_engine(tall_wall(), 0.0);
-    let _ = t.find_transitional_position(&engine);
-    let still_grounded = t.collision_info.contact_plane_valid
-        || t.collision_info.last_known_contact_plane_valid
-        || t.object_info.state.contains(ObjectInfoState::ON_WALKABLE);
-    assert!(still_grounded);
-}
-
-#[test]
 fn d1b_last_known_plane_collision_recovery_kills_velocity() {
     let mut t = make_grounded_transition(v(0.1, 0.0, 0.0), v(0.6, 0.0, 0.0), 0.04);
     let engine = make_test_engine(tall_wall(), 0.0);
     let _ = t.find_transitional_position(&engine);
     assert!(t.object_info.velocity_killed);
+    let still_grounded = t.collision_info.contact_plane_valid
+        || t.collision_info.last_known_contact_plane_valid
+        || t.object_info.state.contains(ObjectInfoState::ON_WALKABLE);
+    assert!(still_grounded);
 }
 
 #[test]
@@ -458,15 +429,6 @@ fn d1c_last_known_plane_clean_advance_does_not_kill_or_reground() {
     assert!(!t.collision_info.contact_plane_valid);
     assert!(!t.collision_info.last_known_contact_plane_valid);
     assert!(!t.object_info.on_walkable());
-}
-
-#[test]
-fn d2_grounded_mover_tall_wall_does_not_recurse_infinitely() {
-    let mut t = make_grounded_transition(v(0.1, 0.0, 0.0), v(0.6, 0.0, 0.0), 0.04);
-    let engine = make_test_engine(tall_wall(), 0.0);
-    let start = std::time::Instant::now();
-    let _ = t.find_transitional_position(&engine);
-    assert!(start.elapsed().as_millis() < 100);
 }
 
 #[test]

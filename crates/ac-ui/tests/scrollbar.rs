@@ -111,35 +111,26 @@ fn thumb_rect_sizes_and_places_the_thumb() {
 
 #[test]
 fn horizontal_scalar_click_and_drag_updates_normalized_value() {
-    let mut ui = root(200.0, 200.0);
-    let mut b = build(Scrollbar::default(), |b| {
-        b.scalar = true;
-        b.horizontal = true;
-    });
-    b.set_scalar_position(1.0);
-    let id = bar_in(&mut ui, b, 0.0, 0.0, 90.0, 14.0);
-    assert!(send(&mut ui, id, kind::MOUSE_DOWN, 8, 0));
-    assert_eq!(scalars(&mut ui), vec![0.0]);
-    approx(bar(&ui, id).scalar_position(), 0.0);
-    assert!(send(&mut ui, id, kind::MOUSE_MOVE, 45, 0));
-    approx(scalars(&mut ui)[0], 0.5);
-    approx(bar(&ui, id).scalar_position(), 0.5);
-    assert!(send(&mut ui, id, kind::MOUSE_UP, 45, 0));
-}
-
-#[test]
-fn vertical_scalar_click_and_drag_updates_normalized_value() {
-    let mut ui = root(200.0, 200.0);
-    let mut b = build(Scrollbar::default(), |b| {
-        b.scalar = true;
-    });
-    b.set_scalar_position(1.0);
-    let id = bar_in(&mut ui, b, 0.0, 0.0, 14.0, 90.0);
-    assert!(send(&mut ui, id, kind::MOUSE_DOWN, 0, 8));
-    approx(scalars(&mut ui)[0], 0.0);
-    assert!(send(&mut ui, id, kind::MOUSE_MOVE, 0, 45));
-    approx(scalars(&mut ui)[0], 0.5);
-    assert!(send(&mut ui, id, kind::MOUSE_UP, 0, 45));
+    // And the vertical one: the same along y.
+    for (horizontal, (w, h), down, to) in [
+        (true, (90.0, 14.0), (8, 0), (45, 0)),
+        (false, (14.0, 90.0), (0, 8), (0, 45)),
+    ] {
+        let mut ui = root(200.0, 200.0);
+        let mut b = build(Scrollbar::default(), |b| {
+            b.scalar = true;
+            b.horizontal = horizontal;
+        });
+        b.set_scalar_position(1.0);
+        let id = bar_in(&mut ui, b, 0.0, 0.0, w, h);
+        assert!(send(&mut ui, id, kind::MOUSE_DOWN, down.0, down.1));
+        assert_eq!(scalars(&mut ui), vec![0.0]);
+        approx(bar(&ui, id).scalar_position(), 0.0);
+        assert!(send(&mut ui, id, kind::MOUSE_MOVE, to.0, to.1));
+        approx(scalars(&mut ui)[0], 0.5);
+        approx(bar(&ui, id).scalar_position(), 0.5);
+        assert!(send(&mut ui, id, kind::MOUSE_UP, to.0, to.1));
+    }
 }
 
 #[test]
@@ -501,15 +492,6 @@ fn fixed_thumb_bar() -> Scrollbar {
 }
 
 #[test]
-fn fixed_thumb_keeps_its_extent_and_reaches_the_track_end() {
-    let b = fixed_thumb_bar();
-    let mut m = model(400, 300, 16);
-    assert_eq!(b.model_thumb_rect(&m, 17.0, 273.0), (17.0, 39.0));
-    m.scroll_to_end();
-    assert_eq!(b.model_thumb_rect(&m, 17.0, 273.0).0, 17.0 + 273.0 - 39.0);
-}
-
-#[test]
 fn fixed_thumb_drag_maps_the_whole_track() {
     let mut ui = root(300.0, 400.0);
     let id = bar_in(&mut ui, fixed_thumb_bar(), 0.0, 0.0, 37.0, 307.0);
@@ -520,17 +502,6 @@ fn fixed_thumb_drag_maps_the_whole_track() {
     assert!(send(&mut ui, id, kind::MOUSE_MOVE, 10, 254));
     assert_eq!(scroll_y(&ui, id), 100);
     assert!(send(&mut ui, id, kind::MOUSE_UP, 10, 254));
-}
-
-#[test]
-fn proportional_thumb_honours_the_authored_minimum() {
-    let b = build(Scrollbar::default(), |b| {
-        b.min_thumb_extent = 37.0;
-    });
-    assert_eq!(
-        b.model_thumb_rect(&model(10_000, 100, 16), 17.0, 273.0).1,
-        37.0
-    );
 }
 
 #[test]

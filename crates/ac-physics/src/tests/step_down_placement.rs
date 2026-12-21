@@ -90,12 +90,9 @@ fn ordinary_contact_maintenance_always_runs_final_placement(two_spheres: bool) {
 
 #[test]
 fn ordinary_contact_maintenance_always_runs_final_placement_one_sphere() {
-    ordinary_contact_maintenance_always_runs_final_placement(false);
-}
-
-#[test]
-fn ordinary_contact_maintenance_always_runs_final_placement_two_spheres() {
-    ordinary_contact_maintenance_always_runs_final_placement(true);
+    for two_spheres in [false, true] {
+        ordinary_contact_maintenance_always_runs_final_placement(two_spheres);
+    }
 }
 
 #[test]
@@ -255,10 +252,7 @@ fn placement_dispatcher_allows_exact_wall_tangency_and_rejects_overlap(two_spher
 
 #[test]
 fn placement_dispatcher_allows_exact_wall_tangency_and_rejects_overlap_one_sphere() {
-    placement_dispatcher_allows_exact_wall_tangency_and_rejects_overlap(false);
-}
-
-#[test]
-fn placement_dispatcher_allows_exact_wall_tangency_and_rejects_overlap_two_spheres() {
-    placement_dispatcher_allows_exact_wall_tangency_and_rejects_overlap(true);
+    for two_spheres in [false, true] {
+        placement_dispatcher_allows_exact_wall_tangency_and_rejects_overlap(two_spheres);
+    }
 }

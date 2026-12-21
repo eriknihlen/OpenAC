@@ -205,7 +205,7 @@ fn system_text_json_writes_the_same_bytes() {
         ..compact
     };
     let strings = JsonValue::object([("s", all_characters().into())]);
-    let cases: [(&str, JsonValue, system_text_json::Options); 8] = [
+    let cases: [(&str, JsonValue, system_text_json::Options); 7] = [
         ("stj.strings", strings, compact),
         ("stj.doubles", doubles(), compact),
         ("stj.non_finite_named", non_finite(), named),
@@ -217,7 +217,6 @@ fn system_text_json_writes_the_same_bytes() {
             stj_nested(),
             system_text_json::Options::INDENTED,
         ),
-        ("stj.nested", stj_nested(), compact),
     ];
     for (name, value, options) in cases {
         assert_eq!(

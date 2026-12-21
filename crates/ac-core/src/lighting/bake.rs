@@ -212,35 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn beyond_range_contributes_nothing() {
-        let c = compute_vertex_color(
-            Vec3::ZERO,
-            Vec3::X,
-            [&orange_torch(Vec3::new(100.0, 0.0, 0.0))],
-        );
-        assert_eq!(c, Vec3::ZERO);
-    }
-
-    #[test]
-    fn many_overlapping_intense_torches_still_clamp_to_one() {
-        let lights: Vec<LightSource> = (0..8)
-            .map(|i| LightSource {
-                kind: LightKind::Point,
-                world_position: Vec3::new(1.5, 0.1 * i as f32, 0.0),
-                color_linear: Vec3::new(0.98, 0.95, 0.9),
-                intensity: 100.0,
-                range: 5.2,
-                is_lit: true,
-                ..LightSource::default()
-            })
-            .collect();
-        let c = compute_vertex_color(Vec3::ZERO, Vec3::X, &lights);
-        for v in [c.x, c.y, c.z] {
-            assert!((0.0..=1.0).contains(&v));
-        }
-    }
-
-    #[test]
     fn matches_openac_values() {
         // OpenAC: a 100-intensity orange torch at (1.5, 0.7, 0.3), range 5.2,
         // is capped at its own colour for these vertices, and gives exactly

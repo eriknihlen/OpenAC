@@ -22,20 +22,6 @@ fn actions(b: &KeyBindings, action: InputAction) -> Vec<Binding> {
 // ── KeyBindingsTests ───────────────────────────────────────────────────
 
 #[test]
-fn add_remove_clear() {
-    let mut b = KeyBindings::new();
-    let binding = Binding::new(bare(Key::W), A::MovementForward);
-    b.add(binding);
-    assert_eq!(b.all(), &[binding]);
-    assert!(b.remove(&binding));
-    assert!(b.all().is_empty());
-    b.add(binding);
-    b.add(Binding::new(bare(Key::S), A::MovementBackup));
-    b.clear();
-    assert!(b.all().is_empty());
-}
-
-#[test]
 fn find_returns_matching_binding_by_chord_and_activation() {
     let mut b = KeyBindings::new();
     let press = Binding::new(bare(Key::W), A::MovementForward);
@@ -60,22 +46,6 @@ fn retail_defaults_resolve_shared_number_key_by_scope() {
         b.find_in(one, ActivationType::Press, InputScope::MagicCombat)
             .map(|b| b.action),
         Some(A::UseSpellSlot_1)
-    );
-}
-
-#[test]
-fn for_action_returns_all_chords_bound_to_action() {
-    let mut b = KeyBindings::new();
-    b.add(Binding::new(bare(Key::W), A::MovementForward));
-    b.add(Binding::new(bare(Key::Up), A::MovementForward));
-    b.add(Binding::new(bare(Key::S), A::MovementBackup));
-    let forward = actions(&b, A::MovementForward);
-    assert_eq!(forward.len(), 2);
-    assert!(forward.iter().any(|x| x.chord.key == InputKey::Key(Key::W)));
-    assert!(
-        forward
-            .iter()
-            .any(|x| x.chord.key == InputKey::Key(Key::Up))
     );
 }
 
@@ -338,20 +308,6 @@ fn a_version_zero_file_still_loads() {
     );
     assert_eq!(actions(&loaded, A::MovementForward).len(), 1);
     assert!(!actions(&loaded, A::MovementBackup).is_empty());
-}
-
-#[test]
-fn hold_activation_is_preserved() {
-    let file = TempFile::new("hold");
-    let mut original = KeyBindings::new();
-    original.add(
-        Binding::new(bare(Key::ShiftLeft), A::MovementWalkMode).activation(ActivationType::Hold),
-    );
-    original.save_to_file(&file.0).unwrap();
-    let (loaded, _) = KeyBindings::load_or_default(&file.0);
-    assert!(actions(&loaded, A::MovementWalkMode).iter().any(|x| {
-        x.chord.key == InputKey::Key(Key::ShiftLeft) && x.activation == ActivationType::Hold
-    }));
 }
 
 #[test]

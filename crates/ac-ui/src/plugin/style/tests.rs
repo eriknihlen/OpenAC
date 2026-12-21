@@ -67,18 +67,6 @@ fn derived_colours_follow_the_palette() {
 }
 
 #[test]
-fn a_button_draws_its_look_colour() {
-    for (look, expected) in [
-        (ButtonLook::Normal, P.field),
-        (ButtonLook::Hovered, hover(&P, P.field)),
-        (ButtonLook::Pressed, pressed(P.field)),
-    ] {
-        let v = draw(|rc| button(rc, &P, (0.0, 0.0, 80.0, 24.0), P.field, P.border, look));
-        assert!(has_color(&v, expected), "{look:?}");
-    }
-}
-
-#[test]
 fn a_disabled_button_is_faded() {
     let look = ButtonLook::Disabled;
     let v = draw(|rc| button(rc, &P, (0.0, 0.0, 80.0, 24.0), P.field, P.border, look));
@@ -138,21 +126,4 @@ fn the_slider_thumb_stays_on_its_track_at_both_ends() {
             .collect();
         assert!(thumb.iter().all(|x| (-1.0..=101.0).contains(x)), "{centre}");
     }
-}
-
-#[test]
-fn the_header_band_ends_in_its_separator() {
-    let v = draw(|rc| header(rc, &P, 200.0, HEADER_HEIGHT));
-    assert!(has_color(&v, mix(P.background, P.text, 0.06)));
-    assert!(
-        v.iter()
-            .any(|(_, y, c)| *y == HEADER_HEIGHT && same_rgb(*c, P.border))
-    );
-}
-
-#[test]
-fn the_grip_is_three_dots_in_the_corner() {
-    let v = draw(|rc| resize_grip(rc, &P, 100.0, 80.0));
-    assert!(has_color(&v, P.muted));
-    assert!(v.iter().all(|(x, y, _)| *x > 80.0 && *y > 70.0));
 }

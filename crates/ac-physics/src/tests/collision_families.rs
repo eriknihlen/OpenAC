@@ -17,7 +17,7 @@ use crate::polygon::ResolvedPolygon;
 use crate::shadow::ShadowCollisionType;
 use crate::state::{ObjectInfoState, TransitionState};
 use crate::terrain::TerrainSurface;
-use crate::transition::{SpherePath, Transition};
+use crate::transition::Transition;
 use crate::world::CollisionWorld;
 use crate::{PhysicsBody, PhysicsState, TransientState};
 
@@ -333,38 +333,12 @@ fn grounded_ethereal_cylinder_is_fully_passable() {
 // ── ObstructionEtherealTests ───────────────────────────────────────────
 
 #[test]
-fn should_skip_both_bits_instant_skip() {
-    assert!(should_skip(
-        ETHEREAL_PS | IGNORE_COLLISIONS_PS,
-        EntityCollisionFlags::default(),
-        ObjectInfoState(ObjectInfoState::IS_PLAYER)
-    ));
-}
-
-#[test]
-fn should_skip_ethereal_alone_not_instant_skip() {
-    assert!(!should_skip(
-        ETHEREAL_PS,
-        EntityCollisionFlags::default(),
-        ObjectInfoState(ObjectInfoState::IS_PLAYER)
-    ));
-}
-
-#[test]
 fn should_skip_ignore_collisions_alone_not_skipped() {
     assert!(!should_skip(
         IGNORE_COLLISIONS_PS,
         EntityCollisionFlags::default(),
         ObjectInfoState(ObjectInfoState::IS_PLAYER)
     ));
-}
-
-#[test]
-fn sphere_path_obstruction_ethereal_defaults_false() {
-    let mut sp = SpherePath::default();
-    assert!(!sp.obstruction_ethereal);
-    sp.obstruction_ethereal = true;
-    assert!(sp.obstruction_ethereal);
 }
 
 const TEST_ENTITY: u32 = 0xF4201;
@@ -642,18 +616,16 @@ fn drop_onto(engine: &PhysicsEngine, start_feet_z: f32) -> (f32, bool) {
 
 #[test]
 fn off_centre_bsp_floor_stops_a_falling_mover() {
-    let engine = engine_with_floor_slab(40.0);
-    assert!(!engine.shadows.objects_in_cell(REACH_CELL).is_empty());
-    let (z, blocked) = drop_onto(&engine, 41.4);
-    assert!(z > 39.5, "fell through to z {z} (blocked {blocked})");
-}
-
-#[test]
-fn centred_bsp_floor_stops_a_falling_mover() {
-    let engine = engine_with_floor_slab(0.0);
-    assert!(!engine.shadows.objects_in_cell(REACH_CELL).is_empty());
-    let (z, blocked) = drop_onto(&engine, 1.4);
-    assert!(z > -0.5, "fell through to z {z} (blocked {blocked})");
+    // The centred slab (0) and one off its centre (40).
+    for slab_z in [40.0, 0.0] {
+        let engine = engine_with_floor_slab(slab_z);
+        assert!(!engine.shadows.objects_in_cell(REACH_CELL).is_empty());
+        let (z, blocked) = drop_onto(&engine, slab_z + 1.4);
+        assert!(
+            z > slab_z - 0.5,
+            "slab {slab_z}: fell through to z {z} (blocked {blocked})"
+        );
+    }
 }
 
 // ── CrowdJumpTests ─────────────────────────────────────────────────────

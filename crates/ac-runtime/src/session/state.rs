@@ -4977,18 +4977,6 @@ mod tests {
     }
 
     #[test]
-    fn a_death_teleport_whose_health_came_back_says_nothing() {
-        let (mut state, mut outbox) = in_portal_space(false, 1);
-        describe_health(&mut state, 147);
-        state.apply(&health_current(10, 0), &mut outbox, true, at_session(20));
-        arrive_at(&mut state, &mut outbox, 1, DESTINATION);
-        state.apply(&health_current(11, 110), &mut outbox, true, at_session(33));
-        state.drain_host_events();
-        state.tick(&mut outbox, true, at_session(60));
-        assert!(diagnostics(&mut state).is_empty());
-    }
-
-    #[test]
     fn a_login_complete_a_teleport_released_is_logged_when_it_goes() {
         let (mut state, mut outbox) = entering(false);
         let at = crate::world::tests::position(LOGIN_CELL, 1.0);

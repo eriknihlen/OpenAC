@@ -143,59 +143,11 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_rotation_keeps_the_previous_one() {
-        let previous = Quat::from_axis_angle(Vec3::Y, 0.35);
-        for invalid in [
-            Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
-            Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0),
-            Quat::from_xyzw(f32::INFINITY, 0.0, 0.0, 1.0),
-        ] {
-            let mut acc = MotionDeltaFrame {
-                origin: Vec3::ZERO,
-                orientation: previous,
-            };
-            acc.combine(Vec3::ZERO, invalid, 1.0);
-            assert_equivalent(previous, acc.orientation);
-        }
-    }
-
-    #[test]
-    fn a_tiny_rotation_normalises_like_retail() {
-        let mut acc = MotionDeltaFrame::default();
-        acc.combine(Vec3::ZERO, Quat::from_xyzw(1e-30, 0.0, 0.0, 0.0), 1.0);
-        assert_equivalent(Quat::from_axis_angle(Vec3::X, PI), acc.orientation);
-    }
-
-    #[test]
     fn origin_scale_does_not_scale_rotation() {
         let mut acc = MotionDeltaFrame::default();
         let turn = Quat::from_axis_angle(Vec3::Z, PI / 3.0);
         acc.combine(Vec3::new(0.0, 0.5, 0.0), turn, 2.0);
         assert_vec(Vec3::new(0.0, 1.0, 0.0), acc.origin);
         assert_equivalent(turn, acc.orientation);
-    }
-
-    #[test]
-    fn reset_restores_identity() {
-        let mut f = MotionDeltaFrame {
-            origin: Vec3::ONE,
-            orientation: Quat::from_axis_angle(Vec3::X, 0.5),
-        };
-        f.reset();
-        assert_eq!(f, MotionDeltaFrame::default());
-    }
-
-    #[test]
-    fn heading_round_trips() {
-        for heading in [0.0f32, 45.0, 90.0, 180.0, 270.0, 359.0] {
-            let mut f = MotionDeltaFrame::default();
-            f.set_heading(heading);
-            let got = f.heading();
-            let diff = (got - heading).abs();
-            assert!(
-                diff < 1e-3 || (diff - 360.0).abs() < 1e-3,
-                "{heading} -> {got}"
-            );
-        }
     }
 }

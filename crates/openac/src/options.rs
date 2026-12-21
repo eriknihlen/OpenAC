@@ -360,6 +360,8 @@ mod tests {
         assert_eq!(o.duration, None);
         assert_eq!(o.net_loss, None);
         assert_eq!(o.log_level, LogLevel::Info);
+        // Without --headless the run supports a window.
+        assert!(!run(&[], &CREDS).headless);
     }
 
     #[test]
@@ -389,11 +391,6 @@ mod tests {
         );
         let o = run(&["--headless"], &CREDS);
         assert!(!format!("{o:?}").contains("pw\""));
-    }
-
-    #[test]
-    fn window_support_is_the_default() {
-        assert!(!run(&[], &CREDS).headless);
     }
 
     #[test]

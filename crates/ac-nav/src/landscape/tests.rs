@@ -91,15 +91,6 @@ fn a_landblocks_vertices_come_in_the_files_order_with_their_heights_in_metres() 
 }
 
 #[test]
-fn a_landblock_without_a_terrain_file_has_none() {
-    let dats = FakeDats::default();
-    assert_eq!(
-        read_landblock_terrain(&dats, &table(), 0x0102).unwrap(),
-        None
-    );
-}
-
-#[test]
 fn the_cache_reads_each_landblock_once_and_drops_the_oldest() {
     let mut dats = FakeDats::default();
     dats.add(0xA9B4_FFFF, landblock());

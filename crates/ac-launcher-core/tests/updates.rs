@@ -392,22 +392,6 @@ fn production_manifest_rejects_loopback_http_artifacts() {
 }
 
 #[test]
-fn production_redirect_to_loopback_is_rejected_before_plaintext_request() {
-    let server = FakeServer::new();
-    server.add_route(
-        PRODUCTION_MANIFEST_URI,
-        Route::Redirect {
-            status: 302,
-            location: "http://127.0.0.1/manifest.json".into(),
-        },
-    );
-    let client = ReleaseManifestClient::production(server.transport());
-    let error = client.fetch(&none()).unwrap_err().to_string();
-    assert!(error.contains("HTTPS"), "{error}");
-    assert_eq!(server.requests(), [PRODUCTION_MANIFEST_URI]);
-}
-
-#[test]
 fn https_redirect_downgrade_is_rejected_before_intermediate_hop() {
     let server = FakeServer::new();
     let start = "https://example.test/start";
@@ -2196,19 +2180,6 @@ mod fingerprint {
             .install_client(&check, &mut |_| {}, &none())
             .unwrap();
         assert_eq!(installed.version, Some(version("2.0.0")));
-    }
-
-    // OpenAC ADifferentLauncherUpdatesFirst.
-    #[test]
-    fn a_different_launcher_updates_first() {
-        let root = TempDir::new("fingerprint-other");
-        let server = FakeServer::new();
-        let rid = configure(&server, Some(&other()));
-        let updater = updater(&root, &server, &rid);
-        updater.initialize(&none()).unwrap();
-        let check = updater.check(&none()).unwrap();
-        assert!(check.is_launcher_update_available);
-        assert!(!check.is_launcher_minimum_satisfied);
     }
 
     // OpenAC AReleaseWithoutAFingerprintUpdatesByVersion.

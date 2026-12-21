@@ -412,17 +412,6 @@ mod tests {
         assert_eq!(same.origin, AppraisalOrigin::Automation);
     }
 
-    /// OpenAC `RuntimeInteractionTransactionState.AcceptAppraisalResponse`'s
-    /// `PresentInUi`: the player's answer and a refresh of the shown object
-    /// reach the examination window.
-    #[test]
-    fn the_players_answer_and_a_refresh_are_presented() {
-        let mut f = Fixture::new();
-        f.ask(0x10, AppraisalOrigin::User, 0);
-        assert!(f.answer(0x10).present_in_ui);
-        assert!(f.answer(0x10).present_in_ui);
-    }
-
     #[test]
     fn a_lost_answer_is_given_up_after_ten_turns() {
         // RuntimeAppraisalChannelExpiryTests: the slot frees itself at

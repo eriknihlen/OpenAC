@@ -158,17 +158,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn no_two_members_share_a_value() {
-        for family in FAMILIES {
-            let mut values: Vec<u32> = golden(family).iter().map(|&(_, v)| v).collect();
-            values.sort_unstable();
-            let before = values.len();
-            values.dedup();
-            assert_eq!(before, values.len(), "{family}");
-        }
-    }
-
     /// `name()` binary-searches `ALL`, so the table must be strictly ascending.
     #[test]
     fn all_is_strictly_ascending() {

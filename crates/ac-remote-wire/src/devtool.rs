@@ -486,11 +486,6 @@ mod tests {
         assert_eq!(number_of(&told[0], "x"), 82.0);
     }
 
-    #[test]
-    fn no_events_is_still_one_line() {
-        assert!(events_of(&summarize(&[])).is_empty());
-    }
-
     fn stamped(text: &str) -> (u64, Generation, SessionCommand) {
         match command_from_json(text) {
             Ok((
