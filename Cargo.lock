@@ -20,14 +20,14 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "ac-agent-wire"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-host-core",
 ]
 
 [[package]]
 name = "ac-audio"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-dat",
  "cpal",
@@ -39,18 +39,18 @@ dependencies = [
 
 [[package]]
 name = "ac-bits"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ac-clock"
-version = "0.2.29"
+version = "0.2.30"
 
 [[package]]
 name = "ac-core"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "glam",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "ac-dat"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "ac-core",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "ac-host"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-host-core",
  "thiserror 2.0.21",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "ac-host-core"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "thiserror 2.0.21",
  "windows-sys 0.101.0",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "ac-launcher-core"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-agent-wire",
  "ac-host-core",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "ac-launcher-net"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-host-core",
  "ac-launcher-core",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "ac-motion"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-dat",
  "glam",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "ac-nav"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-core",
  "ac-dat",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "ac-net"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "thiserror 2.0.21",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "ac-physics"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-core",
  "ac-dat",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "ac-plugin"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "ac-dat",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "ac-plugin-abi"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-plugin-ui",
  "ac-plugin-version",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "ac-plugin-icon"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "miniz_oxide 0.9.1",
  "thiserror 2.0.21",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "ac-plugin-manifest"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-host-core",
  "ac-plugin-version",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "ac-plugin-net"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-plugin-abi",
  "ac-proxy",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "ac-plugin-ui"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-plugin-icon",
  "fontdue",
@@ -219,11 +219,11 @@ dependencies = [
 
 [[package]]
 name = "ac-plugin-version"
-version = "0.2.29"
+version = "0.2.30"
 
 [[package]]
 name = "ac-proto"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "thiserror 2.0.21",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "ac-proxy"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "sha2 0.11.3",
  "windows-sys 0.101.0",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "ac-remote"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-host-core",
  "ac-remote-wire",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "ac-remote-wire"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-clock",
  "ac-core",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "ac-render"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-audio",
  "ac-bits",
@@ -300,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "ac-runtime"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "ac-clock",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "ac-ui"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-clock",
  "ac-core",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "ac-ui-web"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "ac-clock",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "ac-ui-window"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-clock",
  "ac-core",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "ac-vfx"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "ac-core",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "actool"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-bits",
  "ac-dat",
@@ -2634,7 +2634,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openac"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-agent-wire",
  "ac-bits",
@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "openac-launcher"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-agent-wire",
  "ac-host-core",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "openac-plugin"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-plugin-abi",
  "ac-plugin-ui",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "openac-plugin-compat"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "fancy-regex",
  "regex-automata",
@@ -2866,7 +2866,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugincheck"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "ac-host",
  "ac-launcher-core",
