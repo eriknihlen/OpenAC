@@ -3025,7 +3025,7 @@ fn console_body(console: &mut SessionConsole, verbose: &mut bool, ui: &mut Ui) -
         let response = ui.add(
             egui::TextEdit::singleline(&mut console.input)
                 .id(input)
-                .desired_width(ui.available_width() - 190.0),
+                .desired_width(ui.available_width() - 210.0),
         );
         if response.changed() {
             console.input_edited();
@@ -3291,6 +3291,47 @@ mod tests {
         );
         console_frame(&ctx, &mut console, key(egui::Key::ArrowDown));
         assert_eq!(console.input, "@tell Bob, hello!", "typing ended the walk");
+    }
+
+    /// The width and height of a console's window after a few frames and
+    /// after many more.
+    fn console_window_sizes(notice: &str, width: f32) -> [Vec2; 2] {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut console = SessionConsole::new("s1", "Console");
+        console.notice = notice.into();
+        console.output = "\u{1e}c[say] Bob says, \"hi\"\n".repeat(100);
+        [5, 30].map(|frames| {
+            let mut size = Vec2::ZERO;
+            for _ in 0..frames {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1400.0, 900.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| {
+                    let shown = egui::Window::new("Console")
+                        .default_size([width, 420.0])
+                        .show(ui.ctx(), |ui| {
+                            console_body(&mut console, &mut false, ui);
+                        });
+                    size = shown.expect("the window is open").response.rect.size();
+                });
+                output.textures_delta.clear();
+            }
+            size
+        })
+    }
+
+    /// A row wider than the window would widen it a little every frame.
+    #[test]
+    fn a_consoles_input_row_fits_its_window() {
+        for width in [720.0, 400.0] {
+            let [early, late] = console_window_sizes("", width);
+            assert_eq!(early, late, "{width}");
+        }
     }
 
     /// An account with one server row whose character is `character`.
