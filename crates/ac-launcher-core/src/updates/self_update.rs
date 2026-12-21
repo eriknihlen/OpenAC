@@ -657,6 +657,13 @@ impl LauncherSelfUpdateManager {
             Some(record) => match verify_owned_files(&expected_target, &record, cancel) {
                 Ok(()) => Some(record),
                 Err(error) if error.is_cancelled() => return Err(error),
+                // A file that could not be read says nothing about the record.
+                Err(error) if error.is_io() => {
+                    return Err(UpdateError::failed(format!(
+                        "This launcher's files could not be checked against its install record \
+                         '{INSTALL_RECORD_FILE_NAME}': {error}"
+                    )));
+                }
                 Err(_) => None,
             },
             None => None,
