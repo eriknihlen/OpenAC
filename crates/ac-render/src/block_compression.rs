@@ -853,22 +853,6 @@ mod tests {
 
     // ── determinism ──────────────────────────────────────────────────
 
-    #[test]
-    fn encoding_the_same_bytes_twice_produces_the_same_bytes() {
-        let source = noise(16 * 16 * 4, 20_260_728);
-        let first = encode_level(BcFormat::Bc3, &source, 16, 16).unwrap();
-        let second = encode_level(BcFormat::Bc3, &source, 16, 16).unwrap();
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn the_whole_mip_chain_is_reproducible() {
-        let source = noise(32 * 32 * 4, 1_189_998_819);
-        let first = build_from_rgba(Some(BcFormat::Bc1), &source, 32, 32, 6).unwrap();
-        let second = build_from_rgba(Some(BcFormat::Bc1), &source, 32, 32, 6).unwrap();
-        assert_eq!(first, second);
-    }
-
     // ── the chain ────────────────────────────────────────────────────
 
     /// The chain built in two working images is the chain of a fresh

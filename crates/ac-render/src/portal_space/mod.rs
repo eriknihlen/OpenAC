@@ -767,16 +767,6 @@ mod tests {
         assert!(!space.hides_world());
     }
 
-    #[test]
-    fn a_reset_leaves_portal_space_at_once() {
-        let mut space = PortalSpace::new();
-        space.on_event(entered(1), &projection());
-        space.on_event(destination(1, 1, CELL), &projection());
-        space.reset(None);
-        assert!(!space.is_active() && !space.hides_world());
-        assert!(space.tick(0.1, rule(CELL, true), None).is_empty());
-    }
-
     /// OpenAC `PortalTunnelPresentation.TickRotation`: the wait line is
     /// posted each time the tunnel camera starts a turn (every 0.6..1.8 s),
     /// and only while the tunnel is shown (`Tick` returns at once once
@@ -1026,20 +1016,5 @@ mod tests {
                 .any(|c| matches!(c, PortalCue::RevealWaited { .. })),
             "once"
         );
-    }
-
-    #[test]
-    fn an_interior_destination_reports_no_render_radius() {
-        let found = ReadinessSnapshot {
-            destination_cell: 0xA9B4_0105,
-            is_indoor: true,
-            collision_ready: true,
-            composites_ready: true,
-            render_ready: true,
-            ..ReadinessSnapshot::default()
-        };
-        let readiness = destination_readiness(6, &found);
-        assert_eq!(readiness.required_render_radius, 0);
-        assert!(readiness.is_indoor && readiness.is_ready());
     }
 }

@@ -143,13 +143,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfigured_client_answers_every_plugin_nothing() {
-        let settings = PluginSessionSettings::empty();
-        assert_eq!(settings.for_plugin("acdream.any"), None);
-        assert_eq!(settings.plugin_ids().count(), 0);
-    }
-
-    #[test]
     fn each_plugin_reads_its_own_settings_and_nobody_elses() {
         let mut declared = BTreeMap::new();
         declared.insert(

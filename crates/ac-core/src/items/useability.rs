@@ -102,11 +102,8 @@ mod tests {
     fn direct_contained_use_is_not_targeted() {
         assert!(!ItemUseable::CONTAINED.is_targeted());
         assert!(ItemUseable::CONTAINED.is_direct_useable());
-    }
-
-    #[test]
-    fn useable_no_is_not_direct_useable() {
         assert!(!ItemUseable::NO.is_direct_useable());
+        assert!(ItemUseable::UNDEF.is_direct_useable());
     }
 
     #[test]
@@ -120,11 +117,6 @@ mod tests {
         ] {
             assert_eq!(value.is_useable(), expected, "{value:?}");
         }
-    }
-
-    #[test]
-    fn undef_is_a_zero_valued_direct_use() {
-        assert!(ItemUseable::UNDEF.is_direct_useable());
     }
 
     #[test]

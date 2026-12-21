@@ -186,8 +186,8 @@ opt-level = 2
 # load addressed by the XMM register (encoded as the general register with
 # the same number), so the read goes to a wrong address. wasmi 2.0 kept its
 # instance pointer in an f64 on x86-64, so at opt-level 0 every plugin import
-# crashed. With wasmtime nothing here depends on it any more; the override and
-# its guard test (`opt_level_guard`) can be removed together.
+# crashed. With wasmtime nothing here depends on it any more; the override can
+# be removed (its guard test already was).
 [profile.dev.package.ac-plugin]
 opt-level = 2
 

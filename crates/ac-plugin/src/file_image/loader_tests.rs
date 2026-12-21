@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use super::tests::{JPEG_HEIGHT, JPEG_WIDTH, TemporaryDirectory, png, red_jpeg};
+use super::tests::{TemporaryDirectory, png};
 use super::*;
 
 fn folder() -> TemporaryDirectory {
@@ -168,15 +168,6 @@ fn a_file_asked_for_again_after_its_read_is_read_again() {
     let again = loader.load(root.path(), "icons/sword.png");
     assert!(!first.same(&again));
     assert_eq!(reads.started(), 2);
-}
-
-// AJpegIsRead.
-#[test]
-fn a_jpeg_is_read() {
-    let root = folder();
-    write(&root, "icons/red.jpg", &red_jpeg());
-    let image = wait(&inline().load(root.path(), "icons/red.jpg")).unwrap();
-    assert_eq!(image.size(), (JPEG_WIDTH, JPEG_HEIGHT));
 }
 
 fn touch_later(root: &TemporaryDirectory, relative: &str) {

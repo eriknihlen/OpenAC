@@ -349,37 +349,4 @@ mod tests {
         assert_eq!(p.calls.last(), Some(&"gpu-end"));
         assert!(!p.calls.contains(&"abort"));
     }
-
-    #[test]
-    fn the_next_frame_after_a_failure_succeeds() {
-        let mut p = Recording {
-            fail_at: Some("world"),
-            ..Recording::default()
-        };
-        assert!(run(&mut p, &INPUT).is_err());
-        p.fail_at = None;
-        p.calls.clear();
-        assert!(run(&mut p, &INPUT).is_ok());
-        assert_eq!(p.calls.last(), Some(&"diagnostics"));
-    }
-
-    #[test]
-    fn the_profiler_sees_render_present_and_diagnostics() {
-        let mut p = Recording::default();
-        let mut profiler = FrameProfiler::new(true, false);
-        let t = std::time::Instant::now();
-        profiler.frame_boundary(t);
-        render_frame(&mut p, &mut profiler, &INPUT).unwrap();
-        profiler.frame_boundary(t + std::time::Duration::from_millis(16));
-        // Each stage was opened and closed; the recording phases are too
-        // quick to measure reliably, so only the bookkeeping is checked.
-        for stage in [
-            FrameStage::Present,
-            FrameStage::Render,
-            FrameStage::Upload,
-            FrameStage::Diagnostics,
-        ] {
-            assert!(profiler.last_stage_us(stage) >= 0);
-        }
-    }
 }

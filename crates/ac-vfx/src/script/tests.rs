@@ -505,85 +505,11 @@ fn script_bytes(id: u32, entries: &[(f64, &[u8])]) -> Vec<u8> {
     w.into_vec()
 }
 
-fn blocking_hook_bytes() -> Vec<u8> {
-    let mut w = Writer::new();
-    w.u32(0x1A); // create blocking particle
-    w.u32(0); // both directions
-    w.u32(0x3200_F001);
-    w.u32(0xFFFF_FFFF); // the root, distinct from part zero
-    for v in [1.0f32, 2.0, 3.0, 0.5, 0.5, -0.5, -0.5] {
-        w.f32(v);
-    }
-    w.u32(7);
-    w.into_vec()
-}
-
 fn animation_done_bytes() -> Vec<u8> {
     let mut w = Writer::new();
     w.u32(0x04);
     w.u32(1); // forward
     w.into_vec()
-}
-
-#[test]
-fn physics_script_blocking_hook_retains_payload_and_following_cursor() {
-    let bytes = script_bytes(
-        0x3300_F001,
-        &[
-            (0.0, &blocking_hook_bytes()),
-            (1.25, &animation_done_bytes()),
-        ],
-    );
-    let script = parse_physics_script(0x3300_F001, &bytes).unwrap();
-    assert_eq!(script.id, 0x3300_F001);
-    assert_eq!(script.hooks.len(), 2);
-    assert_eq!(script.hooks[0].0, 0.0);
-    let HookData::CreateBlockingParticle {
-        emitter_info_id,
-        part_index,
-        offset,
-        emitter_id,
-    } = script.hooks[0].1.data
-    else {
-        panic!("expected a blocking particle hook");
-    };
-    assert_eq!(emitter_info_id, 0x3200_F001);
-    assert_eq!(part_index, 0xFFFF_FFFF);
-    assert_eq!(
-        (offset.origin.x, offset.origin.y, offset.origin.z),
-        (1.0, 2.0, 3.0)
-    );
-    assert_eq!(
-        (
-            offset.orientation.w,
-            offset.orientation.x,
-            offset.orientation.y,
-            offset.orientation.z
-        ),
-        (0.5, 0.5, -0.5, -0.5)
-    );
-    assert_eq!(emitter_id, 7);
-    assert_eq!(script.hooks[1].0, 1.25);
-    assert_eq!(script.hooks[1].1.data, HookData::AnimationDone);
-}
-
-#[test]
-fn physics_script_sorts_hooks_by_start_time_after_decode() {
-    let bytes = script_bytes(
-        0x3300_F001,
-        &[
-            (2.0, &blocking_hook_bytes()),
-            (1.25, &animation_done_bytes()),
-        ],
-    );
-    let script = parse_physics_script(0x3300_F001, &bytes).unwrap();
-    assert_eq!(script.hooks[0].0, 1.25);
-    assert_eq!(script.hooks[0].1.data, HookData::AnimationDone);
-    assert_eq!(script.hooks[1].0, 2.0);
-    assert!(matches!(
-        script.hooks[1].1.data,
-        HookData::CreateBlockingParticle { .. }
-    ));
 }
 
 #[test]

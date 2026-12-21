@@ -332,51 +332,31 @@ mod tests {
 
     #[test]
     fn day_fraction_at_tick_0_is_morntide_and_half() {
-        assert!(near(cal().day_fraction(0.0).unwrap(), 7.0 / 16.0));
-    }
-
-    #[test]
-    fn day_fraction_at_half_day_from_tick_0_is_fifteen_sixteenths() {
-        assert!(near(
-            cal().day_fraction(DAY_TICKS / 2.0).unwrap(),
-            15.0 / 16.0
-        ));
-    }
-
-    #[test]
-    fn day_fraction_wraps_after_one_day() {
-        assert!(near(cal().day_fraction(DAY_TICKS).unwrap(), 7.0 / 16.0));
+        for (tick, expected) in [
+            (0.0, 7.0 / 16.0),
+            (DAY_TICKS / 2.0, 15.0 / 16.0),
+            (DAY_TICKS, 7.0 / 16.0),
+        ] {
+            assert!(near(cal().day_fraction(tick).unwrap(), expected), "{tick}");
+        }
     }
 
     #[test]
     fn current_hour_at_tick_0_is_morntide_and_half() {
-        assert_eq!(cal().current_hour(0.0), Ok(HourName::MorntideAndHalf));
-    }
-
-    #[test]
-    fn current_hour_at_midnight_is_darktide() {
-        assert_eq!(
-            cal().current_hour(DAY_TICKS * (9.0 / 16.0)),
-            Ok(HourName::Darktide)
-        );
-    }
-
-    #[test]
-    fn current_hour_one_slot_on_is_midsong() {
-        assert_eq!(
-            cal().current_hour(DAY_TICKS * (1.0 / 16.0)),
-            Ok(HourName::Midsong)
-        );
+        for (tick, expected) in [
+            (0.0, HourName::MorntideAndHalf),
+            (DAY_TICKS * (9.0 / 16.0), HourName::Darktide),
+            (DAY_TICKS * (1.0 / 16.0), HourName::Midsong),
+        ] {
+            assert_eq!(cal().current_hour(tick), Ok(expected), "{tick}");
+        }
     }
 
     #[test]
     fn is_daytime_tick_0_true() {
-        assert_eq!(cal().is_daytime(0.0), Ok(true));
-    }
-
-    #[test]
-    fn is_daytime_darktide_false() {
-        assert_eq!(cal().is_daytime(DAY_TICKS * (9.0 / 16.0)), Ok(false));
+        for (tick, expected) in [(0.0, true), (DAY_TICKS * (9.0 / 16.0), false)] {
+            assert_eq!(cal().is_daytime(tick), Ok(expected), "{tick}");
+        }
     }
 
     #[test]

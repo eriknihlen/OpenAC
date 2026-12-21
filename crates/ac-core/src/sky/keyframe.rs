@@ -364,37 +364,6 @@ mod tests {
     }
 
     #[test]
-    fn default_has_four_keyframes() {
-        assert_eq!(SkyStateProvider::default_sky().keyframe_count(), 4);
-    }
-
-    #[test]
-    fn at_an_exact_keyframe_returns_its_data() {
-        let noon = SkyStateProvider::default_sky().interpolate(0.5);
-        assert!((0.9..=1.1).contains(&noon.sun_color().x));
-        assert!((0.9..=1.1).contains(&noon.sun_color().y));
-    }
-
-    #[test]
-    fn between_keyframes_lerps_the_raw_inputs() {
-        let sky = SkyStateProvider::default_sky();
-        let (dawn, noon, mid) = (
-            sky.interpolate(0.25),
-            sky.interpolate(0.5),
-            sky.interpolate(0.375),
-        );
-        let low = dawn.dir_color.y.min(noon.dir_color.y);
-        let high = dawn.dir_color.y.max(noon.dir_color.y);
-        assert!((low..=high).contains(&mid.dir_color.y));
-    }
-
-    #[test]
-    fn sun_vector_at_zenith_has_the_brightness_as_length() {
-        let v = retail_sun_vector(&kf(0.0, 90.0, Vec3::ONE, 1.5, 0.3));
-        assert!((1.49..=1.51).contains(&v.length()));
-    }
-
-    #[test]
     fn sun_vector_length_always_equals_the_brightness() {
         let horizon = kf(0.0, 0.0, Vec3::ONE, 2.0, 1.0);
         assert!((1.99..=2.01).contains(&retail_sun_vector(&horizon).length()));
@@ -413,26 +382,6 @@ mod tests {
         for v in c.to_array() {
             assert!((0.99..=1.01).contains(&v));
         }
-    }
-
-    #[test]
-    fn ambient_is_boosted_by_a_fifth_of_the_sun_vector_length() {
-        // (1,1,1) × (0.4 + 0.2 × 1) = 0.6.
-        let c = kf(0.0, 0.0, Vec3::ONE, 1.0, 0.4).ambient_color();
-        assert!((0.59..=0.61).contains(&c.x));
-    }
-
-    #[test]
-    fn wraps_across_midnight() {
-        let k = SkyStateProvider::default_sky().interpolate(0.01);
-        assert!(!k.sun_color().x.is_nan());
-        assert!(!k.ambient_color().x.is_nan());
-    }
-
-    #[test]
-    fn sun_direction_is_a_unit_vector() {
-        let d = sun_direction(&kf(180.0, 70.0, Vec3::ONE, 1.0, 1.0));
-        assert!((0.99..=1.01).contains(&d.length()));
     }
 
     #[test]

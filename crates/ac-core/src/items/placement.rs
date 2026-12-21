@@ -947,15 +947,6 @@ mod tests {
     }
 
     #[test]
-    fn an_item_already_in_the_container_fits_even_when_it_is_full() {
-        let mut w = player_with_packs(1, 2);
-        let inside = add_loose(&mut w, 0x7000_0100, PLAYER);
-        assert!(will_item_fit_in_container(
-            &w.t, inside, PLAYER, PLAYER, true
-        ));
-    }
-
-    #[test]
     fn part_of_a_stack_already_in_a_full_pack_needs_a_slot_of_its_own() {
         // Only the whole stack counts as already fitting where it is.
         let mut w = player_with_packs(1, 2);

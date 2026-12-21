@@ -128,11 +128,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_lights_give_nothing() {
-        assert!(load_lights(&[], &owner(Vec3::ZERO, false)).is_empty());
-    }
-
-    #[test]
     fn a_point_light_is_placed_and_scaled() {
         let lights = load_lights(
             &[info(

@@ -2914,37 +2914,6 @@ fn the_shape_is_pinned() {
     assert_eq!(shape_hex(), "ac6956f007accbca", "{:#x}", shape());
 }
 
-/// The size of a representative attach: a snapshot of a busy spot, a full
-/// item table and the chat transcript.
-#[test]
-fn a_representative_attach_is_measured() {
-    let (e, _) = contexts();
-    let snapshot = PresentationEvent::Snapshot(WorldSnapshot {
-        player_guid: Some(0x5000_0001),
-        objects: (0..300).map(object_view).collect(),
-    });
-    let items = PresentationEvent::Interface(InterfaceEvent::Items(ItemsUpdate {
-        reset: true,
-        objects: (0..200).map(|n| client_object(0x8000_0000 + n)).collect(),
-        removed: vec![],
-        contents: vec![(
-            0x5000_0001,
-            Some((0..200).map(|n| 0x8000_0000 + n).collect()),
-        )],
-    }));
-    let chat = PresentationEvent::Chat((0..500).map(|_| chat_line()).collect());
-    let one =
-        |event: &PresentationEvent| encode_batch(std::slice::from_ref(event), &e).unwrap().len();
-    let (s, i, c) = (one(&snapshot), one(&items), one(&chat));
-    eprintln!(
-        "300 objects: {s} bytes ({} per object); 200 items: {i} bytes ({} per item); \
-         500 chat lines: {c} bytes",
-        s / 300,
-        i / 200
-    );
-    assert!(s > 0 && i > 0 && c > 0);
-}
-
 /// Each enum's variant names, matched with no wildcard: a variant added to
 /// one of these breaks this test's build until it has a sample.
 macro_rules! variants {

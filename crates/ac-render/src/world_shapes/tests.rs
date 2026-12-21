@@ -243,18 +243,11 @@ fn follows(z: f32, is_outdoor: bool) -> bool {
 fn an_object_follows_the_land_only_when_it_stands_on_it() {
     assert!(follows(0.3, true)); // standing on the land
     assert!(follows(-0.9, true)); // a little sunk into it
+    assert!(follows(-20.0, true)); // far below it, outdoors
     assert!(!follows(6.0, true)); // up on a roof or a bridge
-}
-
-#[test]
-fn an_object_inside_a_building_is_flat_even_on_the_land() {
-    assert!(!follows(0.0, false));
-}
-
-#[test]
-fn the_one_metre_boundary_is_inclusive() {
-    assert!(follows(1.0, true));
+    assert!(follows(1.0, true)); // the one-metre boundary is inclusive
     assert!(!follows(1.01, true));
+    assert!(!follows(0.0, false)); // inside a building: flat even on the land
 }
 
 #[test]
@@ -262,11 +255,6 @@ fn an_anchor_with_no_land_under_it_is_flat() {
     let placed = place(&disc(2.0), outdoors(Vec3::new(0.0, 0.0, 4.0)), no_land).unwrap();
     assert!(!placed.follow_terrain);
     assert_eq!(placed.ground_z, 4.0);
-}
-
-#[test]
-fn a_spot_far_below_the_land_outdoors_follows_it() {
-    assert!(follows(-20.0, true));
 }
 
 #[test]

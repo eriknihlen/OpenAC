@@ -341,18 +341,11 @@ mod tests {
     }
 
     #[test]
-    fn seeded_gate_accepts_next_rejects_the_past() {
-        let mut gate = PhysicsTimestampGate::new();
-        seed_movement(&mut gate, 3, 0x9000, 2);
-        assert!(gate.try_accept_movement(3, 0x9001, 2));
-        assert!(!gate.try_accept_movement(3, 0x8FFF, 2));
-    }
-
-    #[test]
     fn same_generation_create_does_not_consume_channels() {
         let mut gate = PhysicsTimestampGate::new();
         seed_movement(&mut gate, 3, 0x9000, 2);
         assert!(gate.try_accept_movement(3, 0x9001, 2));
+        assert!(!gate.try_accept_movement(3, 0x8FFF, 2));
         assert_eq!(
             gate.seed_for_create_object(stamps(0, 0x9002, 0, 0, 0, 2, 0, 0, 3)),
             CreateDisposition::ExistingGeneration
@@ -413,14 +406,6 @@ mod tests {
         assert!(!gate.try_accept_movement(0, 2, 4));
         assert!(!gate.try_accept_movement(0, 2, 5));
         assert!(gate.try_accept_movement(0, 3, 5));
-    }
-
-    #[test]
-    fn equal_server_control_passes() {
-        let mut gate = PhysicsTimestampGate::new();
-        seed_movement(&mut gate, 0, 0, 0);
-        assert!(gate.try_accept_movement(0, 1, 7));
-        assert!(gate.try_accept_movement(0, 2, 7));
     }
 
     #[test]

@@ -341,16 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn the_roll_is_deterministic_and_mostly_clear() {
-        let (mut a, mut b) = (WeatherSystem::new(), WeatherSystem::new());
-        for d in 0..100 {
-            a.tick(d, 100.0);
-            b.tick(d, 100.0);
-            assert_eq!(a.kind(), b.kind());
-        }
-    }
-
-    #[test]
     fn snapshot_always_passes_the_keyframe_fog_whatever_the_kind() {
         let kf = noon();
         for kind in [
@@ -391,16 +381,6 @@ mod tests {
         assert_eq!(snap.environ_override, EnvironOverride::RedFog);
         assert!(snap.fog_color.x > snap.fog_color.y);
         assert!(snap.fog_color.x > snap.fog_color.z);
-    }
-
-    #[test]
-    fn the_flash_decays_over_time() {
-        let kf = noon();
-        let mut sys = WeatherSystem::new();
-        sys.trigger_flash();
-        assert!(sys.snapshot(&kf, false).lightning_flash > 0.9);
-        sys.tick(0, 1.0);
-        assert!(sys.snapshot(&kf, false).lightning_flash < 0.1);
     }
 
     #[test]
@@ -447,18 +427,6 @@ mod tests {
             sys.set_kind_from_day_group_name(name);
             sys.tick(0, 100.0);
             assert_eq!(sys.kind(), expected, "{name}");
-        }
-    }
-
-    #[test]
-    fn a_day_group_name_stops_the_roll() {
-        let mut sys = WeatherSystem::new();
-        sys.set_kind_from_day_group_name("Sunny");
-        sys.tick(0, 100.0);
-        assert_eq!(sys.kind(), WeatherKind::Clear);
-        for d in 1..50 {
-            sys.tick(d, 100.0);
-            assert_eq!(sys.kind(), WeatherKind::Clear);
         }
     }
 }

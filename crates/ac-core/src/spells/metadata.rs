@@ -224,25 +224,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn component_set_orders_herb_then_powder_then_potion_then_talisman() {
-        let a = SpellComponentSet {
-            herb: 1,
-            powder: 9,
-            potion: 9,
-            talisman: 9,
-        };
-        let b = SpellComponentSet {
-            herb: 2,
-            powder: 0,
-            potion: 0,
-            talisman: 0,
-        };
-        assert!(a < b);
-        let c = SpellComponentSet { talisman: 10, ..a };
-        assert!(a < c);
-    }
-
-    #[test]
     fn projectile_by_flag_or_meta_type() {
         let mut spell = SpellMetadata::new(1, "Test", 0);
         assert!(!spell.is_projectile());

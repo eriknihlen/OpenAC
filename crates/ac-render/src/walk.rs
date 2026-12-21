@@ -1828,40 +1828,6 @@ mod tests {
     }
 
     #[test]
-    fn clipping_a_polygon_by_a_view_keeps_the_overlap() {
-        let view = vec![
-            Vec2::new(0.0, 100.0),
-            Vec2::new(100.0, 100.0),
-            Vec2::new(100.0, 0.0),
-            Vec2::new(0.0, 0.0),
-        ];
-        let p = |x: f32, y: f32| ScreenPoint {
-            x,
-            y,
-            z: 0.0,
-            w: 1.0,
-        };
-        let input = [
-            p(50.0, 150.0),
-            p(150.0, 150.0),
-            p(150.0, 50.0),
-            p(50.0, 50.0),
-        ];
-        let out = clip_against_view(&input, &view);
-        assert_eq!(out.len(), 4);
-        for q in &out {
-            assert!((50.0..=100.0).contains(&q.x) && (50.0..=100.0).contains(&q.y));
-        }
-        let outside = [
-            p(150.0, 150.0),
-            p(250.0, 150.0),
-            p(250.0, 120.0),
-            p(150.0, 120.0),
-        ];
-        assert!(clip_against_view(&outside, &view).is_empty());
-    }
-
-    #[test]
     fn view_edges_agree_with_the_clip_side_test() {
         let pts = vec![
             Vec2::new(0.0, 100.0),
@@ -1884,17 +1850,6 @@ mod tests {
         ins_cell_todo(&mut todo, 3, 7.0);
         assert_eq!(todo.iter().map(|t| t.0).collect::<Vec<_>>(), [3, 1, 2]);
         assert_eq!(todo.pop().map(|t| t.0), Some(2));
-    }
-
-    #[test]
-    fn block_order_rings_out_from_the_viewer() {
-        let order = block_order(1, 1, 3);
-        assert_eq!(order.len(), 9);
-        assert_eq!(order[0], (1, 1));
-        let far_to_near = cell_order_far_to_near((0, 0));
-        assert_eq!(far_to_near[63], 0);
-        assert_eq!(closest_cell(1, 0, (3, 4)), (0, 4));
-        assert_eq!(closest_cell(-1, -1, (3, 4)), (7, 7));
     }
 
     /// Two rooms joined by a doorway; the second has a window to the

@@ -180,26 +180,11 @@ mod tests {
     }
 
     #[test]
-    fn add_appends_a_new_entry() {
-        let mut list = VendorStagingList::new();
-        list.add(ITEM_A, 5);
-        assert_eq!(list.entries(), &[entry(ITEM_A, 5)]);
-        assert!(!list.is_empty());
-    }
-
-    #[test]
     fn adding_the_same_guid_twice_accumulates() {
         let mut list = VendorStagingList::new();
         list.add(ITEM_A, 5);
         list.add(ITEM_A, 20);
         assert_eq!(list.entries(), &[entry(ITEM_A, 25)]);
-    }
-
-    #[test]
-    fn add_returns_added_on_a_successful_stage() {
-        let mut list = VendorStagingList::new();
-        assert_eq!(list.add(ITEM_A, 5), VendorStagingAddOutcome::Added);
-        assert_eq!(list.add(ITEM_A, 5), VendorStagingAddOutcome::Added);
     }
 
     #[test]

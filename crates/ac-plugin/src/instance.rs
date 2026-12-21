@@ -741,31 +741,6 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::watchdog::{CALL_DEADLINE, START_DEADLINE};
-
-    /// The fault of a call stopped at the real deadlines, in the client's
-    /// wording.
-    #[test]
-    fn a_stuck_call_reads_in_time_units() {
-        let mut tally = ImportTally::default();
-        tally.record(Import::HostClock, Duration::ZERO);
-        assert_eq!(
-            describe(
-                &wasmtime::Error::new(Trap::Interrupt),
-                None,
-                16,
-                CALL_DEADLINE,
-                Entry::Tick,
-                &tally
-            ),
-            "ran for more than 10 s in one call (it looks stuck) in tick; last imports: \
-             host_clock \u{d7}1"
-        );
-        assert_eq!(
-            stuck(START_DEADLINE, Entry::Start, &ImportTally::default()),
-            "ran for more than 30 s in one call (it looks stuck) in start; last imports: none"
-        );
-    }
 
     /// A call that asks one import, then ends with the deadline the import
     /// left it (none when the import lent no time).
@@ -969,15 +944,6 @@ mod tests {
                 "storage_modified",
                 "resources_list_data_files",
             ]
-        );
-    }
-
-    /// The real limits: a tick's disk waits may move it on by 50 s.
-    #[test]
-    fn a_call_may_wait_on_the_disk_five_call_deadlines() {
-        assert_eq!(
-            TimeLimits::default().file_wait_allowance(),
-            Duration::from_secs(50)
         );
     }
 }

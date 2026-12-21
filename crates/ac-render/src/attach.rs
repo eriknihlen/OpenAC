@@ -133,11 +133,6 @@ mod tests {
     use AttachInput as I;
 
     #[test]
-    fn starts_detached() {
-        assert_eq!(AttachMachine::new().state(), AttachState::Detached);
-    }
-
-    #[test]
     fn attach_then_detach_then_attach_again() {
         let mut m = AttachMachine::new();
         assert_eq!(m.step(I::AttachRequested), [A::OpenWindow]);

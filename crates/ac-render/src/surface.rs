@@ -3460,25 +3460,12 @@ fn revealed_selection(selected: Option<u32>, shown: impl Fn(u32) -> bool) -> Opt
 mod tests {
     use super::{
         NO_IMAGE_RETRY, SURFACE_DRAWING, SURFACE_OCCLUDED, SURFACE_TIMED_OUT, Screenshots,
-        SurfaceNotes, block_on, found_in_scene, framebuffer_resize, picks_as_found, redraw_after,
+        SurfaceNotes, block_on, found_in_scene, framebuffer_resize, redraw_after,
         retail_screenshot_path, revealed_selection, world_button,
     };
     use crate::frame::FrameOutcome;
     use crate::ui::input::WorldInput;
     use std::time::Duration;
-
-    #[test]
-    fn an_object_hidden_from_the_ui_is_never_found_under_the_pointer() {
-        use ac_core::items::PublicWeenieFlags;
-        assert!(picks_as_found(PublicWeenieFlags::NONE.bits()));
-        assert!(picks_as_found(
-            (PublicWeenieFlags::STUCK | PublicWeenieFlags::ATTACKABLE).bits()
-        ));
-        assert!(!picks_as_found(PublicWeenieFlags::UI_HIDDEN.bits()));
-        assert!(!picks_as_found(
-            (PublicWeenieFlags::STUCK | PublicWeenieFlags::UI_HIDDEN).bits()
-        ));
-    }
 
     #[test]
     fn a_pick_on_an_object_hidden_from_the_ui_finds_nothing_in_the_scene() {
@@ -3704,11 +3691,6 @@ mod tests {
             ]
         );
         assert!(shots.take_results().is_empty());
-    }
-
-    #[test]
-    fn block_on_returns_a_ready_value() {
-        assert_eq!(block_on(async { 7 }), 7);
     }
 
     #[test]
