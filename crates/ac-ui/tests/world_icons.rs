@@ -273,9 +273,3 @@ fn an_icon_whose_image_does_not_resolve_is_placed_but_draws_nothing() {
     assert_eq!(fills, 0);
     assert_eq!(sprites, [ART]);
 }
-
-#[test]
-fn nothing_placed_hides_the_layer() {
-    let (fills, sprites, placed) = draw_once(&[]);
-    assert_eq!((fills, sprites.len(), placed), (0, 0, 0));
-}

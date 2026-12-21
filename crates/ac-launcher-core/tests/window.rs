@@ -6684,6 +6684,21 @@ fn no_update_is_installed_over_a_client_that_is_restarting() {
     window.begin_update_install(done).unwrap();
     window.poll();
     assert_eq!(feed.installed_client().as_deref(), Some("2.0.0"));
+
+    // Nor over a client that runs.
+    let feed = UpdateFeed::new(true);
+    let fake = batch();
+    let mut window = feed.window(&fake, "2.0.0", None);
+    startup_check(&mut window);
+    fake.set_session(|session| {
+        session.state = LauncherActivityState::InWorld;
+        session.has_live_process = Some(true);
+    });
+    fake.raise_state_changed();
+    window.poll();
+    let (done, _) = told();
+    assert!(window.begin_update_install(done).is_err());
+    assert_eq!(feed.installed_client(), None);
 }
 
 #[test]
@@ -6738,21 +6753,4 @@ fn an_options_dialog_does_not_save_over_a_change_made_meanwhile() {
     window.save_row_options();
     assert_eq!(window.last_error, None);
     assert_eq!(fake.settings_updates.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn no_update_is_installed_over_a_client_that_runs() {
-    let feed = UpdateFeed::new(true);
-    let fake = batch();
-    let mut window = feed.window(&fake, "2.0.0", None);
-    startup_check(&mut window);
-    fake.set_session(|session| {
-        session.state = LauncherActivityState::InWorld;
-        session.has_live_process = Some(true);
-    });
-    fake.raise_state_changed();
-    window.poll();
-    let (done, _) = told();
-    assert!(window.begin_update_install(done).is_err());
-    assert_eq!(feed.installed_client(), None);
 }

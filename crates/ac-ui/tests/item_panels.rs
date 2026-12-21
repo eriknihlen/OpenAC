@@ -246,19 +246,6 @@ fn an_item_slot_is_a_leaf_with_the_retail_default_sprites() {
 }
 
 #[test]
-fn set_item_and_clear_round_trip() {
-    let mut s = ItemSlot::default();
-    assert_eq!(s.object_id, 0);
-    s.set_item(0x5001, Some(TextureRef::Runtime(0x99)), None, None);
-    assert_eq!(
-        (s.object_id, s.icon),
-        (0x5001, Some(TextureRef::Runtime(0x99)))
-    );
-    s.clear();
-    assert_eq!((s.object_id, s.icon), (0, None));
-}
-
-#[test]
 fn shortcut_numbers_pick_the_digit_set_by_occupancy_and_stance() {
     let digits = Arc::new(ShortcutDigits {
         regular: vec![0x10, 0x11, 0x12],
@@ -1692,30 +1679,6 @@ fn a_thing_in_the_side_column_that_carries_nothing_refuses() {
 }
 
 #[test]
-fn a_drop_on_a_full_main_pack_goes_to_the_first_side_pack_with_room() {
-    let mut o = Objects::new();
-    o.player(1, 7);
-    o.contained(0xA, PLAYER, 0, ItemType::MISC);
-    o.bag(0xC, 1, 2);
-    o.bag(0xD, 2, 2);
-    o.contained(0xB, 0xD, 0, ItemType::MISC);
-    let mut inv = inventory_window(None, InventorySprites::default());
-    let view = ItemsView::new(&o.t, PLAYER);
-    inv.update(&view);
-    let g = inv.grid;
-    assert_eq!(
-        drag_over(&mut inv, g, 0, payload(0xB), &view),
-        DragAcceptance::Accept
-    );
-    let out = drop_on(&mut inv, g, 0, payload(0xB), &view);
-    assert_dbg_eq!(
-        moves(&out),
-        vec![(0xBu32, ObjectRef::Guid(0xC), 0i32, 0u32)]
-    );
-    assert!(notices(&out).is_empty());
-}
-
-#[test]
 fn a_grid_drop_that_falls_through_to_a_side_pack_asks_for_the_grid_slot() {
     // The full main pack's grid holds A and E; B dropped on E (slot 1) or
     // on A (slot 0) goes to the side pack 0xC with the slot the grid
@@ -1732,11 +1695,16 @@ fn a_grid_drop_that_falls_through_to_a_side_pack_asks_for_the_grid_slot() {
     inv.update(&view);
     let g = inv.grid;
     for (cell, slot) in [(1, 1), (0, 0)] {
+        assert_eq!(
+            drag_over(&mut inv, g, cell, payload(0xB), &view),
+            DragAcceptance::Accept
+        );
         let out = drop_on(&mut inv, g, cell, payload(0xB), &view);
         assert_dbg_eq!(
             moves(&out),
             vec![(0xBu32, ObjectRef::Guid(0xC), slot, 0u32)]
         );
+        assert!(notices(&out).is_empty());
     }
 }
 

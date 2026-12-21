@@ -1607,15 +1607,6 @@ fn a_field_that_keeps_the_focus_takes_the_next_line_after_enter() {
 }
 
 #[test]
-fn without_the_attribute_enter_still_ends_the_edit() {
-    let (mut host, outbox) = focused_field(r#"onsubmit="{Submit}""#);
-    typed(&mut host, "one");
-    press(&mut host, crate::event::Key::Enter);
-    assert_eq!(host.root.keyboard_focus(), None);
-    assert_eq!(handed(&outbox, "Submit"), ["one"]);
-}
-
-#[test]
 fn a_field_that_keeps_the_focus_blurs_when_the_player_leaves_it() {
     use crate::event::Key;
     // Enter did not end the edit, so it is no focus loss, with a submit
@@ -2357,17 +2348,15 @@ fn typed_while_rewritten(keys: &str, rewrite: Rewrite, stored: &str) {
 
 #[test]
 fn a_plugin_that_formats_each_edit_does_not_stop_the_player_typing() {
-    typed_while_rewritten("12", one_decimal, "12.0");
-}
-
-#[test]
-fn a_plugin_that_limits_each_edit_does_not_stop_the_player_typing() {
-    typed_while_rewritten("12", within_limits, "12");
-}
-
-#[test]
-fn a_plugin_that_trims_each_edit_does_not_stop_the_player_typing() {
-    typed_while_rewritten(" a b ", trimmed, "a b");
+    // Formatted, limited and trimmed at each edit.
+    let cases: [(&str, Rewrite, &str); 3] = [
+        ("12", one_decimal, "12.0"),
+        ("12", within_limits, "12"),
+        (" a b ", trimmed, "a b"),
+    ];
+    for (keys, rewrite, stored) in cases {
+        typed_while_rewritten(keys, rewrite, stored);
+    }
 }
 
 #[test]

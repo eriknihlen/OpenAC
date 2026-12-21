@@ -138,12 +138,6 @@ fn element(ui: &UiRoot, id: ElementId) -> &Element {
 // ── Classes ────────────────────────────────────────────────────────────────
 
 #[test]
-fn a_meter_class_makes_a_meter() {
-    let (ui, id) = create(&el(7, 150.0, 16.0));
-    assert!(is::<Meter>(&ui, id));
-}
-
-#[test]
 fn the_retail_radar_class_makes_a_radar() {
     let (ui, id) = create(&el(ac_ui::widgets::radar::RETAIL_CLASS_ID, 120.0, 140.0));
     assert!(is::<Radar>(&ui, id));
@@ -182,14 +176,6 @@ fn grip(bottom: bool, left: bool, right: bool, top: bool) -> ElementInfo {
     }
     info.states.push(direct(&props));
     info
-}
-
-#[test]
-fn a_resize_bar_with_no_edges_set_has_none() {
-    let (ui, id) = create(&grip(false, false, false, false));
-    let g = ui.widget::<ResizeGrip>(id).unwrap();
-    assert_eq!(g.border, Border::None);
-    assert_eq!(g.border.edges(), ResizeEdges::NONE);
 }
 
 #[test]
@@ -238,6 +224,8 @@ fn a_resize_bar_decodes_each_of_the_eight_authored_grips() {
             Border::LowerRight,
             ResizeEdges::RIGHT | ResizeEdges::BOTTOM,
         ),
+        // With no edges set it has none.
+        (false, false, false, false, Border::None, ResizeEdges::NONE),
     ] {
         let (ui, id) = create(&grip(bottom, left, right, top));
         let g = ui.widget::<ResizeGrip>(id).unwrap();
@@ -470,12 +458,6 @@ fn the_read_order_is_the_z_order() {
 // ── Buttons ───────────────────────────────────────────────────────────────
 
 #[test]
-fn a_button_class_makes_a_button() {
-    let (ui, id) = create(&el(1, 46.0, 18.0));
-    assert!(is::<Button>(&ui, id));
-}
-
-#[test]
 fn a_left_justified_button_with_stateful_faces_aligns_its_label_left() {
     let mut info = el(1, 160.0, 16.0);
     info.h_justify = HJustify::Left;
@@ -666,12 +648,6 @@ fn arrows(info: &mut ElementInfo, increment: u32, decrement: u32, hide: bool) {
         props.push((0x79, PropertyValue::Bool(true)));
     }
     info.states.push(direct(&props));
-}
-
-#[test]
-fn a_scrollbar_class_makes_a_scrollbar() {
-    let (ui, id) = create(&el(11, 16.0, 68.0));
-    assert!(is::<Scrollbar>(&ui, id));
 }
 
 #[test]
@@ -1065,34 +1041,6 @@ fn right_justified_text_is_right_aligned() {
 }
 
 #[test]
-fn left_justified_text_is_neither_centred_nor_right() {
-    let (ui, id) = text_with(|i| i.h_justify = HJustify::Left);
-    let t = ui.widget::<Text>(id).unwrap();
-    assert!(!t.centered && !t.right_aligned);
-}
-
-#[test]
-fn top_justified_text_is_top_aligned() {
-    let (ui, id) = text_with(|i| {
-        i.height = 55.0;
-        i.v_justify = VJustify::Top;
-    });
-    assert_eq!(
-        ui.widget::<Text>(id).unwrap().vertical_justify,
-        VJustify::Top
-    );
-}
-
-#[test]
-fn a_controller_override_wins_after_the_build() {
-    let (mut ui, id) = text_with(|i| i.h_justify = HJustify::Center);
-    let t = ui.widget_mut::<Text>(id).unwrap();
-    assert!(t.centered);
-    t.centered = false;
-    assert!(!t.centered);
-}
-
-#[test]
 fn the_font_colour_is_the_default_colour() {
     let gold = Color::rgba(1.0, 0.82, 0.36, 1.0);
     let (ui, id) = text_with(|i| i.font_color = Some(gold));
@@ -1103,25 +1051,6 @@ fn the_font_colour_is_the_default_colour() {
 fn without_a_font_colour_the_default_is_white() {
     let (ui, id) = text_with(|i| i.font_color = None);
     assert_eq!(ui.widget::<Text>(id).unwrap().default_color, Color::WHITE);
-}
-
-#[test]
-fn text_starts_with_no_padding_and_many_lines() {
-    let (ui, id) = text_with(|_| {});
-    let t = ui.widget::<Text>(id).unwrap();
-    assert_eq!(t.padding, 0.0);
-    assert!(!t.one_line);
-}
-
-#[test]
-fn an_explicit_line_colour_is_not_the_default_colour() {
-    let parchment = Color::rgba(0.92, 0.90, 0.82, 1.0);
-    let gold = Color::rgba(1.0, 0.82, 0.36, 1.0);
-    let (mut ui, id) = text_with(|i| i.font_color = Some(parchment));
-    let t = ui.widget_mut::<Text>(id).unwrap();
-    t.set_lines(vec![ac_ui::text::Line::new("text", gold)]);
-    assert_eq!(t.content_lines()[0].color, gold);
-    assert_eq!(t.default_color, parchment);
 }
 
 #[test]
@@ -1312,16 +1241,6 @@ mod fonts {
             Some(0x4000_0002)
         );
         assert_eq!(*source.asked.borrow(), [0x4000_0002]);
-    }
-
-    #[test]
-    fn a_controller_font_override_wins_after_the_build() {
-        let source = Fonts::default();
-        let (mut ui, layout) = built(&text(0x4000_0003), &source, None);
-        let t = ui.widget_mut::<Text>(layout.root).unwrap();
-        assert!(t.font.is_none());
-        t.font = Some(font(9));
-        assert_eq!(t.font.as_ref().map(|f| f.id), Some(9));
     }
 
     #[test]

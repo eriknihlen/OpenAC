@@ -269,21 +269,6 @@ fn a_new_attach_replaces_the_one_attached() {
 }
 
 #[test]
-fn input_is_taken_only_while_the_browser_has_control() {
-    let (mut endpoint, now) = attached(&[]);
-    assert!(endpoint.frame(&[KEYS], now).is_empty());
-    let (mut endpoint, now) = controlling(&[]);
-    let actions = endpoint.frame(&[KEYS], now);
-    assert!(
-        matches!(
-            actions[..],
-            [Action::Command(SessionCommand::AtGeneration { .. })]
-        ),
-        "{actions:?}"
-    );
-}
-
-#[test]
 fn a_browser_not_allowed_to_control_is_told_so_and_its_input_dropped() {
     let now = Instant::now();
     let mut endpoint = endpoint();

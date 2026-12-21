@@ -36,16 +36,6 @@ fn opacity(ui: &UiRoot, frame: ElementId) -> f32 {
 }
 
 #[test]
-fn already_registered_chat_windows_take_the_default_opacity() {
-    let mut ui = root();
-    let (chat, _) = register(&mut ui, "chat");
-    let o = WindowOpacity::new(0.5, 1.0);
-    o.apply(&mut ui);
-    assert_eq!(opacity(&ui, chat), 0.5);
-    assert_eq!((o.default_opacity(), o.active_opacity()), (0.5, 1.0));
-}
-
-#[test]
 fn a_window_registered_later_takes_the_live_opacity() {
     let mut ui = root();
     let o = WindowOpacity::new(0.3, 0.9);

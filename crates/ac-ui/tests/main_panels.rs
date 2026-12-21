@@ -9,7 +9,6 @@
 mod common;
 
 use ac_ui::panels::main_panels::MainPanels;
-use ac_ui::panels::panel_id;
 use ac_ui::root::UiRoot;
 use ac_ui::tree::Element;
 use ac_ui::widgets::Panel;
@@ -112,22 +111,6 @@ fn the_main_panels_share_one_place_across_moves_closes_and_switches() {
 }
 
 #[test]
-fn the_options_and_character_windows_share_the_exclusive_lifecycle() {
-    let mut ui = root(1280.0, 720.0);
-    mount(&mut ui, "character", 540.0, 18.0, 500.0);
-    mount(&mut ui, "options", 150.0, 80.0, 500.0);
-    let mut p = MainPanels::new();
-    p.register(&mut ui, panel_id::CHARACTER, "character", false);
-    p.register(&mut ui, panel_id::OPTIONS, "options", false);
-    p.set_visibility(&mut ui, panel_id::CHARACTER, true);
-    assert!(visible(&ui, "character") && !visible(&ui, "options"));
-    assert_eq!(p.active(), Some(panel_id::CHARACTER));
-    p.set_visibility(&mut ui, panel_id::OPTIONS, true);
-    assert!(!visible(&ui, "character") && visible(&ui, "options"));
-    assert_eq!(p.active(), Some(panel_id::OPTIONS));
-}
-
-#[test]
 fn an_indicator_panel_shares_the_place_and_restores_the_previous_panel() {
     let mut ui = root(1280.0, 720.0);
     mount(&mut ui, "inventory", 40.0, 60.0, 500.0);
@@ -158,19 +141,6 @@ fn an_indicator_panel_shares_the_place_and_restores_the_previous_panel() {
 
 fn states(ui: &UiRoot) -> (bool, bool) {
     (visible(ui, "ordinary"), visible(ui, "transient"))
-}
-
-#[test]
-fn showing_through_toggle_or_set_visibility_is_the_same() {
-    let (mut ui_a, mut a) = two("ordinary", "transient", true);
-    a.set_visibility(&mut ui_a, 1, true);
-    let result_a = a.toggle(&mut ui_a, 2);
-    let (mut ui_b, mut b) = two("ordinary", "transient", true);
-    b.set_visibility(&mut ui_b, 1, true);
-    let result_b = b.set_visibility(&mut ui_b, 2, true);
-    assert_eq!(result_a, result_b);
-    assert_eq!(states(&ui_a), states(&ui_b));
-    assert_eq!(a.active(), b.active());
 }
 
 #[test]

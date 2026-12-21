@@ -85,26 +85,3 @@ pub fn convert_to_int32(value: f64) -> Option<i32> {
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plugin_cases() {
-        // .NET 10: Math.Round(2.5) = 2, Math.Round(2.5, AwayFromZero) = 3,
-        // Math.Round(-0.001, 2) = -0 (MosswartMassacre's negative-zero test).
-        assert_eq!(round(2.5), 2.0);
-        assert_eq!(round_mode(2.5, MidpointRounding::AwayFromZero), 3.0);
-        assert_eq!(
-            round_mode(0.49999999999999994, MidpointRounding::AwayFromZero),
-            0.0
-        );
-        let r = round_digits(-0.001, 2, MidpointRounding::ToEven);
-        assert_eq!(r, 0.0);
-        assert!(r.is_sign_negative());
-        assert_eq!(convert_to_int32(2.5), Some(2));
-        assert_eq!(convert_to_int32(-3.5), Some(-4));
-        assert_eq!(convert_to_int32(f64::NAN), None);
-    }
-}

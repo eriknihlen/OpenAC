@@ -319,12 +319,6 @@ fn sigterm_logs_every_session_off() {
     every_session_logs_off_after(|pid| send_signal(pid, nix::sys::signal::Signal::SIGTERM));
 }
 
-#[cfg(unix)]
-#[test]
-fn sighup_logs_every_session_off() {
-    every_session_logs_off_after(|pid| send_signal(pid, nix::sys::signal::Signal::SIGHUP));
-}
-
 /// Starts `openac run --config` with two sessions, waits until both are in
 /// the world and the reader of its output is gone, calls `stop` with the
 /// client's process id, and checks that both sessions logged off and

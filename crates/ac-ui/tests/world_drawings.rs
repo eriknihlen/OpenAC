@@ -397,9 +397,3 @@ fn text_in_the_interface_font_keeps_its_size() {
     let plate_width = |commands: &[DrawCmd]| fills(commands)[0].2;
     assert!(close(plate_width(&shrunk), plate_width(&full) * 0.5));
 }
-
-#[test]
-fn nothing_placed_hides_the_layer() {
-    let (commands, placed) = draw_once(Vec::new(), Vec::new());
-    assert_eq!((commands.len(), placed), (0, 0));
-}

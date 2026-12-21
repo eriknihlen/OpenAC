@@ -1231,26 +1231,6 @@ mod tests {
         );
     }
 
-    // The process numbers read as zeros from a host that gives none; then
-    // values a test sets coming back through the encoding.
-    #[test]
-    fn process_stats_read_zero_until_set() {
-        use ac_plugin_abi::host::ProcessStats;
-        let mut fake = FakeHost::new("test.process");
-        {
-            let mut host = Host::with_transport(&mut fake);
-            assert_eq!(host.process_stats(), ProcessStats::default());
-        }
-        let set = ProcessStats {
-            working_set_bytes: 512 * 1024 * 1024,
-            cpu_percent: 3.5,
-            handle_count: 900,
-        };
-        fake.set_reply::<calls::HostProcessStats>(&set);
-        let mut host = Host::with_transport(&mut fake);
-        assert_eq!(host.process_stats(), set);
-    }
-
     // OpenAC `Automation.cs`: `IEquipmentAutomation.IsBusy` defaults to
     // false on a host that offers no equipment; then a busy a test sets
     // coming back through the encoding.

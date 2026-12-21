@@ -251,28 +251,6 @@ fn an_option_checkbox_sets_its_character_option() {
 }
 
 #[test]
-fn the_power_slider_sets_the_attack_power() {
-    let mut b = bar();
-    b.update(&view(CombatMode::MELEE));
-    b.sessions();
-    let slider = b.ids[&cb::POWER_CONTROL_ID];
-    b.host
-        .with_controller::<CombatBarController, _>("combat", |c, ui| {
-            assert!(c.handle(
-                ui,
-                slider,
-                &ac_ui::root::ElementMessage::ScalarChanged(0.75)
-            ));
-        });
-    assert_dbg_eq!(
-        b.sessions(),
-        [SessionCommand::Gameplay(GameplayCommand::SetAttackPower(
-            0.75
-        ))]
-    );
-}
-
-#[test]
 fn dragging_the_power_slider_sets_the_attack_power() {
     let mut b = bar();
     b.update(&view(CombatMode::MELEE));

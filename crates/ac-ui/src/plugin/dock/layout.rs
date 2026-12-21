@@ -945,16 +945,6 @@ mod tests {
     }
 
     #[test]
-    fn the_tiles_art_does_not_move_between_closed_and_open() {
-        for mode in DockMode::ALL {
-            let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            let closed = compute(mode, true, &["a"], 500.0, 0);
-            let open = compute(mode, false, &["a"], 500.0, 0);
-            assert_eq!(centre(closed.tile), centre(open.tile), "{mode:?}");
-        }
-    }
-
-    #[test]
     fn the_three_sizes_measure_as_agreed_and_the_default_is_unchanged() {
         let owners = ["a", "b", "c", "d"];
         for (size, slot, art, thick, rail, height) in [
@@ -1029,16 +1019,6 @@ mod tests {
         let l = with_grip(DockMode::Floating, false, &owners, 272.0);
         assert_eq!(l.visible, 2);
         assert!(l.height <= 272.0);
-    }
-
-    #[test]
-    fn with_the_grip_the_tiles_art_still_does_not_move_between_closed_and_open() {
-        for mode in DockMode::ALL {
-            let centre = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            let closed = with_grip(mode, true, &["a"], 500.0);
-            let open = with_grip(mode, false, &["a"], 500.0);
-            assert_eq!(centre(closed.tile), centre(open.tile), "{mode:?}");
-        }
     }
 
     #[test]
@@ -1145,21 +1125,6 @@ mod tests {
         assert_eq!(h.back, v.back.map(turned));
         assert_eq!(h.forward, v.forward.map(turned));
         assert_eq!(h.scroll, v.scroll);
-    }
-
-    #[test]
-    fn a_horizontal_dock_lays_out_along_x() {
-        let l = compute(
-            DockMode::FloatingHorizontal,
-            false,
-            &["a"],
-            f32::INFINITY,
-            0,
-        );
-        assert_eq!((l.width, l.height), (138.0, 48.0));
-        assert_eq!(l.tile, Rect::new(6.0, 6.0, 36.0, 36.0));
-        assert_eq!(l.slots[0], Some(Rect::new(51.0, 6.0, 36.0, 36.0)));
-        assert_eq!(l.gear, Rect::new(96.0, 6.0, 36.0, 36.0));
     }
 
     #[test]

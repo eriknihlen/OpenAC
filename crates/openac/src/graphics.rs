@@ -513,10 +513,16 @@ mod tests {
             ("OPENAC_GPU_ADAPTER", "radeon"),
             ("OPENAC_GPU_FORCE_UNSUPPORTED", " "),
             ("OPENAC_NO_BLOCK_COMPRESSION", "true"),
+            ("OPENAC_MOTION_LOG", "1"),
         ])
         .unwrap();
         assert!(!env.no_block_compression);
         assert!(env.uncapped);
+        assert!(env.motion_log);
+        let options = env.host_options(None, None, None, &DisplaySettings::default());
+        assert!(options.graphics.motion_log);
+        assert!(!parse(&[("OPENAC_MOTION_LOG", "yes")]).unwrap().motion_log);
+        assert!(!parse(&[]).unwrap().motion_log);
         assert!(!env.frame_profiler);
         assert_eq!(env.frame_history, Some(PathBuf::from("logs/frames.csv")));
         assert_eq!(env.gpu_adapter.as_deref(), Some("radeon"));
@@ -565,16 +571,6 @@ mod tests {
         );
         assert_eq!(parse(&[]).unwrap().ac_dir, None);
         assert_eq!(parse(&[("OPENAC_AC_DIR", "")]).unwrap().ac_dir, None);
-    }
-
-    #[test]
-    fn the_motion_log_is_on_only_when_exactly_one() {
-        let env = parse(&[("OPENAC_MOTION_LOG", "1")]).unwrap();
-        assert!(env.motion_log);
-        let options = env.host_options(None, None, None, &DisplaySettings::default());
-        assert!(options.graphics.motion_log);
-        assert!(!parse(&[("OPENAC_MOTION_LOG", "yes")]).unwrap().motion_log);
-        assert!(!parse(&[]).unwrap().motion_log);
     }
 
     #[test]

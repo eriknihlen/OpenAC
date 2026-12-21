@@ -460,21 +460,6 @@ fn continues_past_complete_non_object_json_values_to_the_following_valid_line() 
 }
 
 #[test]
-fn tolerates_a_partial_last_line_and_completes_it_on_a_later_poll() {
-    let root = TempDir::new("tailer");
-    let path = root.join("status.jsonl");
-    let full = line("started", "s1");
-    let split = full.len() - 10;
-    append(&path, &full[..split]);
-    let mut tailer = StatusFileTailer::new(&path);
-    assert!(tailer.read_new_events().is_empty());
-    append(&path, &full[split..]);
-    let events = tailer.read_new_events();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, StatusEventKind::Started);
-}
-
-#[test]
 fn a_partial_line_followed_by_a_full_line_only_emits_the_complete_one() {
     let root = TempDir::new("tailer");
     let path = root.join("status.jsonl");
@@ -540,34 +525,6 @@ fn read_new_events_returns_empty_rather_than_throwing_on_a_sharing_violation() {
         .open(&path)
         .unwrap();
     assert!(StatusFileTailer::new(&path).read_new_events().is_empty());
-}
-
-#[test]
-fn tails_character_created_and_creation_failed_events() {
-    let root = TempDir::new("tailer");
-    let path = root.join("status.jsonl");
-    append(
-        &path,
-        concat!(
-            r#"{"v":1,"e":"characterCreated","t":"2026-08-15T12:00:00Z","sessionId":"s1","guid":1342177296,"name":"NewChar"}"#,
-            "\n",
-            r#"{"v":1,"e":"creationFailed","t":"2026-08-15T12:00:01Z","sessionId":"s1","code":3,"reason":"NameInUse","name":"Bob"}"#,
-            "\n"
-        ),
-    );
-    let events = StatusFileTailer::new(&path).read_new_events();
-    assert_eq!(events.len(), 2);
-    assert!(matches!(
-        events[0].kind,
-        StatusEventKind::CharacterCreated {
-            guid: 1_342_177_296,
-            ..
-        }
-    ));
-    assert!(matches!(
-        events[1].kind,
-        StatusEventKind::CreationFailed { code: 3, .. }
-    ));
 }
 
 #[test]

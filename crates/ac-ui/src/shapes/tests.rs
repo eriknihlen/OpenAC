@@ -183,22 +183,14 @@ fn a_stroke_thinner_than_a_pixel_is_one_pixel_wide_and_proportionally_fainter() 
 }
 
 #[test]
-fn a_stroke_thicker_than_the_shape_fills_it() {
-    let mut t = Vec::new();
-    stroke_rounded_rect(
-        (10.0, 10.0, 10.0, 10.0),
-        CornerRadii::default(),
-        WHITE,
-        30.0,
-        1.0,
-        &mut t,
-    );
-    assert_covers(40.0 * 40.0, &t, 0.005);
-}
-
-#[test]
 fn a_stroke_that_leaves_no_hole_covers_the_grown_rectangle() {
-    for (width, height, thickness) in [(100.0, 2.0, 2.0), (100.0, 1.0, 1.0), (100.0, 4.0, 4.0)] {
+    // The last row: a stroke thicker than the shape fills it.
+    for (width, height, thickness, tolerance) in [
+        (100.0, 2.0, 2.0, 0.01),
+        (100.0, 1.0, 1.0, 0.01),
+        (100.0, 4.0, 4.0, 0.01),
+        (10.0, 10.0, 30.0, 0.005),
+    ] {
         let mut t = Vec::new();
         stroke_rounded_rect(
             (10.0, 10.0, width, height),
@@ -209,7 +201,7 @@ fn a_stroke_that_leaves_no_hole_covers_the_grown_rectangle() {
             &mut t,
         );
         let expected = f64::from(width + thickness) * f64::from(height + thickness);
-        assert_covers(expected, &t, 0.01);
+        assert_covers(expected, &t, tolerance);
     }
 }
 
