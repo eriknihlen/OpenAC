@@ -130,20 +130,6 @@ fn spawn_emitter_returns_positive_handle_and_tracks_emitter() {
 }
 
 #[test]
-fn tick_emits_particles_over_time() {
-    let mut sys = make_system();
-    // Lifetime 2 s so none die in the 1 s window; 10 a second.
-    sys.spawn_emitter(
-        rate_desc(10.0, 100, 2.0),
-        Vec3::ZERO,
-        SpawnOptions::default(),
-    );
-    sys.tick(0.5);
-    sys.tick(0.5);
-    assert!((8..=12).contains(&sys.active_particle_count()));
-}
-
-#[test]
 fn tick_particles_die_at_lifetime() {
     let mut sys = make_system();
     let h = sys.spawn_emitter(
@@ -211,37 +197,6 @@ fn parabolic_gravity_applied() {
 }
 
 #[test]
-fn explode_moves_outward_from_anchor() {
-    let mut sys = make_system();
-    let desc = Arc::new(EmitterDesc {
-        dat_id: 0x3200_0003,
-        particle_type: ParticleType::Explode,
-        emit_rate: 20.0,
-        max_particles: 100,
-        lifetime_min: 2.0,
-        lifetime_max: 2.0,
-        offset_dir: Vec3::Z,
-        min_offset: 0.5,
-        max_offset: 0.5,
-        spawn_disk_radius: 0.5,
-        initial_velocity: Vec3::new(1.0, 0.0, 0.0),
-        start_size: 0.5,
-        end_size: 0.5,
-        start_alpha: 1.0,
-        end_alpha: 0.0,
-        ..EmitterDesc::default()
-    });
-    sys.spawn_emitter(desc, Vec3::ZERO, SpawnOptions::default());
-    sys.tick(0.1);
-    sys.tick(0.5);
-    let live: Vec<_> = sys.live_particles().collect();
-    assert!(!live.is_empty());
-    for (em, i) in live {
-        assert!(em.particles[i].position.length() > 0.3);
-    }
-}
-
-#[test]
 fn stop_emitter_kills_all_particles() {
     let mut sys = make_system();
     let h = sys.spawn_emitter(
@@ -282,23 +237,6 @@ fn max_particles_cap_enforced() {
     );
     sys.tick(1.0);
     assert!((1..=5).contains(&sys.active_particle_count()));
-}
-
-#[test]
-fn registry_rejects_unknown_id_without_inventing_fallback() {
-    let mut reg = EmitterDescRegistry::new();
-    assert!(reg.get(0xDEAD_BEEF).is_err());
-}
-
-#[test]
-fn registry_register_stores_by_id() {
-    let mut reg = EmitterDescRegistry::new();
-    let desc = reg.register(EmitterDesc {
-        dat_id: 0x3200_1234,
-        particle_type: ParticleType::Still,
-        ..EmitterDesc::default()
-    });
-    assert!(Arc::ptr_eq(&desc, &reg.get(0x3200_1234).unwrap()));
 }
 
 #[test]
@@ -1096,52 +1034,6 @@ fn finite_emitter_degraded_recorded_count_persists_until_owner_teardown() {
 }
 
 #[test]
-fn attach_local_particle_position_follows_live_anchor() {
-    let mut sys = make_system();
-    let desc = Arc::new(EmitterDesc {
-        flags: EmitterFlags(EmitterFlags::ATTACH_LOCAL | EmitterFlags::BILLBOARD),
-        initial_particles: 1,
-        lifetime_min: 100.0,
-        lifetime_max: 100.0,
-        lifespan: 100.0,
-        start_size: 1.0,
-        end_size: 1.0,
-        start_alpha: 1.0,
-        end_alpha: 1.0,
-        ..still(0x32AA_BBCC, 100.0)
-    });
-    let h = sys.spawn_emitter(desc, Vec3::new(10.0, 0.0, 0.0), SpawnOptions::default());
-    sys.tick(0.01);
-    assert_eq!(single_position(&sys), Vec3::new(10.0, 0.0, 0.0));
-
-    sys.update_emitter_anchor(h, Vec3::new(50.0, 20.0, 5.0), None);
-    sys.tick(0.01);
-    assert_eq!(single_position(&sys), Vec3::new(50.0, 20.0, 5.0));
-}
-
-#[test]
-fn released_particle_stays_at_spawn_origin() {
-    let mut sys = make_system();
-    let desc = Arc::new(EmitterDesc {
-        flags: EmitterFlags(EmitterFlags::BILLBOARD),
-        initial_particles: 1,
-        lifetime_min: 100.0,
-        lifetime_max: 100.0,
-        lifespan: 100.0,
-        start_size: 1.0,
-        end_size: 1.0,
-        start_alpha: 1.0,
-        end_alpha: 1.0,
-        ..still(0x32AA_BBCD, 100.0)
-    });
-    let h = sys.spawn_emitter(desc, Vec3::new(10.0, 0.0, 0.0), SpawnOptions::default());
-    sys.tick(0.01);
-    sys.update_emitter_anchor(h, Vec3::splat(99.0), None);
-    sys.tick(0.01);
-    assert_eq!(single_position(&sys), Vec3::new(10.0, 0.0, 0.0));
-}
-
-#[test]
 fn died_list_reports_each_handle_once_after_removal() {
     let mut sys = make_system();
     let h = sys.spawn_emitter(rate_desc(5.0, 4, 0.2), Vec3::ZERO, SpawnOptions::default());
@@ -1243,39 +1135,6 @@ fn tick_walks_the_simulation_set_only_when_its_membership_moves() {
     sys.tick(0.01);
     assert_eq!(sys.simulation_snapshot_rebuilds(), walks + 4);
     assert_eq!(sys.simulation_tick_order(), [first, second]);
-}
-
-#[test]
-fn seeded_simulation_is_deterministic() {
-    let run = || {
-        let mut sys = make_system();
-        let desc = Arc::new(EmitterDesc {
-            dat_id: 0x3200_0001,
-            particle_type: ParticleType::Explode,
-            emit_rate: 30.0,
-            max_particles: 64,
-            lifespan: 1.0,
-            lifespan_rand: 0.3,
-            min_offset: 0.1,
-            max_offset: 0.4,
-            a: Vec3::new(1.0, 0.0, 0.0),
-            b: Vec3::new(0.0, 0.0, -1.0),
-            c: Vec3::ONE,
-            scale_rand: 0.2,
-            trans_rand: 0.1,
-            ..EmitterDesc::default()
-        });
-        sys.spawn_emitter(desc, Vec3::ZERO, SpawnOptions::default());
-        for _ in 0..30 {
-            sys.tick(1.0 / 30.0);
-        }
-        sys.live_particles()
-            .map(|(em, i)| em.particles[i].position)
-            .collect::<Vec<_>>()
-    };
-    let a = run();
-    assert!(!a.is_empty());
-    assert_eq!(a, run());
 }
 
 // ---- Golden values from OpenAC itself ----

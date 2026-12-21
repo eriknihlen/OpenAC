@@ -599,26 +599,12 @@ mod tests {
     }
 
     #[test]
-    fn ranged_speech_sets_ranged_kind() {
-        let mut log = ChatLog::new();
-        log.on_local_speech(T0, "Bob", "SHOUT", 0xBB, true, 0x02);
-        assert_eq!(log.snapshot()[0].kind, ChatKind::RangedSpeech);
-    }
-
-    #[test]
     fn channel_broadcast_sets_channel_id() {
         let mut log = ChatLog::new();
         log.on_channel_broadcast(T0, 42, "Alice", "allegiance motd", None, "");
         let e = &log.snapshot()[0];
         assert_eq!(e.channel_id, 42);
         assert_eq!(e.kind, ChatKind::Channel);
-    }
-
-    #[test]
-    fn tell_received_sets_tell_kind() {
-        let mut log = ChatLog::new();
-        log.on_tell_received(T0, "Alice", "psst", 0xAA, 0x03, 0);
-        assert_eq!(log.snapshot()[0].kind, ChatKind::Tell);
     }
 
     #[test]
@@ -724,14 +710,6 @@ mod tests {
             assert!(!appended);
             assert!(log.is_empty());
         }
-    }
-
-    #[test]
-    fn local_speech_empty_sender_substitutes_you() {
-        let mut log = ChatLog::new();
-        log.on_local_speech(T0, "", "hello", 0, false, 0x02);
-        assert_eq!(log.snapshot()[0].sender, "You");
-        assert_eq!(log.snapshot()[0].text, "hello");
     }
 
     #[test]

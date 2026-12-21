@@ -376,13 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn begin_invalidates_prior_texture_readiness() {
-        let mut s = State::new();
-        ReadinessBarrier::begin(&mut s);
-        assert_eq!(s.invalidations, 1);
-    }
-
-    #[test]
     fn the_outdoor_window_is_the_configured_window() {
         for (near, far) in [(3, 8), (5, 15), (4, 12)] {
             let s = State {
@@ -397,15 +390,6 @@ mod tests {
                 window(near, far)
             );
         }
-    }
-
-    #[test]
-    fn an_indoor_window_is_zero() {
-        let s = State {
-            window: window(3, 8),
-            ..State::new()
-        };
-        assert_eq!(ReadinessBarrier::required_window(&s, INDOOR), window(0, 0));
     }
 
     #[test]

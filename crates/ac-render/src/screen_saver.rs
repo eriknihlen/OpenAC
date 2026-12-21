@@ -436,12 +436,8 @@ mod tests {
         assert_eq!(step(true, true, false), Step::Stay);
         assert_eq!(step(true, false, false), Step::Release);
         assert_eq!(step(false, false, false), Step::Stay);
-    }
-
-    /// A system that cannot keep the screen awake is told once, not on
-    /// every resize, and a hold already taken is still let go.
-    #[test]
-    fn a_refused_hold_is_not_asked_again() {
+        // A system that cannot keep the screen awake is told once, not on
+        // every resize, and a hold already taken is still let go.
         assert_eq!(step(false, true, true), Step::Stay);
         assert_eq!(step(true, false, true), Step::Release);
     }

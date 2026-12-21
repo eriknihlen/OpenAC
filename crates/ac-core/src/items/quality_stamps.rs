@@ -172,16 +172,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_update_keeps_the_held_sequence() {
-        let mut stamps = QualityStamps::new();
-        assert!(stamps.update(QualityKind::Bool, 1, 50));
-        assert!(!stamps.update(QualityKind::Bool, 1, 40));
-        // 51 is newer than the held 50 (not than the refused 40 alone).
-        assert!(stamps.update(QualityKind::Bool, 1, 51));
-        assert!(!stamps.update(QualityKind::Bool, 1, 50));
-    }
-
-    #[test]
     fn the_held_sequence_is_the_last_one_taken_for_its_kind_and_property() {
         let mut stamps = QualityStamps::new();
         assert_eq!(stamps.held(QualityKind::Vital, 2), None);

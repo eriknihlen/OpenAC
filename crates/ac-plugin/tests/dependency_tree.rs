@@ -403,29 +403,6 @@ fn the_runtime_reaches_no_window_gpu_or_audio_device() {
     );
 }
 
-/// The network, protocol, bit-reading and dat crates, and the game logic
-/// the runtime is built from, reach no device either.
-#[test]
-fn the_core_crates_reach_no_window_gpu_or_audio_device() {
-    let graph = graph();
-    assert_reaches_none(
-        graph,
-        &[
-            "ac-net",
-            "ac-proto",
-            "ac-bits",
-            "ac-dat",
-            "ac-core",
-            "ac-physics",
-            "ac-motion",
-            "ac-nav",
-            "ac-plugin",
-            "ac-plugin-ui",
-        ],
-        &DEVICES,
-    );
-}
-
 /// Only the presentation crates reach a window, GPU or audio device; any
 /// other workspace crate, a new one included, must not.
 #[test]

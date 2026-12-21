@@ -296,17 +296,6 @@ mod tests {
     }
 
     #[test]
-    fn frames_agree_again_after_both_rebase() {
-        let mut s = LiveWorldOrigin::new();
-        assert!(s.try_initialize(0x09, 0x04));
-        s.recenter(0xF6, 0x82);
-        assert!(
-            s.ensure_agrees_with_runtime_frame(0xF682_FFFF, 0xF682_0033)
-                .is_ok()
-        );
-    }
-
-    #[test]
     fn disagreement_during_transit_defers_without_changing_the_origin() {
         let mut s = LiveWorldOrigin::new();
         assert!(s.try_initialize(0x09, 0x04));

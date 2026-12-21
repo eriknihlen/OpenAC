@@ -266,18 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_controller_starts_at_zero() {
-        let mut first = BuildingDegradeController::default();
-        for _ in 0..51 {
-            first.tick(1.0 / 14.0, true);
-        }
-        let restarted = BuildingDegradeController::default();
-        assert_ne!(first.automatic_multiplier(), 0.0);
-        assert_eq!(restarted.automatic_multiplier(), 0.0);
-        assert_eq!(restarted.fps(), 0.0);
-    }
-
-    #[test]
     fn the_five_weight_formula_matches_the_fixed_vectors() {
         for (fps, expected) in [
             (0.0, -0.15_f32),

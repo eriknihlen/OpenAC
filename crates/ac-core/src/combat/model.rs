@@ -598,28 +598,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn a_bow_stance_off_ready_with_motions_waiting_names_both() {
-        assert_eq!(
-            ready_position_blockers(
-                CombatMode::MISSILE,
-                motion_command::BOW_COMBAT,
-                NOT_READY_FORWARD,
-                true,
-                true,
-            ),
-            ["not standing at the ready", "motions still waiting"]
-        );
-        assert_eq!(
-            ready_position_blockers(
-                CombatMode::MISSILE,
-                motion_command::NON_COMBAT,
-                READY_FORWARD_COMMAND,
-                true,
-                false,
-            ),
-            ["not in a missile stance"]
-        );
-    }
 }

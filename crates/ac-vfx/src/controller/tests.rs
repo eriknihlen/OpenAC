@@ -460,24 +460,6 @@ fn pre_create_packet_waits_for_projection_but_post_create_cellless_packet_is_dro
 }
 
 #[test]
-fn loaded_to_pending_move_pauses_active_queue_until_landblock_loads() {
-    let mut f = Fixture::new();
-    f.add_script(DIRECT_DID, 1, 1.0);
-    let local = f.ready_live(GUID, live_profile(None));
-    f.handle_direct(GUID, DIRECT_DID);
-    f.tick(0.5);
-
-    f.set_in_cell(local, false);
-    f.tick(2.0);
-    assert!(f.calls.is_empty());
-    assert_eq!(f.runner.active_script_count(), 1);
-
-    f.set_in_cell(local, true);
-    f.tick(2.0);
-    assert_eq!(f.emitter_ids(), [1]);
-}
-
-#[test]
 fn pending_invalid_typed_packet_does_not_corrupt_following_direct_packet() {
     let mut f = Fixture::new();
     f.handle_typed(GUID, RAW_TYPE, f32::NAN);

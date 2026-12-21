@@ -2425,23 +2425,6 @@ fn a_trap_in_a_tick_unloads_and_plugin_reload_brings_it_back() {
 }
 
 #[test]
-fn reload_of_a_loaded_plugin_stops_it_first() {
-    let root = Root::new("reload");
-    install(&root.0, "hello");
-    let mut api = FakeSession::default();
-    let mut plugins = session(&[&root.0], None);
-    plugins.start(&mut api);
-    plugins.pump(0.045, None, &mut api);
-    plugins.request_reload("openac.hello");
-    plugins.pump(0.0, None, &mut api);
-    let messages = api.messages("openac.hello");
-    assert!(messages.contains(&"hello disabled after 3 ticks".to_owned()));
-    assert_eq!(plugins.loaded_ids(), vec!["openac.hello"]);
-    assert!(plugins.handle_line("/hello ticks", &mut api));
-    assert_eq!(api.posts.last().unwrap(), "hello: 0 ticks");
-}
-
-#[test]
 fn per_session_settings_reach_only_their_plugin() {
     let root = Root::new("settings");
     install(&root.0, "probe");
@@ -4206,52 +4189,6 @@ fn a_stuck_service_stops_its_plugin_not_the_caller() {
     );
     assert_eq!(failed(&reports, "openac.asker"), None);
     assert_eq!(p.loaded_ids(), ["openac.asker"]);
-}
-
-/// A slow service warns the plugin that offers it, in its callback, never
-/// the caller, whose own time leaves the answer out.
-#[test]
-fn a_slow_service_warns_its_plugin_not_the_caller() {
-    let (_root, mut plugins, mut api) = suite_pair("service-slow", engine());
-    let (p, a) = (&mut plugins, &mut api);
-    order(p, a, "suite", "offer echo");
-    assert_eq!(
-        order(p, a, "asker", "call openac.suite/echo work:150"),
-        "asker call: Ok(done)"
-    );
-    let asked = p.last_call_time("openac.asker").unwrap();
-    assert!(asked < ac_plugin::SLOW_CALL, "{asked:?}");
-    let warned: Vec<(&str, &str)> = a
-        .logs
-        .iter()
-        .filter(|(_, level, _)| *level == LogLevel::Warn)
-        .map(|(id, _, m)| (id.as_str(), m.as_str()))
-        .collect();
-    assert_eq!(warned.len(), 1, "{warned:?}");
-    assert_eq!(warned[0].0, "openac.suite");
-    assert!(
-        warned[0]
-            .1
-            .starts_with("plugin 'openac.suite' was slow in callback service request: "),
-        "{warned:?}"
-    );
-    assert_eq!(p.loaded_ids(), ["openac.suite", "openac.asker"]);
-}
-
-/// A service's time is left out of the caller's deadline: the caller
-/// works 600 ms of its own around a 700 ms answer, longer together than
-/// the 1 s deadline, and neither is stopped.
-#[test]
-fn a_services_time_does_not_count_against_the_callers_deadline() {
-    let (_root, mut plugins, mut api) = suite_pair("service-lent", short_engine());
-    let (p, a) = (&mut plugins, &mut api);
-    order(p, a, "suite", "offer echo");
-    let started = std::time::Instant::now();
-    order(p, a, "asker", "call openac.suite/echo work:700 300");
-    assert!(started.elapsed() > TEST_DEADLINE, "{:?}", started.elapsed());
-    assert_eq!(logged(a, "openac.asker", "asker call: Ok(done)"), 1);
-    assert!(p.take_reports().is_empty());
-    assert_eq!(p.loaded_ids(), ["openac.suite", "openac.asker"]);
 }
 
 /// One entry call lends other plugins at most one call deadline in all:

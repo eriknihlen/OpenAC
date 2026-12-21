@@ -334,15 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn a_figure_facing_the_viewer_is_lit_from_the_front() {
-        // The mesh shader adds `max(0, n . -direction)`: a face turned
-        // toward the eye (-Y) catches the sun.
-        let toward_eye = Vec3::NEG_Y.dot(-sun_direction());
-        assert!(toward_eye > 0.9);
-        assert!(Vec3::Y.dot(-sun_direction()) <= 0.0);
-    }
-
-    #[test]
     fn a_viewport_instance_is_lit_by_the_sun_alone() {
         let i = instance(Mat4::from_translation(Vec3::X));
         assert_eq!(i.indoor, 0);

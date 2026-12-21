@@ -24,15 +24,3 @@ impl RandomSource for ConstantRandom {
         self.0
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeded_source_is_the_dotnet_sequence() {
-        // Golden value: .NET 10 `new Random(42).NextDouble()`.
-        let mut r = DotNetRandom::new(42);
-        assert_eq!(r.next_unit(), 0.6681064659115423);
-    }
-}

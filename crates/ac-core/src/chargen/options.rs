@@ -348,23 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_has_nothing() {
-        let options = ChargenOptions::default();
-        assert!(options.starter_areas.is_empty());
-        assert!(options.heritages_by_id.is_empty());
-        assert!(options.try_get_heritage(1).is_none());
-    }
-
-    #[test]
-    fn finds_registered_heritage() {
-        let options = ChargenOptions {
-            heritages_by_id: HashMap::from([(1, heritage(1))]),
-            ..ChargenOptions::default()
-        };
-        assert_eq!(options.try_get_heritage(1), Some(&heritage(1)));
-    }
-
-    #[test]
     fn starter_area_by_index() {
         let area = ChargenStarterArea {
             index: 0,

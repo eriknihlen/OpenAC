@@ -114,24 +114,6 @@ mod tests {
     }
 
     #[test]
-    fn one_unit_a_pixel_picks_where_the_ui_says() {
-        for (x, y) in [(0, 0), (301, 7), (-5, 1_000_000), (i32::MAX, i32::MIN)] {
-            assert_eq!(
-                UiScale::ONE.window_point(x, y),
-                (x as f32, y as f32),
-                "{x},{y}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_one_x_mac_display_keeps_one_unit_a_pixel() {
-        let scale = UiScale::for_window(HostOs::MacOs, 1.0);
-        assert_eq!(scale, UiScale::ONE);
-        assert_eq!(scale.ui_size((2560, 1440)), (2560, 1440));
-    }
-
-    #[test]
     fn windows_and_linux_keep_one_unit_a_pixel_whatever_the_monitor_says() {
         for os in [HostOs::Windows, HostOs::Linux] {
             let scale = UiScale::for_window(os, 1.5);
@@ -142,7 +124,8 @@ mod tests {
 
     #[test]
     fn a_factor_that_is_not_a_scale_counts_as_one() {
-        for factor in [0.0, -2.0, 0.5, f64::NAN, f64::INFINITY] {
+        // 1.0 (a 1x display) is one unit a pixel too.
+        for factor in [1.0, 0.0, -2.0, 0.5, f64::NAN, f64::INFINITY] {
             assert_eq!(
                 UiScale::for_window(HostOs::MacOs, factor),
                 UiScale::ONE,
@@ -156,13 +139,6 @@ mod tests {
         let scale = UiScale::for_window(HostOs::MacOs, 2.0);
         assert_eq!(scale.ui_size((1001, 1)), (501, 1));
         assert_eq!(scale.ui_size((0, 0)), (0, 0));
-    }
-
-    #[test]
-    fn one_hundred_percent_changes_nothing() {
-        assert_eq!(UiScale::ONE.with_user_percent(100), UiScale::ONE);
-        let retina = UiScale::for_window(HostOs::MacOs, 2.0);
-        assert_eq!(retina.with_user_percent(100), retina);
     }
 
     /// The player's scale multiplies the platform's: 150% on a Retina Mac

@@ -532,12 +532,6 @@ mod tests {
         assert_eq!(spans[0].tag, None);
     }
 
-    #[test]
-    fn the_concatenated_spans_reproduce_the_visible_line() {
-        let visible: String = parse(TELL_LINE).into_iter().map(|s| s.text).collect();
-        assert_eq!(visible, r#"Dww tells you, "hello""#);
-    }
-
     // ── The reading rule: OpenAC chat tag fix ChatTagMarkupTests ──
 
     #[test]

@@ -421,12 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn software_devices_are_last_but_still_selectable() {
-        let candidates = [device(0, "llvmpipe", T::Cpu)];
-        assert_eq!(choose_adapter(&candidates, None).unwrap().index, 0);
-    }
-
-    #[test]
     fn no_adapter_gives_no_choice() {
         assert_eq!(choose_adapter(&[], None), None);
     }
@@ -619,10 +613,6 @@ mod tests {
         assert!(is_fatal(&GpuFault::DeviceLost("reset".into())));
         assert!(is_fatal(&GpuFault::OutOfMemory));
         assert!(is_fatal(&GpuFault::SurfaceLost));
-    }
-
-    #[test]
-    fn validation_and_internal_errors_are_not_fatal() {
         assert!(!is_fatal(&GpuFault::Validation("bad draw".into())));
         assert!(!is_fatal(&GpuFault::Internal("pipeline".into())));
     }

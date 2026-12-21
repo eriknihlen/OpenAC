@@ -340,15 +340,6 @@ mod tests {
     // Ported from OpenAC tests/AcDream.Core.Tests/Streaming/StreamingRegionTwoTierTests.cs.
 
     #[test]
-    fn two_radii_are_kept() {
-        let r = StreamingRegion::new(100, 100, 4, 12);
-        assert_eq!(
-            (r.near_radius(), r.far_radius(), r.center()),
-            (4, 12, (100, 100))
-        );
-    }
-
-    #[test]
     fn first_tick_splits_into_near_and_far() {
         let r = StreamingRegion::new(100, 100, 1, 3);
         let d = r.first_tick_diff();

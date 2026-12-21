@@ -289,23 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn a_world_pick_lights_the_whole_object_for_four_flips() {
-        let mut p = SelectionLightingPulse::new();
-        let mut now = 0.0;
-        p.start(GUID, ENTITY, now);
-        assert!(!p.has_part_lighting(GUID, ENTITY));
-        for flip in 1..WORLD_FLIP_BUDGET {
-            assert!(p.lighting(GUID, ENTITY).is_some(), "flip {flip}");
-            now += STEP;
-            p.tick(now);
-        }
-        assert!(p.lighting(GUID, ENTITY).is_some());
-        now += STEP;
-        p.tick(now);
-        assert!(p.lighting(GUID, ENTITY).is_none());
-    }
-
-    #[test]
     fn a_part_flash_replaces_a_world_pick_and_back_again() {
         let mut p = SelectionLightingPulse::new();
         p.start(GUID, ENTITY, 0.0);

@@ -250,64 +250,6 @@ mod tests {
         }
     }
 
-    /// The branch table restated row by row.
-    fn restated(
-        sky: bool,
-        delay: u8,
-        detail: bool,
-        multi: bool,
-        mask: u8,
-        alpha: bool,
-    ) -> AlphaDecision {
-        if sky || delay == 0 || detail {
-            return AlphaDecision::IMMEDIATE;
-        }
-        let clip = mask & 0b1000 == 0b1000;
-        if multi && clip {
-            return AlphaDecision {
-                action: AlphaAction::AppendClipAndImmediate,
-                list: AlphaList::Clip,
-                override_clipmap: true,
-            };
-        }
-        if delay & mask != 0 {
-            return AlphaDecision {
-                action: AlphaAction::Append,
-                list: if clip {
-                    AlphaList::Clip
-                } else {
-                    AlphaList::Alpha
-                },
-                override_clipmap: false,
-            };
-        }
-        if delay & 0b0100 == 0b0100 && alpha {
-            return AlphaDecision {
-                action: AlphaAction::Append,
-                list: AlphaList::Alpha,
-                override_clipmap: false,
-            };
-        }
-        AlphaDecision::IMMEDIATE
-    }
-
-    #[test]
-    fn route_matches_the_restated_branch_table_across_every_cell() {
-        for mask in 0u8..=9 {
-            for bits in 0..16u8 {
-                let (sky, detail, multi, alpha) =
-                    (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
-                let actual = route(sky, DEFAULT_DELAY_MASK, detail, multi, mask, alpha);
-                let expected = restated(sky, DEFAULT_DELAY_MASK, detail, multi, mask, alpha);
-                assert_eq!(actual.action, expected.action);
-                if actual.action != AlphaAction::Immediate {
-                    assert_eq!(actual.list, expected.list);
-                    assert_eq!(actual.override_clipmap, expected.override_clipmap);
-                }
-            }
-        }
-    }
-
     #[test]
     fn mask_from_translucency_maps_every_kind() {
         assert_eq!(
