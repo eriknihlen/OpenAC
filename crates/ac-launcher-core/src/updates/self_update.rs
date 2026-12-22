@@ -642,17 +642,32 @@ impl LauncherSelfUpdateManager {
         }
 
         self.verify_payload(&plan, cancel)?;
-        let previous = read_and_verify_install_record(&expected_target, &plan.rid, cancel)
-            .map_err(|error| {
-                if error.is_cancelled() {
-                    error
-                } else {
-                    UpdateError::failed(format!(
-                        "This launcher's files do not match its install record \
+        let previous = read_install_record(&expected_target, &plan.rid).map_err(|error| {
+            UpdateError::failed(format!(
+                "This launcher's install record '{INSTALL_RECORD_FILE_NAME}' cannot be used: \
+                 {error}"
+            ))
+        })?;
+        // A release unpacked by hand over an updated launcher leaves the
+        // older update's record behind. A record that does not describe the
+        // files is ignored, as if there were none: the update replaces its
+        // own files (the journal records and backs up what is there) and
+        // removes nothing on the stale record's word.
+        let previous = match previous {
+            Some(record) => match verify_owned_files(&expected_target, &record, cancel) {
+                Ok(()) => Some(record),
+                Err(error) if error.is_cancelled() => return Err(error),
+                // A file that could not be read says nothing about the record.
+                Err(error) if error.is_io() => {
+                    return Err(UpdateError::failed(format!(
+                        "This launcher's files could not be checked against its install record \
                          '{INSTALL_RECORD_FILE_NAME}': {error}"
-                    ))
+                    )));
                 }
-            })?;
+                Err(_) => None,
+            },
+            None => None,
+        };
         let apply = build_apply_journal(&plan, previous.as_ref(), &expected_target, cancel)?;
         let apply = self.prepare_target_transaction(&plan, apply, cancel)?;
         // No launcher file is moved, replaced or removed before this state
@@ -2183,10 +2198,10 @@ fn verify_file(
     Ok(())
 }
 
-fn read_and_verify_install_record(
+/// The install record, checked in itself but not against the files.
+fn read_install_record(
     target_directory: &Path,
     rid: &str,
-    cancel: &CancelToken,
 ) -> Result<Option<LauncherBinaryInstallRecord>, UpdateError> {
     let path = target_directory.join(INSTALL_RECORD_FILE_NAME);
     if !path.is_file() {
@@ -2207,10 +2222,19 @@ fn read_and_verify_install_record(
     validate_install_record(record.as_ref(), rid)?;
     let record =
         record.ok_or_else(|| UpdateError::failed("The launcher ownership record is invalid."))?;
+    Ok(Some(record))
+}
+
+/// Checks that every file `record` names is in place as it was installed.
+fn verify_owned_files(
+    target_directory: &Path,
+    record: &LauncherBinaryInstallRecord,
+    cancel: &CancelToken,
+) -> Result<(), UpdateError> {
     for file in &record.files {
         verify_file(target_directory, file, "Owned launcher", cancel)?;
     }
-    Ok(Some(record))
+    Ok(())
 }
 
 fn verify_installed_ownership_matches_plan(
@@ -2218,7 +2242,10 @@ fn verify_installed_ownership_matches_plan(
     target_directory: &Path,
     cancel: &CancelToken,
 ) -> Result<(), UpdateError> {
-    let record = read_and_verify_install_record(target_directory, &plan.rid, cancel)?;
+    let record = read_install_record(target_directory, &plan.rid)?;
+    if let Some(record) = &record {
+        verify_owned_files(target_directory, record, cancel)?;
+    }
     if !record.is_some_and(|record| record.version == plan.version && record.files == plan.files) {
         return Err(UpdateError::failed(
             "The installed launcher ownership record does not match the pending plan.",
