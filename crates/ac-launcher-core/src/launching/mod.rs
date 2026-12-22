@@ -11,6 +11,7 @@ mod windows_console;
 
 pub use console_text::{
     SessionConsoleLine, SessionConsoleRun, TYPED_PREFIX, color_for_tag, parse_line, read_line,
+    speaker,
 };
 pub use document::{
     ComposeError, ComposedSessionConfig, LauncherSessionConfigService, STANDARD_INPUT_REFERENCE,

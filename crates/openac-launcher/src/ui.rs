@@ -4,6 +4,7 @@
 
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui, Vec2};
 
+use ac_launcher_core::launching::speaker;
 use ac_launcher_core::plugins::PluginReleaseChannel;
 use ac_launcher_core::profiles::{ClientAgentAccess, LauncherAgentAccess, LauncherTextEditorKind};
 use ac_launcher_core::window::accounts::{AccountGroup, AccountServerRow, RowLaunchMode};
@@ -11,6 +12,7 @@ use ac_launcher_core::window::agent_access::{
     AgentAccessPanel, describe_client_access, describe_launcher_access,
 };
 use ac_launcher_core::window::closing::ClosingClientState;
+use ac_launcher_core::window::console::{ConsoleChannel, SessionConsole};
 use ac_launcher_core::window::install_folder::InstallFolderRow;
 use ac_launcher_core::window::plugins_panel::{
     BETA_CHANNEL_LABEL, PluginDiscoverRow, PluginInstalledRow, STABLE_CHANNEL_LABEL,
@@ -954,7 +956,28 @@ fn account_row(
         });
         // OpenAC sets the session text 2 px lower (`Margin="0,2,0,0"`) to sit level
         // with the combo boxes' larger text.
-        let session = columns.cell(4, y).translate(Vec2::new(0.0, 2.0));
+        let mut session = columns.cell(4, y).translate(Vec2::new(0.0, 2.0));
+        // While a client runs without a window its Console button stands
+        // beside Options; Stop moves one place left, into the status text's
+        // room.
+        let beside_options = columns.cell(5, y);
+        let mut play = beside_options;
+        if row.can_open_console() {
+            let place = beside_options.width() + ACCOUNT_COLUMN_SPACING;
+            play = play.translate(Vec2::new(-place, 0.0));
+            session.max.x -= place;
+            grid_cell(ui, beside_options, centered, |ui| {
+                let size = Vec2::new(ui.available_width(), CONTROL_HEIGHT);
+                let console = egui::Button::new("Console").min_size(size);
+                if ui
+                    .add_enabled(state.interact, console)
+                    .on_hover_text("Chat and commands for this client")
+                    .clicked()
+                {
+                    act(RowAction::Console);
+                }
+            });
+        }
         cells[4] = grid_cell(ui, session, centered, |ui| match row.hold_text.as_deref() {
             // The server's hold counts down in place of the status (the window
             // redraws at least every 250 ms).
@@ -965,7 +988,7 @@ fn account_row(
                 cut(ui, muted(&row.status)).on_hover_text(&row.status);
             }
         });
-        cells[5] = grid_cell(ui, columns.cell(5, y), centered, |ui| {
+        cells[5] = grid_cell(ui, play, centered, |ui| {
             let size = Vec2::new(ui.available_width(), CONTROL_HEIGHT);
             if row.is_active() || row.is_restarting {
                 let stop = egui::Button::new("Stop").min_size(size);
@@ -1022,7 +1045,6 @@ fn account_row(
                             row.character_name().is_some(),
                             RowAction::CharacterPlugins,
                         );
-                        item(ui, "Console", row.can_open_console(), RowAction::Console);
                         ui.separator();
                         item(ui, "Open logs folder", state.has_logs, RowAction::OpenLogs);
                         let remove = row.character_name().is_some() && !row.is_active();
@@ -2921,7 +2943,9 @@ fn remove_dialog(window: &mut Window, ui: &mut Ui) {
 // --- Consoles ----------------------------------------------------------------------------
 
 /// A windowless session's console. OpenAC opens a window of its own; here
-/// it floats inside the launcher.
+/// it floats inside the launcher. It is typed into as the game's chat box
+/// is: a channel menu, Up and Down for the lines sent before, a click on a
+/// speaker's name for a tell, and the cursor stays after Enter.
 fn consoles(app: &mut LauncherApp, ctx: &egui::Context) {
     let window = &mut app.window;
     let mut send = None;
@@ -2935,46 +2959,8 @@ fn consoles(app: &mut LauncherApp, ctx: &egui::Context) {
             .open(&mut open)
             .default_size([720.0, 420.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .auto_shrink([false, false])
-                    .max_height(ui.available_height() - 36.0)
-                    .show(ui, |ui| {
-                        for runs in console.lines(verbose) {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                for run in runs {
-                                    let color = if run.dim {
-                                        Color32::from_rgb(0x7A, 0x88, 0x90)
-                                    } else {
-                                        run.color.map_or(theme::TEXT, theme::rgb)
-                                    };
-                                    ui.label(RichText::new(run.text).monospace().color(color));
-                                }
-                            });
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut console.input)
-                            .desired_width(ui.available_width() - 150.0),
-                    );
-                    let entered = response.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    if (ui
-                        .add_enabled(console.can_send(), egui::Button::new("Send"))
-                        .clicked()
-                        || entered)
-                        && console.can_send()
-                    {
-                        send = Some(index);
-                    }
-                    ui.checkbox(&mut verbose, "Verbose").on_hover_text(
-                        "Show everything the client writes, not only chat and status",
-                    );
-                });
-                if !console.notice.is_empty() {
-                    ui.label(error_text(console.notice.clone()));
+                if console_body(console, &mut verbose, ui) {
+                    send = Some(index);
                 }
             });
         console.is_open = open;
@@ -2983,6 +2969,145 @@ fn consoles(app: &mut LauncherApp, ctx: &egui::Context) {
     if let Some(index) = send {
         window.send_console_line(index);
     }
+}
+
+/// A console's lines and its input line. True when the line is to be sent.
+fn console_body(console: &mut SessionConsole, verbose: &mut bool, ui: &mut Ui) -> bool {
+    let mut send = false;
+    let mut tell = None;
+    // The input row, and the notice below it.
+    let below = if console.notice.is_empty() {
+        36.0
+    } else {
+        60.0
+    };
+    let scrolled = egui::ScrollArea::vertical()
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+        .max_height(ui.available_height() - below)
+        .show(ui, |ui| {
+            for runs in console.lines(*verbose) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for run in runs {
+                        let color = if run.dim {
+                            Color32::from_rgb(0x7A, 0x88, 0x90)
+                        } else {
+                            run.color.map_or(theme::TEXT, theme::rgb)
+                        };
+                        if let Some(name) = console_run(ui, &run.text, color) {
+                            tell = Some(name);
+                        }
+                    }
+                });
+            }
+        });
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("channel")
+            .selected_text(console.channel.caption())
+            .width(64.0)
+            .show_ui(ui, |ui| {
+                for channel in ConsoleChannel::ALL {
+                    ui.selectable_value(&mut console.channel, channel, channel.menu_text());
+                }
+            })
+            .response
+            .on_hover_text("Where a line without a command goes");
+        let input = console_input_id(&console.session_id);
+        let telling = tell.is_some();
+        let mut replaced = telling;
+        if let Some(name) = tell {
+            console.start_tell(&name);
+        }
+        if ui.memory(|memory| memory.has_focus(input)) {
+            let pressed = |key| ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+            if pressed(egui::Key::ArrowUp) {
+                replaced |= console.recall_previous();
+            }
+            if pressed(egui::Key::ArrowDown) {
+                replaced |= console.recall_next();
+            }
+        }
+        if replaced {
+            // The player goes on typing after the new text.
+            let mut state =
+                egui::text_edit::TextEditState::load(ui.ctx(), input).unwrap_or_default();
+            let end = egui::text::CCursor::new(console.input.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), input);
+        }
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut console.input)
+                .id(input)
+                .desired_width(ui.available_width() - 210.0),
+        );
+        if response.changed() {
+            console.input_edited();
+        }
+        if telling {
+            // Asked for now: the click on the name, outside the input, takes
+            // the cursor from it when it is drawn.
+            response.request_focus();
+        }
+        let entered =
+            response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if entered {
+            // Also after an empty line, which sends nothing.
+            response.request_focus();
+        }
+        if (ui
+            .add_enabled(console.can_send(), egui::Button::new("Send"))
+            .clicked()
+            || entered)
+            && console.can_send()
+        {
+            send = true;
+            response.request_focus();
+        }
+        let end = scrolled.content_size.y - scrolled.inner_rect.height();
+        if ui
+            .add_enabled(
+                scrolled.state.clamped_offset().y < end - 1.0,
+                egui::Button::new("Newest"),
+            )
+            .on_hover_text("Scroll down to the newest line")
+            .clicked()
+        {
+            // The state a new area starts with holds to the end.
+            egui::scroll_area::State::default().store(ui.ctx(), scrolled.id);
+        }
+        ui.checkbox(verbose, "Verbose")
+            .on_hover_text("Show everything the client writes, not only chat and status");
+    });
+    if !console.notice.is_empty() {
+        ui.label(error_text(console.notice.clone()));
+    }
+    send
+}
+
+/// The id of a console's input, for its focus and cursor.
+fn console_input_id(session: &str) -> egui::Id {
+    egui::Id::unique(("console-input", session))
+}
+
+/// One run of a console line. A speaker's name in it is a link: the name,
+/// when it was clicked.
+fn console_run(ui: &mut Ui, text: &str, color: Color32) -> Option<String> {
+    let styled = |text: &str| RichText::new(text).monospace().color(color);
+    let Some(name) = speaker(text) else {
+        ui.label(styled(text));
+        return None;
+    };
+    ui.label(styled(&text[..name.start]));
+    let clicked = ui
+        .add(egui::Label::new(styled(&text[name.clone()])).sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Start a tell")
+        .clicked();
+    ui.label(styled(&text[name.end..]));
+    clicked.then(|| text[name].to_owned())
 }
 
 #[cfg(test)]
@@ -3069,6 +3194,188 @@ mod tests {
             self.frame(editor, vec![egui::Event::Text(text.to_owned())]);
             self.frame(editor, Vec::new());
         }
+    }
+
+    /// Runs one frame of a console's body: whether the line is to be sent,
+    /// and where each piece of text was drawn.
+    fn console_frame(
+        ctx: &egui::Context,
+        console: &mut SessionConsole,
+        events: Vec<egui::Event>,
+    ) -> (bool, Vec<(String, egui::Rect)>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(720.0, 420.0),
+            )),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut sent = false;
+        let mut output = ctx.run_ui(raw, |ui| {
+            sent = console_body(console, &mut false, ui);
+        });
+        output.textures_delta.clear();
+        let drawn = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        (sent, drawn)
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect()
+    }
+
+    /// Typed into as the game's chat box is: a click on a speaker's name
+    /// starts a tell with the cursor after it, Enter sends and keeps the
+    /// cursor, Up and Down walk the lines sent before.
+    #[test]
+    fn a_console_is_typed_into_as_the_chat_box_is() {
+        let ctx = egui::Context::default();
+        let mut console = SessionConsole::new("s1", "Console");
+        console.output = "\u{1e}c[say] Bob says, \"hi\"\n".into();
+        console_frame(&ctx, &mut console, Vec::new());
+        let (_, drawn) = console_frame(&ctx, &mut console, Vec::new());
+        let at = drawn
+            .iter()
+            .find(|(text, _)| text == "Bob")
+            .expect("the name is drawn on its own")
+            .1
+            .center();
+        for pressed in [true, false] {
+            console_frame(
+                &ctx,
+                &mut console,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(console.input, "@tell Bob, ");
+        let typed = |text: &str| vec![egui::Event::Text(text.to_owned())];
+        console_frame(&ctx, &mut console, typed("hello"));
+        assert_eq!(console.input, "@tell Bob, hello");
+
+        // Enter asks to send; the launcher's window sends it.
+        let mut sent = Vec::new();
+        assert!(console_frame(&ctx, &mut console, key(egui::Key::Enter)).0);
+        console.send_through(|line| {
+            sent.push(line.to_owned());
+            true
+        });
+        assert_eq!(console.input, "");
+        // No click needed for the next line.
+        console_frame(&ctx, &mut console, typed("again"));
+        assert_eq!(console.input, "again");
+        assert!(console_frame(&ctx, &mut console, key(egui::Key::Enter)).0);
+        console.send_through(|line| {
+            sent.push(line.to_owned());
+            true
+        });
+        assert_eq!(sent, ["@tell Bob, hello", "/say again"]);
+        // The frame the window draws at once after the focus request: the
+        // field takes the arrow keys from then on.
+        console_frame(&ctx, &mut console, Vec::new());
+
+        console_frame(&ctx, &mut console, key(egui::Key::ArrowUp));
+        assert_eq!(console.input, "again", "as it was typed");
+        console_frame(&ctx, &mut console, key(egui::Key::ArrowUp));
+        assert_eq!(console.input, "@tell Bob, hello");
+        console_frame(&ctx, &mut console, typed("!"));
+        assert_eq!(
+            console.input, "@tell Bob, hello!",
+            "the cursor is at the end"
+        );
+        console_frame(&ctx, &mut console, key(egui::Key::ArrowDown));
+        assert_eq!(console.input, "@tell Bob, hello!", "typing ended the walk");
+    }
+
+    /// The width and height of a console's window after a few frames and
+    /// after many more.
+    fn console_window_sizes(notice: &str, width: f32) -> [Vec2; 2] {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut console = SessionConsole::new("s1", "Console");
+        console.notice = notice.into();
+        console.output = "\u{1e}c[say] Bob says, \"hi\"\n".repeat(100);
+        [5, 30].map(|frames| {
+            let mut size = Vec2::ZERO;
+            for _ in 0..frames {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1400.0, 900.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| {
+                    let shown = egui::Window::new("Console")
+                        .default_size([width, 420.0])
+                        .show(ui.ctx(), |ui| {
+                            console_body(&mut console, &mut false, ui);
+                        });
+                    size = shown.expect("the window is open").response.rect.size();
+                });
+                output.textures_delta.clear();
+            }
+            size
+        })
+    }
+
+    /// A row wider than the window would widen it a little every frame.
+    #[test]
+    fn a_consoles_input_row_fits_its_window() {
+        for width in [720.0, 400.0] {
+            let [early, late] = console_window_sizes("", width);
+            assert_eq!(early, late, "{width}");
+        }
+    }
+
+    /// Room for the notice comes from the lines: a taller content would
+    /// heighten the window every frame.
+    #[test]
+    fn a_consoles_notice_fits_its_window() {
+        let [early, late] = console_window_sizes("Not sent: the session is not running.", 720.0);
+        assert_eq!(early, late);
+    }
+
+    #[test]
+    fn enter_on_an_empty_line_sends_nothing_and_keeps_the_cursor() {
+        let ctx = egui::Context::default();
+        let mut console = SessionConsole::new("s1", "Console");
+        console_frame(&ctx, &mut console, Vec::new());
+        ctx.memory_mut(|memory| memory.request_focus(console_input_id("s1")));
+        console_frame(&ctx, &mut console, Vec::new());
+        assert!(!console_frame(&ctx, &mut console, key(egui::Key::Enter)).0);
+        console_frame(
+            &ctx,
+            &mut console,
+            vec![egui::Event::Text("hello".to_owned())],
+        );
+        assert_eq!(console.input, "hello");
     }
 
     /// The header shows the client's version with the launcher's. Laid out
@@ -3265,6 +3572,91 @@ mod tests {
             assert_eq!(first[2].width(), 160.0, "{width}");
             assert_eq!(first[5].width(), 64.0, "{width}");
             assert_eq!(first[6].width(), 92.0, "{width}");
+        }
+    }
+
+    /// `row` with a play session running, its client with a window or not.
+    fn run_client(row: &mut AccountServerRow, window_open: bool) {
+        use ac_launcher_core::orchestration::{
+            LauncherAccountSnapshot, LauncherActivityKind, LauncherActivityState,
+            LauncherServerSnapshot, LauncherSessionSnapshot, LauncherSessionWindow,
+        };
+        let session = LauncherSessionSnapshot {
+            session_id: "s1".into(),
+            kind: LauncherActivityKind::Play,
+            server_name: row.server_name.clone(),
+            account_name: row.account_name.clone(),
+            character_name: None,
+            launch_mode: None,
+            state: LauncherActivityState::InWorld,
+            status: "In world.".into(),
+            exit_code: None,
+            ending: None,
+            error: None,
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            exit_reason: None,
+            exited_gracefully: false,
+            server_message: None,
+            account_in_use: false,
+            stop: None,
+            not_responding: false,
+            plugin_notice: None,
+            has_live_process: Some(true),
+            startup_in_flight: false,
+            window: LauncherSessionWindow {
+                is_open: window_open,
+                ..Default::default()
+            },
+        };
+        let account = LauncherAccountSnapshot {
+            server_name: row.server_name.clone(),
+            account_name: row.account_name.clone(),
+            characters: Vec::new(),
+            has_running_activity: true,
+            activity_status: String::new(),
+            selected_character: None,
+            selected_launch_mode: None,
+            plugins: Vec::new(),
+            profiles: Vec::new(),
+            login_commands: Vec::new(),
+        };
+        let server = LauncherServerSnapshot {
+            name: row.server_name.clone(),
+            host: "localhost".into(),
+            port: 9000,
+            accounts: Vec::new(),
+        };
+        row.update(&server, &account, Some(&session));
+    }
+
+    /// Beside Options while the client has no window, with Stop one place
+    /// further left; every other row keeps the header's columns.
+    #[test]
+    fn a_running_headless_clients_console_button_stands_beside_options() {
+        let mut groups = [
+            account("scout1", "Al", "Ready"),
+            account("scout2", "Bo", "Ready"),
+            account("scout3", "Cy", "Ready"),
+        ];
+        run_client(&mut groups[1].servers[0], false);
+        run_client(&mut groups[2].servers[0], true);
+        assert!(groups[1].servers[0].can_open_console());
+        assert!(!groups[2].servers[0].can_open_console());
+        for width in [1120.0, 760.0] {
+            let (layout, _) = account_layout(&groups, width);
+            let [idle, headless, graphical] = layout.rows[..] else {
+                panic!("three rows");
+            };
+            assert_eq!(graphical[5].x_range(), idle[5].x_range(), "{width}");
+            assert_eq!(headless[6].x_range(), idle[6].x_range(), "{width}");
+            // Stop leaves its place to Console and stays clear of the status.
+            assert_eq!(headless[5].width(), idle[5].width(), "{width}");
+            assert_eq!(
+                headless[5].right() + ACCOUNT_COLUMN_SPACING,
+                idle[5].left(),
+                "{width}"
+            );
+            assert!(headless[4].right() <= headless[5].left(), "{width}");
         }
     }
 
