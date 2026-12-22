@@ -1571,9 +1571,34 @@ fn bottom_bar(app: &mut LauncherApp, root: &mut Ui) {
                     });
                 });
             });
-            if let Some(error) = window.last_error.clone() {
-                ui.label(error_text(error));
-            }
+            errors(ui, &mut window.last_error);
+        });
+}
+
+/// The tallest the errors under the status line get before they scroll.
+const ERRORS_HEIGHT: f32 = 72.0;
+
+/// The last operation's errors, one a line, until the player clears them.
+/// Many of them scroll in a few lines instead of pushing the accounts away.
+fn errors(ui: &mut Ui, last_error: &mut Option<String>) {
+    let Some(error) = last_error.clone() else {
+        return;
+    };
+    let count = error.lines().count();
+    ui.horizontal(|ui| {
+        if button(ui, "Clear errors", true) {
+            *last_error = None;
+        }
+        if count > 1 {
+            ui.label(muted(format!("{count} errors")));
+        }
+    });
+    egui::ScrollArea::vertical()
+        .id_salt("last-errors")
+        .max_height(ERRORS_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(error_text(error)).selectable(true).wrap());
         });
 }
 
@@ -3381,6 +3406,49 @@ mod tests {
     /// The header shows the client's version with the launcher's. Laid out
     /// in the header's right-to-left row, a grid there lost its first line,
     /// the client's.
+    #[test]
+    fn many_errors_scroll_and_clear() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let lines: Vec<String> = (0..17).map(|n| format!("account{n} / World: no")).collect();
+        let mut last_error = Some(lines.join("\n"));
+        let frame = |events: Vec<egui::Event>, last_error: &mut Option<String>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut area = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(input, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    area = ui.scope(|ui| errors(ui, last_error)).response.rect;
+                });
+            });
+            output.textures_delta.clear();
+            area
+        };
+        frame(Vec::new(), &mut last_error);
+        let area = frame(Vec::new(), &mut last_error);
+        assert!(area.height() < ERRORS_HEIGHT + 50.0, "{area:?}");
+
+        let pos = area.min + egui::vec2(20.0, 10.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            vec![egui::Event::PointerMoved(pos), press(true)],
+            &mut last_error,
+        );
+        frame(vec![press(false)], &mut last_error);
+        assert_eq!(last_error, None);
+    }
+
     #[test]
     fn the_header_shows_the_client_version_above_the_launchers() {
         let ctx = egui::Context::default();

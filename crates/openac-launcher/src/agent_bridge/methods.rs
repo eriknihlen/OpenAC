@@ -304,7 +304,7 @@ pub(super) const METHODS: &[Method] = &[
     method(
         "clients.play_checked",
         Act,
-        "Play selected: starts every ticked client the chosen profile shows",
+        "Play selected: starts every ticked client the chosen profile shows that is ready",
         &[],
     ),
     stop(
