@@ -829,6 +829,7 @@ fn panel_view() -> PanelView {
                 element: Element::List {
                     selected: "Row".into(),
                     onchange: None,
+                    onrightclick: Some("RemoveRow".into()),
                     row_height: 16.0,
                     selection_band: true,
                     multi: false,
@@ -2911,7 +2912,7 @@ fn the_subscription_filters_the_stateless_kinds() {
 /// a link must be built from the same layout).
 #[test]
 fn the_shape_is_pinned() {
-    assert_eq!(shape_hex(), "ac6956f007accbca", "{:#x}", shape());
+    assert_eq!(shape_hex(), "f0ea12efb040de3f", "{:#x}", shape());
 }
 
 /// Each enum's variant names, matched with no wildcard: a variant added to

@@ -304,7 +304,8 @@ built for an older version is sent the record without it.
 API 1.20 added `keepfocusonsubmit` on a `<field>` in markup
 (**Text fields** below). No call or record changed, so a plugin built for an
 older version may write the attribute too; a client older than 1.20 ignores
-it.
+it. API 1.21 added `onrightclick` on a `<list>` in markup (**Right clicks on a
+list** below) in the same way.
 
 Everything the client offers goes through
 `Host`: game state, items, chat, movement and navigation, trade and vendors,
@@ -392,6 +393,24 @@ tree indents from the left; its other columns may align right. The attribute
 moves only text: check, icon and button cells draw as they do. A client
 older than 1.10 ignores the attribute, as it ignores any it does not know,
 and draws the column left-aligned.
+
+**Right clicks on a list.** `<list ... onrightclick="{RemoveRow}">` (API 1.21)
+names an int action that hears the row a right click lands on, for something a
+plugin does to a row at once, such as removing it. The row is the plugin's own
+row number, as a single-select list's `onchange` gives it, however the list is
+sorted, folded or scrolled; a `selectmode="multi"` list gives that one row too.
+The click does not change the selection and opens nothing. The row is sent when
+the button comes up, and only if it is still the row the button went down on: a
+click held while the list scrolls, while its number of rows changes, or while
+anything shown in that row changes sends nothing. Over the header, the
+scrollbar or the empty space below the rows, and on a disabled list, nothing is
+sent; there the right click opens the menu of the nearest element around the
+list that has a `<contextmenu>`, as it does without the attribute. After removing
+a row, set the rows and a renumbered `selected` in the same handler: the list then
+stays where it is scrolled to instead of showing the selection again. A list with a `<contextmenu>` child opens its menu instead (**Context
+menus** below) and never sends `onrightclick`. A client older than 1.21 ignores
+the attribute: the window opens as usual and a right click on a row does what it
+did before, so keep another way to do the same thing.
 
 **Text fields.** A `<field>` hands its text back through `onchange` (every
 edit), `onsubmit` (Enter, with text that is not blank) and `onblur` (the field
@@ -1016,7 +1035,7 @@ Every plugin folder holds a `plugin.json` beside its module:
   "displayName": "Hello",
   "version": "0.1.0",
   "entry": "hello.wasm",
-  "apiVersion": "1.20",
+  "apiVersion": "1.21",
   "minHostVersion": "0.1.0",
   "permissionsVersion": 1,
   "permissions": [
@@ -1032,7 +1051,7 @@ Every plugin folder holds a `plugin.json` beside its module:
 | `displayName` | The name players see. |
 | `version` | A SemVer 2.0 version (`1.2.0`, `1.3.0-beta.1`). |
 | `entry` | The `.wasm` file, inside the plugin folder. |
-| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.20"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
+| `apiVersion` | The plugin API version it was built for, `"MAJOR.MINOR"`: the SDK's `API_CURRENT` (currently `"1.21"`), which must match the version the SDK writes into the module. The launcher installs a plugin only when the installed client loads this version (each client release says which versions it loads; see [Plugin API versions](rust-client.md#plugin-api-versions)), and refuses an install while no client is installed. |
 | `minHostVersion`, `maxHostVersion`, `skipHostVersions` | The client versions it supports or is known broken on. `minHostVersion` is required for a launcher install. |
 | `permissionsVersion` | The permission vocabulary version (`1`); required when `permissions` is present. |
 | `permissions` | What it may do beyond the basics, each with a one-sentence `note` (at most 120 characters) the player reads before installing. |

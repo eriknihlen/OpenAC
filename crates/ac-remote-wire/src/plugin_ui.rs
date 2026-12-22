@@ -448,6 +448,7 @@ union! {
         11 => List {
             selected: String,
             onchange: Option<String>,
+            onrightclick: Option<String>,
             row_height: f32,
             selection_band: bool,
             multi: bool,

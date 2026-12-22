@@ -703,6 +703,9 @@ pub enum Element {
         /// A row selected (`Action<int>`), or with `multi` the new
         /// selection (`Action<IReadOnlyList<int>>`).
         onchange: Option<String>,
+        /// A right click on a row (`Action<int>`, also with `multi`). Not
+        /// fired by a list with a `<contextmenu>`.
+        onrightclick: Option<String>,
         /// Row height.
         row_height: f32,
         /// Draw a band behind the selected row (always with `multi`).
@@ -2809,6 +2812,12 @@ impl<'a> Parser<'a> {
                         ));
                     }
                 };
+                let onrightclick = self.optional_action(
+                    attr(el, "onrightclick"),
+                    "list onrightclick",
+                    BindingKind::IntAction,
+                    "int",
+                )?;
                 let body = if columns {
                     let last = children.len() - 1;
                     let mut built = Vec::with_capacity(children.len());
@@ -2869,6 +2878,7 @@ impl<'a> Parser<'a> {
                 let element = Element::List {
                     selected,
                     onchange,
+                    onrightclick,
                     row_height: f_or(el, "rowheight", 18.0).max(12.0),
                     selection_band,
                     multi,

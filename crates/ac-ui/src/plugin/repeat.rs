@@ -413,9 +413,14 @@ pub(super) fn build_set(
                 tree,
                 multi,
                 onchange,
+                onrightclick,
                 ..
             } => {
                 let mut list = MarkupList::new(font, *row_height);
+                // A list with a context menu opens that instead.
+                if node.common.context_menu.is_none() {
+                    list.onrightclick = onrightclick.clone().map(|h| (h, b.emit.clone()));
+                }
                 list.selection_band = *selection_band;
                 if let ListBody::Columns(columns) = body {
                     list.columns.clone_from(columns);

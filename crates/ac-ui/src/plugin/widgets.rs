@@ -954,6 +954,8 @@ pub struct MarkupList {
     pub button_border_color: Color,
     top: usize,
     revealed: i32,
+    /// How many rows the last draw had.
+    drawn_count: usize,
     scroll: Scrollable,
     dragging: Option<f32>,
     /// The button cell under the pointer, as (row, column).
@@ -974,6 +976,12 @@ pub struct MarkupList {
     pub markup_columns: Vec<Column>,
     /// The plugin row each shown row is.
     plugin_rows: Vec<usize>,
+    /// What a right click on a row fires, with the plugin's row (none on a
+    /// list with a context menu).
+    pub onrightclick: Option<(String, super::controls::Emit)>,
+    /// The row the right button went down on, and what the list showed
+    /// then.
+    right_press: Option<RightPress>,
     /// It has the keyboard (a multi-select or tree list is a tab stop).
     focused: bool,
 }
@@ -988,6 +996,21 @@ struct ButtonPress {
     top: usize,
     row_count: usize,
     caption: String,
+}
+
+/// A held right click. A plugin may remove the row it is told, so a click is
+/// told only while this still describes the row under the pointer: a list
+/// that scrolled, or a row that moved or shows anything else, drops it. A
+/// row count alone is not enough: one row may go as another comes.
+#[derive(Debug, Clone, PartialEq)]
+struct RightPress {
+    /// The plugin's row.
+    row: i32,
+    top: usize,
+    row_count: usize,
+    cells: Vec<Cell>,
+    icon: Option<Icon>,
+    files: Vec<String>,
 }
 
 /// The look a list button takes from the pointer and the list's enabled
@@ -1046,6 +1069,7 @@ impl MarkupList {
             button_border_color: Color::rgba(0.45, 0.45, 0.55, 1.0),
             top: 0,
             revealed: i32::MIN,
+            drawn_count: 0,
             scroll: Scrollable::default(),
             dragging: None,
             hover: None,
@@ -1055,6 +1079,8 @@ impl MarkupList {
             all_rows: Vec::new(),
             markup_columns: Vec::new(),
             plugin_rows: Vec::new(),
+            onrightclick: None,
+            right_press: None,
             focused: false,
         }
     }
@@ -1506,6 +1532,74 @@ impl MarkupList {
         }
     }
 
+    /// The shown row at list-local (`x`, `y`); none over the header, the
+    /// scrollbar or below the rows.
+    fn shown_row_at(&mut self, ui: &UiRoot, me: ElementId, x: f32, y: f32) -> Option<usize> {
+        self.arrange();
+        let (w, h) = self.rows_size(ui, me);
+        let y = y - self.rows_top();
+        if x < 0.0 || y < 0.0 || x >= self.content_width(w, h) {
+            return None;
+        }
+        let below = (y / self.row_height.max(1.0)).floor() as usize;
+        let shown = self.top + below;
+        (below < self.visible(h) && shown < self.rows.len()).then_some(shown)
+    }
+
+    /// The plugin's row number for a shown row, as its handlers get it.
+    fn told_row(&self, shown: usize) -> i32 {
+        i32::try_from(self.plugin_row(shown)).unwrap_or(i32::MAX)
+    }
+
+    /// What a right press at list-local (`x`, `y`) means now; none off the
+    /// rows.
+    fn right_press_at(&mut self, ui: &UiRoot, me: ElementId, x: f32, y: f32) -> Option<RightPress> {
+        let shown = self.shown_row_at(ui, me, x, y)?;
+        let plugin = self.plugin_row(shown);
+        Some(RightPress {
+            row: self.told_row(shown),
+            top: self.top,
+            row_count: self.rows.len(),
+            cells: self.rows[shown].clone(),
+            icon: self
+                .row_icons
+                .as_ref()
+                .and_then(|icons| icons.get(plugin).copied().flatten()),
+            files: self.row_files.get(plugin).cloned().unwrap_or_default(),
+        })
+    }
+
+    /// The right button went down at list-local (`x`, `y`).
+    fn right_pressed(&mut self, ui: &UiRoot, me: ElementId, x: f32, y: f32) {
+        self.right_press = if self.onrightclick.is_some() && super::fold::available(ui, me) {
+            self.right_press_at(ui, me, x, y)
+        } else {
+            None
+        };
+    }
+
+    /// A right click ended at list-local (`x`, `y`): tells the plugin the
+    /// row, when it is still the one the button went down on, and changes
+    /// nothing else. False, for the menu of an element around the list, when
+    /// there is no handler, the list is disabled, or the click neither began
+    /// nor ended on a row.
+    fn right_clicked(&mut self, ui: &UiRoot, me: ElementId, x: f32, y: f32) -> bool {
+        let pressed = self.right_press.take();
+        if self.onrightclick.is_none() || !super::fold::available(ui, me) {
+            return false;
+        }
+        let released = self.right_press_at(ui, me, x, y);
+        if pressed.is_none() && released.is_none() {
+            return false;
+        }
+        if let (Some(press), Some((handler, emit))) = (&released, &self.onrightclick)
+            && pressed == released
+        {
+            emit.act(Some(handler), ActionValue::Int(press.row));
+        }
+        true
+    }
+
     /// A right click at list-local (`x`, `y`) that is about to open the
     /// list's context menu: the plugin row under it, and what the list's
     /// `onchange` is told to select that row first (nothing when it is the
@@ -1518,18 +1612,10 @@ impl MarkupList {
         x: f32,
         y: f32,
     ) -> (i32, Option<ActionValue>) {
-        self.arrange();
-        let (w, h) = self.rows_size(ui, me);
-        let y = y - self.rows_top();
-        if x < 0.0 || y < 0.0 || x >= self.content_width(w, h) {
+        let Some(shown) = self.shown_row_at(ui, me, x, y) else {
             return (-1, None);
-        }
-        let below = (y / self.row_height.max(1.0)).floor() as usize;
-        let shown = self.top + below;
-        if below >= self.visible(h) || shown >= self.rows.len() {
-            return (-1, None);
-        }
-        let row = i32::try_from(self.plugin_row(shown)).unwrap_or(i32::MAX);
+        };
+        let row = self.told_row(shown);
         let select = match self.ext.as_mut().filter(|ext| ext.multi) {
             Some(ext) => ext
                 .pick_for_menu(row)
@@ -1583,6 +1669,14 @@ impl Widget for MarkupList {
     fn on_event(&mut self, ui: &mut UiRoot, me: ElementId, e: &UiEvent) -> bool {
         if e.target != Some(me) {
             return false;
+        }
+        match e.kind {
+            kind::RIGHT_DOWN => self.right_pressed(ui, me, e.data1 as f32, e.data2 as f32),
+            kind::RIGHT_CLICK => {
+                return self.right_clicked(ui, me, e.data1 as f32, e.data2 as f32);
+            }
+            kind::CAPTURE_CHANGED => self.right_press = None,
+            _ => {}
         }
         if self.ext.is_some()
             && let Some(taken) = self.ext_event(ui, me, e)
@@ -1699,6 +1793,7 @@ impl Widget for MarkupList {
     fn on_enabled_changed(&mut self, ui: &mut UiRoot, me: ElementId) {
         if !enabled(ui, me) {
             self.press = None;
+            self.right_press = None;
         }
     }
 
@@ -1716,9 +1811,17 @@ impl Widget for MarkupList {
             self.selected
         };
         if shown_selected != self.revealed {
+            // A selection that moved up by no more rows than went is taken
+            // for the same row renumbered: scrolling to it would put another
+            // row under the pointer.
+            let gone = i64::try_from(self.drawn_count.saturating_sub(count)).unwrap_or(i64::MAX);
+            let up = i64::from(self.revealed) - i64::from(shown_selected);
             self.revealed = shown_selected;
-            self.top = list::reveal(self.top, shown_selected, count, visible);
+            if !(1..=gone).contains(&up) {
+                self.top = list::reveal(self.top, shown_selected, count, visible);
+            }
         }
+        self.drawn_count = count;
         let header_top = self.rows_top();
         if let Some(p) = &self.palette {
             let (outer_w, outer_h) = size(ui, me);
