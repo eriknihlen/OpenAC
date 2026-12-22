@@ -399,9 +399,15 @@ names an int action that hears the row a right click lands on, for something a
 plugin does to a row at once, such as removing it. The row is the plugin's own
 row number, as a single-select list's `onchange` gives it, however the list is
 sorted, folded or scrolled; a `selectmode="multi"` list gives that one row too.
-The click does not change the selection and opens nothing. Over the header, the
+The click does not change the selection and opens nothing. The row is sent when
+the button comes up, and only if it is still the row the button went down on: a
+click held while the list scrolls, while its number of rows changes, or while
+anything shown in that row changes sends nothing. Over the header, the
 scrollbar or the empty space below the rows, and on a disabled list, nothing is
-sent. A list with a `<contextmenu>` child opens its menu instead (**Context
+sent; there the right click opens the menu of the nearest element around the
+list that has a `<contextmenu>`, as it does without the attribute. After removing
+a row, set the rows and a renumbered `selected` in the same handler: the list then
+stays where it is scrolled to instead of showing the selection again. A list with a `<contextmenu>` child opens its menu instead (**Context
 menus** below) and never sends `onrightclick`. A client older than 1.21 ignores
 the attribute: the window opens as usual and a right click on a row does what it
 did before, so keep another way to do the same thing.

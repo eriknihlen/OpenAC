@@ -1388,3 +1388,190 @@ fn a_right_click_on_a_disabled_list_tells_nothing() {
     right_click(&mut m, 60, 5);
     assert_eq!(m.take(), []);
 }
+
+const REMOVE_LIST: &str = r#"<list x="0" y="0" w="200" h="108" items="{Names}" selected="{Selected}" onchange="{Pick}" onrightclick="{Remove}"/>"#;
+
+fn names(rows: &[&str]) -> UiValue {
+    UiValue::TextList(rows.iter().map(|r| (*r).to_owned()).collect())
+}
+
+#[test]
+fn a_right_click_tells_nothing_when_the_rows_change_while_it_is_held() {
+    // Row 1 is pressed each time.
+    for (what, held) in [
+        ("one went above it", &["Drudge", "rat", "Banderling"][..]),
+        (
+            "one went and another came",
+            &["Drudge", "rat", "Banderling", "Tusker"][..],
+        ),
+        (
+            "one went below it",
+            &["mosswart", "Drudge", "Banderling"][..],
+        ),
+    ] {
+        let mut m = list_with_right_click(REMOVE_LIST);
+        m.host.mouse_down(MouseButton::Right, 60, 18 + 5, 0);
+        m.set("Names", names(held));
+        m.host.mouse_up(MouseButton::Right, 60, 18 + 5, 0);
+        assert_eq!(m.take(), [], "{what}");
+    }
+}
+
+#[test]
+fn a_right_click_tells_the_row_when_the_same_rows_are_set_while_it_is_held() {
+    let mut m = list_with_right_click(REMOVE_LIST);
+    let panel = m.panel;
+    m.host.mouse_down(MouseButton::Right, 60, 18 + 5, 0);
+    // Another row's text may change.
+    m.set(
+        "Names",
+        names(&["mosswart", "Drudge", "rat 2", "Banderling"]),
+    );
+    m.host.mouse_up(MouseButton::Right, 61, 18 + 6, 0);
+    assert_eq!(m.take(), [action(panel, "Remove", ActionValue::Int(1))]);
+}
+
+#[test]
+fn a_right_click_tells_nothing_when_the_list_is_scrolled_while_it_is_held() {
+    let mut m = list_with_right_click(
+        r#"<list x="0" y="0" w="200" h="36" items="{Names}" selected="{Selected}" onrightclick="{Remove}"/>"#,
+    );
+    m.host.mouse_down(MouseButton::Right, 60, 5, 0);
+    m.host.scroll(-1);
+    m.host.mouse_up(MouseButton::Right, 60, 5, 0);
+    assert_eq!(m.take(), []);
+}
+
+#[test]
+fn a_right_click_tells_nothing_when_it_ends_on_the_next_row() {
+    let mut m = list_with_right_click(REMOVE_LIST);
+    for down in 1..=3 {
+        m.host.mouse_down(MouseButton::Right, 60, 17, 0);
+        m.host.mouse_up(MouseButton::Right, 60, 17 + down, 0);
+        assert_eq!(m.take(), [], "{down} lower");
+    }
+}
+
+#[test]
+fn a_right_click_tells_nothing_when_the_right_button_went_down_elsewhere() {
+    let mut m = list_with_right_click(REMOVE_LIST);
+    let panel = m.panel;
+    m.host.mouse_down(MouseButton::Right, 300, 200, 0);
+    m.host.mouse_down(MouseButton::Left, 60, 18 * 2 + 5, 0);
+    m.host.mouse_up(MouseButton::Right, 60, 18 * 2 + 5, 0);
+    // The left press selects, as ever.
+    assert_eq!(m.take(), [action(panel, "Pick", ActionValue::Int(2))]);
+}
+
+#[test]
+fn a_right_press_is_forgotten_when_the_list_loses_the_pointer() {
+    // Pressed on the list, the capture lost, then back on the list by a left
+    // press at the same spot.
+    let mut m = list_with_right_click(REMOVE_LIST);
+    let panel = m.panel;
+    m.host.mouse_down(MouseButton::Right, 60, 5, 0);
+    m.host.root.release_capture();
+    m.host.mouse_down(MouseButton::Left, 60, 5, 0);
+    m.host.mouse_up(MouseButton::Right, 60, 5, 0);
+    assert_eq!(m.take(), [action(panel, "Pick", ActionValue::Int(0))]);
+}
+
+#[test]
+fn a_right_press_is_forgotten_when_the_list_becomes_disabled() {
+    let mut m = list_with_right_click(REMOVE_LIST);
+    let list = m.element(0);
+    m.host.mouse_down(MouseButton::Right, 60, 5, 0);
+    m.host.root.set_enabled(list, false);
+    m.host.root.set_enabled(list, true);
+    m.host.mouse_up(MouseButton::Right, 60, 5, 0);
+    assert_eq!(m.take(), []);
+}
+
+#[test]
+fn a_right_click_off_a_lists_rows_opens_the_menu_around_it_and_one_on_a_row_does_not() {
+    let mut m = Mounted::new(
+        r#"<group x="0" y="0" w="300" h="200"><list x="0" y="0" w="200" h="108" items="{Names}" selected="{Selected}" onrightclick="{Remove}"/><contextmenu items="{RowMenu}" onselect="{Choose}" onopen="{Opened}"/></group>"#,
+        list_schema()
+            .with("Remove", K::IntAction)
+            .with("RowMenu", K::TextList)
+            .with("Choose", K::IntAction)
+            .with("Opened", K::IntAction),
+        list_values(),
+    );
+    let panel = m.panel;
+    right_click(&mut m, 60, 18 + 5);
+    // Dropped, but still a click on a row.
+    m.host.mouse_down(MouseButton::Right, 60, 17, 0);
+    m.host.mouse_up(MouseButton::Right, 60, 18, 0);
+    right_click(&mut m, 60, 18 * 4 + 5);
+    assert_eq!(
+        m.take(),
+        [
+            action(panel, "Remove", ActionValue::Int(1)),
+            action(panel, "Opened", ActionValue::Int(-1)),
+        ]
+    );
+}
+
+/// Thirty rows in a list that shows six, drawn with row 20 selected and
+/// then scrolled to the top.
+fn long_list() -> (Mounted, Vec<String>) {
+    let rows: Vec<String> = (0..30).map(|i| format!("n{i}")).collect();
+    let mut m = list_with_right_click(REMOVE_LIST);
+    m.set("Names", UiValue::TextList(rows.clone()));
+    m.set("Selected", UiValue::Int(20));
+    draw(&mut m);
+    m.host.mouse_move(60, 5);
+    for _ in 0..30 {
+        m.host.scroll(1);
+    }
+    draw(&mut m);
+    assert_eq!(top_row(&mut m), 0);
+    (m, rows)
+}
+
+fn draw(m: &mut Mounted) {
+    m.host.root.draw((1024.0, 768.0), &crate::draw::NoSprites);
+}
+
+fn top_row(m: &mut Mounted) -> usize {
+    let list = m.element(0);
+    m.host
+        .root
+        .widget::<super::super::widgets::MarkupList>(list)
+        .unwrap()
+        .top()
+}
+
+#[test]
+fn a_selection_renumbered_after_a_removal_leaves_the_list_where_it_is() {
+    let (mut m, mut rows) = long_list();
+    let panel = m.panel;
+    // Two right clicks at one spot, each answered by removing the row told
+    // and renumbering the selection.
+    for (selected, removed) in [(19, "n2"), (18, "n3")] {
+        right_click(&mut m, 60, 18 * 2 + 5);
+        assert_eq!(m.take(), [action(panel, "Remove", ActionValue::Int(2))]);
+        assert_eq!(rows.remove(2), removed);
+        m.set("Names", UiValue::TextList(rows.clone()));
+        m.set("Selected", UiValue::Int(selected));
+        draw(&mut m);
+        assert_eq!(top_row(&mut m), 0);
+    }
+}
+
+#[test]
+fn a_new_selection_still_scrolls_the_list_to_it() {
+    // No row went.
+    let (mut m, mut rows) = long_list();
+    m.set("Selected", UiValue::Int(19));
+    draw(&mut m);
+    assert_eq!(top_row(&mut m), 14);
+    // One went, but the selection moved further up than that.
+    let (mut m2, _) = long_list();
+    rows.remove(2);
+    m2.set("Names", UiValue::TextList(rows));
+    m2.set("Selected", UiValue::Int(18));
+    draw(&mut m2);
+    assert_eq!(top_row(&mut m2), 13);
+}
