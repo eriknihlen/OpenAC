@@ -1106,8 +1106,8 @@ fn a_staged_update_applies_through_the_helper_and_the_new_launcher_confirms_it()
     );
 }
 
-// The helper stops before it changes anything when the launcher's files do
-// not match its install record. It used to exit and start nothing, leaving
+// The helper stops before it changes anything when the launcher's install
+// record is not a valid one. It used to exit and start nothing, leaving
 // the plan staged, so every start handed it over again and the launcher
 // never opened. Now the plan goes, the launcher starts as it was, and the
 // reason waits for its window; the next start is an ordinary one.

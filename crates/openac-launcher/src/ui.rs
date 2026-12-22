@@ -218,36 +218,46 @@ fn header(app: &mut LauncherApp, root: &mut Ui) {
                     }
                     ui.add_space(14.0);
                     if window.has_versions() {
-                        egui::Grid::new("versions")
-                            .num_columns(2)
-                            .spacing([10.0, 1.0])
-                            .show(ui, |ui| {
-                                let caption = |text: &str| {
-                                    RichText::new(text).size(12.0).color(hex("#9DB0BA"))
-                                };
-                                ui.label(caption("Client"));
-                                ui.label(RichText::new(window.client_version_text()).size(12.0));
-                                ui.end_row();
-                                ui.label(caption("Launcher"));
-                                ui.label(RichText::new(window.launcher_version_text()).size(12.0));
-                                ui.end_row();
-                                ui.label(caption("Plugins"));
-                                let colour = if window.has_plugin_updates() {
-                                    theme::GOLD
-                                } else {
-                                    hex("#8FD18F")
-                                };
-                                ui.label(
-                                    RichText::new(window.plugins_update_text())
-                                        .size(12.0)
-                                        .color(colour),
-                                );
-                                ui.end_row();
-                            });
+                        let caption = |text: &str| RichText::new(text).size(12.0);
+                        let colour = if window.has_plugin_updates() {
+                            theme::GOLD
+                        } else {
+                            hex("#8FD18F")
+                        };
+                        version_lines(
+                            ui,
+                            [
+                                ("Client", caption(&window.client_version_text())),
+                                ("Launcher", caption(&window.launcher_version_text())),
+                                (
+                                    "Plugins",
+                                    caption(&window.plugins_update_text()).color(colour),
+                                ),
+                            ],
+                        );
                     }
                 });
             });
         });
+}
+
+/// The client's, the launcher's and the plugins' lines at the top right:
+/// a caption and its value each, one under the other.
+fn version_lines(ui: &mut Ui, lines: [(&str, RichText); 3]) {
+    // A grid laid out straight in the header's right-to-left row loses its
+    // first line: it is given a top-down group of its own.
+    ui.vertical(|ui| {
+        egui::Grid::new("versions")
+            .num_columns(2)
+            .spacing([10.0, 1.0])
+            .show(ui, |ui| {
+                for (caption, value) in lines {
+                    ui.label(RichText::new(caption).size(12.0).color(hex("#9DB0BA")));
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+    });
 }
 
 fn banners(app: &mut LauncherApp, ui: &mut Ui) {
@@ -3366,6 +3376,79 @@ mod tests {
             vec![egui::Event::Text("hello".to_owned())],
         );
         assert_eq!(console.input, "hello");
+    }
+
+    /// The header shows the client's version with the launcher's. Laid out
+    /// in the header's right-to-left row, a grid there lost its first line,
+    /// the client's.
+    #[test]
+    fn the_header_shows_the_client_version_above_the_launchers() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut drawn = Vec::new();
+        // A few passes, as a window draws them, so sizes have settled.
+        for pass in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1120.0, 740.0),
+                )),
+                time: Some(f64::from(pass) * 0.1),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |root| {
+                egui::Panel::top("header")
+                    .frame(Frame::new().inner_margin(Margin::symmetric(18, 10)))
+                    .show(root, |ui| {
+                        ui.horizontal(|ui| {
+                            // The header's title and tagline, which set the row's height.
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("OpenAC").size(27.0));
+                                ui.label(RichText::new("Asheron's Call forever.").size(18.0));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let _ = ui.button("Check for updates");
+                                ui.add_space(14.0);
+                                version_lines(
+                                    ui,
+                                    [
+                                        ("Client", RichText::new("0.2.29").size(12.0)),
+                                        ("Launcher", RichText::new("0.2.18").size(12.0)),
+                                        ("Plugins", RichText::new("all up to date").size(12.0)),
+                                    ],
+                                );
+                            });
+                        });
+                    });
+            });
+            output.textures_delta.clear();
+            drawn = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if clipped.clip_rect.is_positive() => Some((
+                        text.galley.text().to_owned(),
+                        text.visual_bounding_rect().intersect(clipped.clip_rect),
+                    )),
+                    _ => None,
+                })
+                .filter(|(_, seen)| seen.is_positive())
+                .collect::<Vec<_>>();
+        }
+        let at = |wanted: &str| {
+            drawn
+                .iter()
+                .find(|(text, _)| text == wanted)
+                .unwrap_or_else(|| panic!("{wanted:?} is not drawn: {drawn:?}"))
+                .1
+        };
+        let rows = ["Client", "Launcher", "Plugins"].map(at);
+        assert!(rows[0].bottom() <= rows[1].top() && rows[1].bottom() <= rows[2].top());
+        assert!(rows[0].top() >= 0.0);
+        for (caption, value) in [("Client", "0.2.29"), ("Launcher", "0.2.18")] {
+            assert!((at(caption).center().y - at(value).center().y).abs() < 4.0);
+            assert!(at(caption).right() < at(value).left());
+        }
     }
 
     /// An account with one server row whose character is `character`.

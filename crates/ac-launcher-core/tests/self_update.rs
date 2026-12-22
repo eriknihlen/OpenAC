@@ -948,6 +948,141 @@ fn prior_ownership_removes_obsolete_files_and_rollback_restores_them() {
     assert!(!ownership.contains("obsolete.dll"));
 }
 
+// A release unpacked by hand over a launcher that had updated itself leaves
+// the older update's install record beside newer files. That refused every
+// later update; now the stale record is ignored and replaced.
+#[test]
+fn a_release_unpacked_over_an_updated_launcher_still_updates_and_rolls_back() {
+    let harness = Harness::new();
+    let manager = &harness.manager;
+    let confirm = |transaction_id: &str| {
+        manager
+            .confirm(
+                transaction_id,
+                &harness.target,
+                &harness.launcher_path,
+                &none(),
+            )
+            .unwrap();
+        manager
+            .complete_confirmed(transaction_id, &harness.target)
+            .unwrap();
+    };
+    let first = create_zip(
+        &[
+            (&harness.launcher_name, b"launcher-v2", Some(0x81ED)),
+            ("support.dat", b"support-v2", Some(0x81A4)),
+            ("dropped.dat", b"dropped-v2", Some(0x81A4)),
+            ("missing.dat", b"missing-v2", Some(0x81A4)),
+        ],
+        Compression::Stored,
+    );
+    harness.stage_archive("2.0.0", &first).unwrap();
+    let applied = manager.apply_pending(&harness.target, &none()).unwrap();
+    confirm(&applied.transaction_id);
+
+    // The release 3.0.0 unpacked over it: the record still names 2.0.0.
+    let record = harness.target.join(INSTALL_RECORD_FILE_NAME);
+    let stale_record = read(&record);
+    let dropped = harness.target.join("dropped.dat");
+    std::fs::write(&harness.launcher_path, "launcher-v3-by-hand").unwrap();
+    std::fs::write(&harness.support_path, "support-v3-by-hand").unwrap();
+    std::fs::remove_file(harness.target.join("missing.dat")).unwrap();
+
+    let next = create_zip(
+        &[
+            (&harness.launcher_name, b"launcher-v4", Some(0x81ED)),
+            ("support.dat", b"support-v4", Some(0x81A4)),
+        ],
+        Compression::Stored,
+    );
+    harness.stage_archive("4.0.0", &next).unwrap();
+    let applied = manager.apply_pending(&harness.target, &none()).unwrap();
+    assert_eq!(applied.state, SelfUpdatePlanState::AwaitingConfirmation);
+    assert_eq!(read(&harness.launcher_path), "launcher-v4");
+    assert_eq!(read(&harness.support_path), "support-v4");
+    assert_eq!(
+        read(&dropped),
+        "dropped-v2",
+        "nothing is removed on a stale record's word"
+    );
+
+    // Rolling back restores the files unpacked by hand, and the old record.
+    let rolled_back = manager
+        .rollback_awaiting_confirmation(&harness.target, &none())
+        .unwrap();
+    assert_eq!(rolled_back.state, SelfUpdatePlanState::RolledBack);
+    assert_eq!(read(&harness.launcher_path), "launcher-v3-by-hand");
+    assert_eq!(read(&harness.support_path), "support-v3-by-hand");
+    assert_eq!(read(&record), stale_record);
+
+    let retried = manager.apply_pending(&harness.target, &none()).unwrap();
+    confirm(&retried.transaction_id);
+    assert_eq!(read(&harness.launcher_path), "launcher-v4");
+    let new_record = read(&record);
+    assert!(new_record.contains("4.0.0"), "{new_record}");
+    assert!(!new_record.contains("dropped.dat"), "{new_record}");
+}
+
+// A file another program holds open cannot be compared with the record, which
+// does not make the record out of date. Ignoring it then would leave the
+// obsolete file behind for good: the new record no longer names it.
+#[cfg(windows)]
+#[test]
+fn an_owned_file_that_cannot_be_read_stops_the_update_and_keeps_its_record() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let harness = Harness::new();
+    let manager = &harness.manager;
+    let first = create_zip(
+        &[
+            (&harness.launcher_name, b"launcher-v2", Some(0x81ED)),
+            ("obsolete.dll", b"obsolete-v2", Some(0x81A4)),
+        ],
+        Compression::Stored,
+    );
+    harness.stage_archive("2.0.0", &first).unwrap();
+    let applied = manager.apply_pending(&harness.target, &none()).unwrap();
+    manager
+        .confirm(
+            &applied.transaction_id,
+            &harness.target,
+            &harness.launcher_path,
+            &none(),
+        )
+        .unwrap();
+    manager
+        .complete_confirmed(&applied.transaction_id, &harness.target)
+        .unwrap();
+
+    let second = create_zip(
+        &[(&harness.launcher_name, b"launcher-v3", Some(0x81ED))],
+        Compression::Stored,
+    );
+    harness.stage_archive("3.0.0", &second).unwrap();
+    let obsolete = harness.target.join("obsolete.dll");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&obsolete)
+        .unwrap();
+    let error = manager
+        .apply_pending(&harness.target, &none())
+        .expect_err("the file could not be checked");
+    assert!(
+        error.to_string().contains("could not be checked"),
+        "{error}"
+    );
+    assert_eq!(harness.pending().state, SelfUpdatePlanState::Staged);
+    assert_eq!(read(&harness.launcher_path), "launcher-v2");
+
+    // Once it is free, the same update goes on and takes the file away.
+    drop(held);
+    manager.apply_pending(&harness.target, &none()).unwrap();
+    assert_eq!(read(&harness.launcher_path), "launcher-v3");
+    assert!(!obsolete.exists());
+}
+
 // OpenAC LauncherSelfUpdateManagerTests.ApplyFailpointAfterCanonicalAtomicReplaceLeavesVerifiedRollbackReceipt.
 #[test]
 fn apply_failpoint_after_canonical_atomic_replace_leaves_verified_rollback_receipt() {
