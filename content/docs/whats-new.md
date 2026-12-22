@@ -12,6 +12,26 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.31 (2026-12-22)
+
+- The launcher's console works like the game's chat box: a menu picks the
+  channel, Up and Down bring back earlier lines, a click on a name starts a
+  tell, and Enter keeps the cursor in the field. The Console button is now
+  beside Options on characters that run without a window
+  ([#389](https://github.com/eriknihlen/OpenAC/pull/389)). Code by Kolossos.
+- The console's window no longer grows while it says a line was not sent. Code
+  by eriknihlen and Claude.
+- The launcher's header shows the client's version again, above the launcher's
+  ([#391](https://github.com/eriknihlen/OpenAC/pull/391)). Code by Kolossos.
+- A launcher that had a newer release unzipped over it can update itself again
+  ([#388](https://github.com/eriknihlen/OpenAC/pull/388)). A launcher that
+  already says its files do not match its install record needs its
+  `launcher.install.json` deleted once, or a fresh folder. Code by Kolossos.
+- Plugin API 1.21: a plugin's list can act on a right click on a row. MossTank
+  0.8.18 uses it: a left click selects, a right click removes. Plugins built for
+  older API versions behave as before. Code by eriknihlen and Claude.
+- Playing over a remote link: both ends must run 0.2.31.
+
 ## OpenAC (Rust) 0.2.30 (2026-12-21)
 
 - Linux with an NVIDIA card: a client gives all its GPU memory back when its

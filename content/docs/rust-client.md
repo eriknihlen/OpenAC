@@ -61,10 +61,10 @@ keeps loading and receives exactly what it did before:
 | 1.18 | 0.2.26 | raising a stat by ranks or training a skill, priced by the client on the game's experience and skill tables and checked as the character window checks its raise buttons, one spend at a time; or only the price, and whether the character can pay; what stopped a blocked walk on the walk report: whether the character really ran into the object it names or that object only stands nearby, the cell whose wall or other fixed geometry it ran into, and how many times the server put it somewhere else |
 | 1.19 | 0.2.26 | whether the server refused the last inventory request that ended (a move, split, merge, pickup, drop, wield or give), also when the refusal carries no error code |
 | 1.20 | 0.2.29 | `keepfocusonsubmit` on a markup `<field>`: the cursor stays in the field after Enter, and the plugin can clear or complete the text while the player is in it |
-| 1.21 | (next) | `onrightclick` on a markup `<list>`: a right click on a row tells the plugin which row, without selecting it |
+| 1.21 | 0.2.31 | `onrightclick` on a markup `<list>`: a right click on a row tells the plugin which row, without selecting it |
 
 From 1.6 on, a released version never changes: a new function, event or
-field comes with the next minor version. 0.2.0 adds none; 1.20 is the latest release's.
+field comes with the next minor version. 0.2.0 adds none; 1.21 is the latest release's.
 
 To use a newer version, move the plugin's SDK to that release and set
 `"apiVersion"` in its `plugin.json`.
