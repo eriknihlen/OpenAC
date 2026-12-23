@@ -3403,9 +3403,7 @@ mod tests {
         assert_eq!(console.input, "hello");
     }
 
-    /// The header shows the client's version with the launcher's. Laid out
-    /// in the header's right-to-left row, a grid there lost its first line,
-    /// the client's.
+    /// Many errors take a few lines, and Clear errors removes them.
     #[test]
     fn many_errors_scroll_and_clear() {
         let ctx = egui::Context::default();
@@ -3449,6 +3447,9 @@ mod tests {
         assert_eq!(last_error, None);
     }
 
+    /// The header shows the client's version with the launcher's. Laid out
+    /// in the header's right-to-left row, a grid there lost its first line,
+    /// the client's.
     #[test]
     fn the_header_shows_the_client_version_above_the_launchers() {
         let ctx = egui::Context::default();
