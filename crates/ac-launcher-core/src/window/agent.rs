@@ -214,8 +214,8 @@ impl LauncherWindow {
         Ok(())
     }
 
-    /// Play selected: every checked row the profile filter shows. Answers
-    /// how many it starts.
+    /// Play selected: every ready checked row the profile filter shows.
+    /// Answers how many it starts.
     pub fn start_checked_clients(&mut self, done: Done) -> Result<usize, String> {
         self.work_block()?;
         let rows = self.startable_checked_rows();

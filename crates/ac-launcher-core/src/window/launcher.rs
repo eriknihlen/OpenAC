@@ -1801,7 +1801,8 @@ impl LauncherWindow {
         self.profile_filters.len() > 1
     }
 
-    /// The ticked rows the profile filter shows: what Play selected starts.
+    /// The ticked rows the profile filter shows: Play selected starts the
+    /// ready ones.
     fn checked_rows(&self) -> impl Iterator<Item = &AccountServerRow> {
         self.accounts
             .iter()
@@ -2035,13 +2036,17 @@ impl LauncherWindow {
     /// `N selected · M ready`.
     pub fn checked_selection_summary(&self) -> String {
         let checked = self.checked_rows().count();
-        let ready = self.checked_rows().filter(|row| row.can_play()).count();
-        format!("{checked} selected · {ready} ready")
+        format!("{checked} selected · {} ready", self.ready_checked_count())
     }
 
-    /// `Play selected (2)`.
+    /// How many checked rows Play selected would start.
+    fn ready_checked_count(&self) -> usize {
+        self.checked_rows().filter(|row| row.can_play()).count()
+    }
+
+    /// `Play selected (2)`: the ready ones.
     pub fn play_checked_text(&self) -> String {
-        format!("Play selected ({})", self.checked_rows().count())
+        format!("Play selected ({})", self.ready_checked_count())
     }
 
     /// Play selected would start something.
@@ -2581,14 +2586,15 @@ impl LauncherWindow {
         }
     }
 
-    /// Play selected.
+    /// Play selected: starts the checked rows that are ready.
     pub fn launch_checked(&mut self) {
         if !self.can_launch_checked() {
             return;
         }
         let rows: Vec<(String, String)> = self
-            .checked_rows()
-            .map(|row| (row.account_name.clone(), row.server_name.clone()))
+            .startable_checked_rows()
+            .into_iter()
+            .map(|(account, server, _, _)| (account, server))
             .collect();
         self.launch_rows(&rows);
     }
@@ -2632,11 +2638,23 @@ impl LauncherWindow {
         }
     }
 
-    /// The checked rows the profile filter shows that have no client yet.
+    /// The checked rows the profile filter shows that are ready to start,
+    /// judged against the newest state: a row that is running, held by the
+    /// server or missing a character is left out.
     pub(super) fn startable_checked_rows(&self) -> Vec<RowStart> {
+        let blocking = self.is_installation_checking || self.is_client_compatibility_check_blocking;
         self.checked_rows()
             .filter(|row| {
-                !row.is_active() && !self.is_row_starting(&row.account_name, &row.server_name)
+                !self.is_row_starting(&row.account_name, &row.server_name)
+                    && fresh_row_launch_block(
+                        self.orchestrator.as_ref(),
+                        blocking,
+                        &row.server_name,
+                        &row.account_name,
+                        row.character_name(),
+                        row.mode(),
+                    )
+                    .is_none()
             })
             .map(row_start)
             .collect()

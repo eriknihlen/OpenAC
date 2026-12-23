@@ -1134,27 +1134,37 @@ fn polling_preserves_checks_characters_and_expansion_and_batch_cannot_double_sta
     assert_eq!(fake.launch_requests.lock().unwrap().len(), 1);
 }
 
-// OpenAC LauncherWindowViewModelTests.MixedCheckedRowsReportInvalidSelectionWithoutDroppingReadyLaunches.
+// Not an OpenAC test: Play selected starts only the ready rows, and the
+// others are not reported as failures.
 #[test]
-fn mixed_checked_rows_report_invalid_selection_without_dropping_ready_launches() {
+fn play_selected_starts_only_the_ready_rows() {
     let fake = batch();
     let mut window = create_started(&fake);
     let keys = row_keys(&window);
-    // Alice's two rows (One, Two).
-    window.set_row_checked(&keys[0].0, &keys[0].1, true);
-    window.set_row_checked(&keys[1].0, &keys[1].1, true);
+    for (account, server) in &keys {
+        window.set_row_checked(account, server, true);
+    }
+    // The second row lacks a character, the third already runs.
     window.set_row_launch_mode(&keys[1].0, &keys[1].1, RowLaunchMode::Headless);
+    fake.set_session(|session| {
+        session.account_name = keys[2].0.clone();
+        session.server_name = keys[2].1.clone();
+        session.state = LauncherActivityState::Running;
+        session.exit_code = None;
+    });
+    fake.raise_state_changed();
+    window.poll();
+    assert_eq!(window.play_checked_text(), "Play selected (1)");
+    assert_eq!(window.checked_selection_summary(), "3 selected · 1 ready");
+    *fake.launch_handler.lock().unwrap() =
+        Some(Box::new(|_| Ok(session(LauncherActivityState::Running))));
     window.launch_checked();
     window.poll();
-    assert_eq!(fake.launch_requests.lock().unwrap().len(), 1);
-    assert!(
-        window
-            .last_error
-            .as_deref()
-            .unwrap()
-            .contains("Choose a character")
-    );
-    assert!(window.operation_status.contains("Started 1 of 2"));
+    let requests = fake.launch_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!((&requests[0].1, &requests[0].0), (&keys[0].0, &keys[0].1));
+    assert_eq!(window.last_error, None);
+    assert!(window.operation_status.contains("Started 1 of 1"));
 }
 
 // OpenAC LauncherWindowViewModelTests.RosterRefreshKeepsChosenCharacterWhenSelectorTemporarilyClearsBinding.
