@@ -141,6 +141,19 @@ pub trait Orchestration: Send + Sync {
         }
         Ok(result)
     }
+    /// [`account_launch_capabilities`](Self::account_launch_capabilities) for
+    /// three modes, in their order.
+    fn account_launch_capabilities_for(
+        &self,
+        modes: [LaunchMode; 3],
+    ) -> Result<[AccountCapabilities; 3], OrchestratorError> {
+        let [first, second, third] = modes;
+        Ok([
+            self.account_launch_capabilities(first)?,
+            self.account_launch_capabilities(second)?,
+            self.account_launch_capabilities(third)?,
+        ])
+    }
     fn set_install_record(
         &self,
         record: Option<LauncherInstallRecord>,
@@ -380,6 +393,12 @@ impl Orchestration for LauncherOrchestrator {
         mode: LaunchMode,
     ) -> Result<AccountCapabilities, OrchestratorError> {
         LauncherOrchestrator::account_launch_capabilities(self, mode)
+    }
+    fn account_launch_capabilities_for(
+        &self,
+        modes: [LaunchMode; 3],
+    ) -> Result<[AccountCapabilities; 3], OrchestratorError> {
+        LauncherOrchestrator::account_launch_capabilities_for(self, modes)
     }
     fn set_install_record(
         &self,

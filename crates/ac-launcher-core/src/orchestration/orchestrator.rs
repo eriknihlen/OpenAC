@@ -627,9 +627,10 @@ pub(super) fn find_active<'a>(
     account_name: &str,
 ) -> Option<&'a Activity> {
     activities.iter().rev().find(|activity| {
-        activity.is_active()
-            && activity.server_name == server_name
+        // The names first: whether it is active takes its process's locks.
+        activity.server_name == server_name
             && same_account(&activity.account_name, account_name)
+            && activity.is_active()
     })
 }
 
@@ -853,13 +854,9 @@ impl LauncherOrchestrator {
         }
         let state = self.inner.state()?;
         find_account(&state.store, server_name, account_name)?;
-        if let Some(active) = find_active(&state.activities, server_name, account_name) {
-            return Ok(LauncherCapability::unavailable(format!(
-                "Stop the running {} for this account before starting another activity.",
-                active.kind.lower_name()
-            )));
-        }
-        Ok(self.inner.start_hold(&state, server_name, account_name))
+        Ok(self
+            .inner
+            .idle_capability(&state, server_name, account_name))
     }
 
     /// [`account_launch_capability`](Self::account_launch_capability) for
@@ -870,28 +867,42 @@ impl LauncherOrchestrator {
         &self,
         mode: LaunchMode,
     ) -> Result<AccountCapabilities, OrchestratorError> {
-        let host = self.launch_capability(mode)?;
+        let [capabilities] = self.account_launch_capabilities_for([mode])?;
+        Ok(capabilities)
+    }
+
+    /// [`account_launch_capabilities`](Self::account_launch_capabilities) for
+    /// several modes, in their order: what an account's sessions say of it is
+    /// the same for every mode, so it is looked up once.
+    pub fn account_launch_capabilities_for<const MODES: usize>(
+        &self,
+        modes: [LaunchMode; MODES],
+    ) -> Result<[AccountCapabilities; MODES], OrchestratorError> {
+        let hosts = modes
+            .into_iter()
+            .map(|mode| self.launch_capability(mode))
+            .collect::<Result<Vec<_>, _>>()?;
         let state = self.inner.state()?;
-        let mut result = AccountCapabilities::new();
+        let mut results = std::array::from_fn(|_| AccountCapabilities::new());
         for server in &state.store.document().servers {
             for account in &server.accounts {
-                let capability = if !host.is_available {
-                    host.clone()
-                } else if let Some(active) =
-                    find_active(&state.activities, &server.name, &account.account)
-                {
-                    LauncherCapability::unavailable(format!(
-                        "Stop the running {} for this account before starting another activity.",
-                        active.kind.lower_name()
-                    ))
-                } else {
-                    self.inner
-                        .start_hold(&state, &server.name, &account.account)
-                };
-                result.insert((server.name.clone(), account.account.clone()), capability);
+                let mut of_account = None;
+                for (host, result) in hosts.iter().zip(&mut results) {
+                    let capability = if host.is_available {
+                        of_account
+                            .get_or_insert_with(|| {
+                                self.inner
+                                    .idle_capability(&state, &server.name, &account.account)
+                            })
+                            .clone()
+                    } else {
+                        host.clone()
+                    };
+                    result.insert((server.name.clone(), account.account.clone()), capability);
+                }
             }
         }
-        Ok(result)
+        Ok(results)
     }
 
     /// Whether this account's characters may be refreshed now.
@@ -2077,6 +2088,23 @@ impl Inner {
             )));
         }
         Ok(session_id)
+    }
+
+    /// Whether an account may start now as far as its own sessions go:
+    /// nothing runs on it, and no hold or restart has it.
+    fn idle_capability(
+        &self,
+        state: &State,
+        server_name: &str,
+        account_name: &str,
+    ) -> LauncherCapability {
+        match find_active(&state.activities, server_name, account_name) {
+            Some(active) => LauncherCapability::unavailable(format!(
+                "Stop the running {} for this account before starting another activity.",
+                active.kind.lower_name()
+            )),
+            None => self.start_hold(state, server_name, account_name),
+        }
     }
 
     /// Whether an idle account may start now, for anyone but the restart
