@@ -14,7 +14,9 @@
 //! ([`crate::watchdog`]).
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::hash::{Hash, Hasher};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -274,23 +276,40 @@ impl PluginEngine {
     }
 }
 
-/// The first bytes of a cache file.
-const CACHE_MAGIC: &[u8; 8] = b"OACPMOD1";
+/// The first bytes of an index file.
+const INDEX_MAGIC: &[u8; 8] = b"OACPMOD2";
 
-/// The extension of a cache file.
-const CACHE_EXTENSION: &str = "cwasm";
+/// An index file's length: [`INDEX_MAGIC`], the key, the code's hash.
+const INDEX_LENGTH: usize = INDEX_MAGIC.len() + 64 + 32;
 
-/// Compiled plugin modules kept on disk: one file per module and engine,
-/// named by the SHA-256 of the `.wasm` and of everything the machine code
-/// depends on (wasmtime's version, the engine's settings, the processor's
-/// features: `Engine::precompile_compatibility_hash`). A plugin update, a
-/// client update or another processor therefore misses and compiles again.
+/// The extension of an index file.
+const INDEX_EXTENSION: &str = "index";
+
+/// The extension of a code file.
+const CODE_EXTENSION: &str = "cwasm";
+
+/// Compiled plugin modules kept on disk, so a start loads a plugin's
+/// machine code instead of compiling it, and every client process running
+/// the plugin shares one copy of it in memory. A module has two files:
 ///
-/// A file holds [`CACHE_MAGIC`], its own name's two hashes, the SHA-256 of
-/// the machine code, then the machine code (`Module::serialize`). One whose
-/// header, key or hash does not match (a torn write, a disk error, an edit)
-/// is ignored and written again; only a file that matches all three is
-/// handed to wasmtime.
+/// - the code file, `<SHA-256 of the machine code>.cwasm`, exactly what
+///   `Module::serialize` returned (wasmtime maps it as it is);
+/// - the index file, named by the SHA-256 of the `.wasm` and of everything
+///   the machine code depends on (wasmtime's version, the engine's
+///   settings, the processor's features:
+///   `Engine::precompile_compatibility_hash`), which holds
+///   [`INDEX_MAGIC`], those two hashes and the code file's. A plugin
+///   update, a client update or another processor therefore misses and
+///   compiles again.
+///
+/// A code file is mapped by the processes that run it, so it is never
+/// written in place: a file is written whole under a name of its own and
+/// renamed. As its name is its content, whatever is renamed over it holds
+/// the same bytes, and where a mapped file cannot be replaced (Windows)
+/// there is no need to. The code file is written before the index: a
+/// crash in between leaves a code file the next compile finds again. An
+/// index or code file that does not match its hashes (a torn write, a disk
+/// error, an edit) is ignored and written again.
 #[derive(Debug, Clone)]
 pub struct ModuleCache {
     directory: PathBuf,
@@ -340,16 +359,32 @@ impl ModuleCache {
         &self.directory
     }
 
-    /// The file `bytes` compiled by this engine is kept in, and its key
-    /// (the module's hash, then the engine's).
+    /// The index file of `bytes` compiled by this engine.
     #[must_use]
-    pub fn path_of(&self, bytes: &[u8]) -> PathBuf {
+    pub fn index_path_of(&self, bytes: &[u8]) -> PathBuf {
         let (module_key, _) = self.key(bytes);
-        self.directory.join(format!(
-            "{}-{}.{CACHE_EXTENSION}",
-            hex(&module_key),
-            hex(&self.engine_key[..8])
-        ))
+        self.directory
+            .join(format!("{}.{INDEX_EXTENSION}", self.name(&module_key)))
+    }
+
+    /// The code file `bytes` compiled by this engine is kept in, when its
+    /// index file names one.
+    #[must_use]
+    pub fn code_path_of(&self, bytes: &[u8]) -> Option<PathBuf> {
+        let (_, key) = self.key(bytes);
+        let hash = Self::read_index(&self.index_path_of(bytes), &key)?;
+        Some(self.code_path(&hash))
+    }
+
+    /// The code file whose content has this SHA-256.
+    fn code_path(&self, hash: &[u8; 32]) -> PathBuf {
+        self.directory
+            .join(format!("{}.{CODE_EXTENSION}", hex(hash)))
+    }
+
+    /// What a module's index file is called.
+    fn name(&self, module_key: &[u8; 32]) -> String {
+        format!("{}-{}", hex(module_key), hex(&self.engine_key[..8]))
     }
 
     fn key(&self, bytes: &[u8]) -> ([u8; 32], [u8; 64]) {
@@ -361,7 +396,7 @@ impl ModuleCache {
     }
 
     /// The module `bytes` compiles to, and whether it came from its cache
-    /// file: from there when that holds it, else compiled and written there
+    /// files: from there when they hold it, else compiled and written there
     /// (a write that fails only means the next start compiles again).
     ///
     /// # Errors
@@ -371,67 +406,179 @@ impl ModuleCache {
         engine: &Engine,
         bytes: &[u8],
     ) -> wasmtime::Result<(wasmtime::Module, bool)> {
-        let path = self.path_of(bytes);
-        let (_, key) = self.key(bytes);
-        if let Some(module) = std::fs::read(&path)
-            .ok()
-            .and_then(|file| Self::load(engine, &key, &file))
+        let (module_key, key) = self.key(bytes);
+        let index = self.index_path_of(bytes);
+        if let Some(module) = Self::read_index(&index, &key)
+            .and_then(|hash| Self::load(engine, &self.code_path(&hash), &hash))
         {
             return Ok((module, true));
         }
-        let module = wasmtime::Module::new(engine, bytes)?;
-        if let Ok(code) = module.serialize() {
-            self.store(&path, &key, &code);
-        }
+        let compiled = wasmtime::Module::new(engine, bytes)?;
+        let kept = compiled.serialize().ok().and_then(|code| {
+            let hash: [u8; 32] = Sha256::digest(&code).into();
+            let path = self.code_path(&hash);
+            self.store(&index, &key, &path, &hash, &code)
+                .then_some((path, hash))
+        });
+        let Some((path, hash)) = kept else {
+            return Ok((compiled, false));
+        };
+        // Where clients before the index files kept this module: header and
+        // code in one file, which nothing maps.
+        let _ = std::fs::remove_file(
+            self.directory
+                .join(format!("{}.{CODE_EXTENSION}", self.name(&module_key))),
+        );
+        // The clients that start together after an update all compile it, so
+        // each goes over to the file it shares with the others.
+        let module = Self::load(engine, &path, &hash).unwrap_or(compiled);
         Ok((module, false))
     }
 
-    /// The module in a cache `file`, when its header, key and hash match.
-    fn load(engine: &Engine, key: &[u8; 64], file: &[u8]) -> Option<wasmtime::Module> {
-        let header = CACHE_MAGIC.len() + key.len() + 32;
-        if file.len() < header || &file[..CACHE_MAGIC.len()] != CACHE_MAGIC {
+    /// The code hash in an index file, when its header and key match.
+    fn read_index(path: &Path, key: &[u8; 64]) -> Option<[u8; 32]> {
+        let index = std::fs::read(path).ok()?;
+        if index.len() != INDEX_LENGTH {
             return None;
         }
-        let (stored_key, rest) = file[CACHE_MAGIC.len()..].split_at(key.len());
-        let (stored_hash, code) = rest.split_at(32);
-        if stored_key != key || Sha256::digest(code).as_slice() != stored_hash {
+        let (magic, rest) = index.split_at(INDEX_MAGIC.len());
+        let (stored_key, hash) = rest.split_at(key.len());
+        if magic != INDEX_MAGIC || stored_key != key {
             return None;
         }
-        // SAFETY: `Module::deserialize` runs the bytes as machine code
-        // without checking them, so they must be what `Module::serialize`
-        // wrote for this engine. They are: the file sits in the client's
-        // own cache folder, which only this client writes; it is named
-        // after and carries the hash of the `.wasm` it was compiled from
-        // and of this engine's compatibility hash (wasmtime's version and
-        // settings, the processor's features), both checked above; and the
-        // SHA-256 of the code itself is checked above, so a torn or damaged
-        // file never reaches here. wasmtime checks its own header and the
+        hash.try_into().ok()
+    }
+
+    /// The module in the code file at `path`, when the file's content has
+    /// the SHA-256 `hash`: mapped, so that processes share its pages, or
+    /// copied where it cannot be (a cache folder on a volume that allows no
+    /// executable mappings).
+    fn load(engine: &Engine, path: &Path, hash: &[u8; 32]) -> Option<wasmtime::Module> {
+        let file = open_code_file(path).ok()?;
+        if sha256_of(&file).ok()? != *hash {
+            return None;
+        }
+        // SAFETY: wasmtime runs the file as machine code without checking
+        // it, so it must be what `Module::serialize` wrote for this engine,
+        // and must stay so while the module lives. It is: the file sits in
+        // the client's own cache folder, which only this client writes; the
+        // index that names it carries the hash of the `.wasm` it was
+        // compiled from and of this engine's compatibility hash (wasmtime's
+        // version and settings, the processor's features); and the SHA-256
+        // of its content was checked above through this same open file, so
+        // a torn, damaged or swapped file never reaches here. It stays so
+        // because no client ever writes to a code file: `write_file` writes
+        // a file of its own and renames it, which leaves a file already
+        // open or mapped as it was, and on Windows this open file also
+        // refuses every writer. wasmtime checks its own header and the
         // engine's compatibility once more and refuses a mismatch with an
         // error. Someone able to write this folder can also replace the
         // client's own executable beside it, so the cache adds no new way
         // in.
         #[allow(unsafe_code)]
-        let module = unsafe { wasmtime::Module::deserialize(engine, code) };
-        module.ok()
+        let mapped = unsafe { wasmtime::Module::deserialize_open_file(engine, file) };
+        if let Ok(module) = mapped {
+            return Some(module);
+        }
+        let code = std::fs::read(path).ok()?;
+        if Sha256::digest(&code).as_slice() != hash {
+            return None;
+        }
+        // SAFETY: as above, for this copy of the file: its hash was checked,
+        // and nothing but this function has it.
+        #[allow(unsafe_code)]
+        let copied = unsafe { wasmtime::Module::deserialize(engine, &code) };
+        copied.ok()
     }
 
-    /// Writes a cache file, through a temporary file renamed into place so
-    /// a reader never sees half of one.
-    fn store(&self, path: &Path, key: &[u8; 64], code: &[u8]) {
+    /// Writes a module's code file, then its index file. False when either
+    /// is not there afterwards.
+    fn store(
+        &self,
+        index: &Path,
+        key: &[u8; 64],
+        code_path: &Path,
+        hash: &[u8; 32],
+        code: &[u8],
+    ) -> bool {
+        // Kept already when another client compiled it at the same time or
+        // when only the index was missing: that file may be mapped, so it is
+        // left alone.
+        let kept = || {
+            open_code_file(code_path)
+                .and_then(|file| sha256_of(&file))
+                .is_ok_and(|found| found == *hash)
+        };
         if std::fs::create_dir_all(&self.directory).is_err() {
-            return;
+            return false;
         }
-        let mut file = Vec::with_capacity(CACHE_MAGIC.len() + key.len() + 32 + code.len());
-        file.extend_from_slice(CACHE_MAGIC);
-        file.extend_from_slice(key);
-        file.extend_from_slice(&Sha256::digest(code));
-        file.extend_from_slice(code);
-        let temporary =
-            path.with_extension(format!("{CACHE_EXTENSION}.{}.tmp", std::process::id()));
-        if std::fs::write(&temporary, &file).is_ok() && std::fs::rename(&temporary, path).is_err() {
-            let _ = std::fs::remove_file(&temporary);
+        // Asked again after a failed write: another client's may have come
+        // first.
+        if !kept() && write_file(code_path, code).is_err() && !kept() {
+            return false;
+        }
+        let mut content = Vec::with_capacity(INDEX_LENGTH);
+        content.extend_from_slice(INDEX_MAGIC);
+        content.extend_from_slice(key);
+        content.extend_from_slice(hash);
+        write_file(index, &content).is_ok()
+    }
+}
+
+/// Opens a code file to be read and mapped. On Windows the mapping needs
+/// the right to execute, and no one may write to the file or replace it
+/// while it is open.
+fn open_code_file(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`.
+        const READ_AND_EXECUTE: u32 = 0x0012_0089 | 0x0012_00A0;
+        /// `FILE_SHARE_READ`.
+        const SHARE_READ: u32 = 1;
+        options.access_mode(READ_AND_EXECUTE).share_mode(SHARE_READ);
+    }
+    options.open(path)
+}
+
+/// The SHA-256 of a file's content, read a piece at a time (a plugin's
+/// machine code is tens of megabytes).
+fn sha256_of(mut file: &File) -> std::io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    let mut piece = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut piece) {
+            Ok(0) => return Ok(hasher.finalize().into()),
+            Ok(read) => hasher.update(&piece[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
+}
+
+/// Puts a file at `path` through a temporary file renamed into place, so a
+/// reader never sees half of one and one already open keeps its content.
+/// The temporary file is this call's alone: two sessions of one process may
+/// be loading the same plugin, and writing on into a file the other just
+/// renamed would change it under its readers.
+fn write_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let temporary = path.with_extension(format!(
+        "{}-{}.tmp",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ));
+    // One a crashed process with this id left behind.
+    let _ = std::fs::remove_file(&temporary);
+    let written = File::create_new(&temporary)
+        .and_then(|mut file| file.write_all(content))
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// What the client checked a module for, and the imports to link.
