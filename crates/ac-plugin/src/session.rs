@@ -31,6 +31,7 @@ use ac_plugin_abi::{
 
 use crate::api::{PluginReport, SessionApi};
 use crate::commands::CommandRegistry;
+use crate::compile_once;
 use crate::discovery::{self, Discovered};
 use crate::engine::CheckedModule;
 use crate::engine::{PluginEngine, check_api_version, check_module};
@@ -180,6 +181,8 @@ pub struct PluginSession {
     slow_calls: SlowCalls,
     window_attached: bool,
     started: bool,
+    /// How long loading a plugin waits for another process to compile it.
+    compile_wait: std::time::Duration,
     /// The plugins are hearing lines a call just wrote ([`Self::settle`]);
     /// what those calls write in turn waits for the next settle.
     settling: bool,
@@ -276,6 +279,7 @@ impl PluginSession {
             slow_calls: SlowCalls::default(),
             window_attached: false,
             started: false,
+            compile_wait: compile_once::RUNNING_WAIT,
             settling: false,
             replayed: Vec::new(),
             offline: Vec::new(),
@@ -343,6 +347,7 @@ impl PluginSession {
             None => found.iter().map(|f| f.id.clone()).collect(),
         };
         let mut found = found;
+        self.compile_wait = compile_once::STARTING_WAIT;
         for id in order {
             let index = found.iter().position(|f| same_id(&f.id, &id));
             let item = index.map_or_else(
@@ -357,6 +362,7 @@ impl PluginSession {
             // goes now, before the next plugin starts and hears of it.
             self.unload_faulted(api);
         }
+        self.compile_wait = compile_once::RUNNING_WAIT;
         for loaded in &self.plugins {
             self.watch.watch(&loaded.directory, &loaded.manifest.id);
         }
@@ -531,7 +537,9 @@ impl PluginSession {
         directory: &std::path::Path,
         manifest: PluginManifest,
     ) -> Result<Prepared, String> {
-        let module = self.engine.module(&directory.join(&manifest.entry))?;
+        let module = self
+            .engine
+            .module_within(&directory.join(&manifest.entry), self.compile_wait)?;
         let checked = check_module(&module, &manifest)?;
         Ok(Prepared {
             manifest,

@@ -18,9 +18,9 @@ use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use ac_plugin_abi::layout::{PluginLayout, core_shape};
 use ac_plugin_abi::{
@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use wasmtime::wasmparser::{Parser, Payload};
 use wasmtime::{Config, Engine, ExternType, FuncType, ImportType, ValType};
 
+use crate::compile_once::{self, Asked, CompilerCommand, Ended, TurnLock};
 use crate::manifest::PluginManifest;
 use crate::watchdog::{EpochCount, Ticker, TimeLimits};
 
@@ -43,8 +44,8 @@ pub struct PluginEngine {
     /// The compiled modules kept on disk, when the client has a cache
     /// folder.
     disk: Option<ModuleCache>,
-    /// How many modules were loaded from `disk` rather than compiled.
-    disk_hits: AtomicU64,
+    /// Where the engine's modules came from.
+    counts: Counts,
     /// How long a call may take.
     limits: TimeLimits,
     /// The thread that moves the epoch on, started with the first plugin
@@ -55,6 +56,28 @@ pub struct PluginEngine {
     /// a call measures in it the time it lent another plugin, as its
     /// deadline counts it ([`crate::watchdog::EpochCount`]).
     epochs: EpochCount,
+}
+
+/// Where an engine's modules came from.
+#[derive(Debug, Default)]
+struct Counts {
+    /// Loaded from the [`ModuleCache`] without compiling or having them
+    /// compiled.
+    disk_hits: AtomicU64,
+    /// Compiled in this process.
+    compiled_here: AtomicU64,
+}
+
+/// Where a module came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The cache files, which were there or which another client was just
+    /// writing.
+    Cache,
+    /// Compiled for this client by a process of its own.
+    Child,
+    /// Compiled in this process.
+    Here,
 }
 
 #[derive(Debug)]
@@ -74,31 +97,38 @@ pub struct PluginModule {
 }
 
 impl PluginModule {
-    /// Compiles `bytes` (validating them first), or loads their machine
-    /// code from `disk` when it holds this module compiled by this engine,
-    /// and keeps the client's custom sections.
+    /// Compiles `bytes`, the content of `path` (validating them first), or
+    /// loads their machine code from `disk` when it holds this module
+    /// compiled by this engine or does so within `wait`, and keeps the
+    /// client's custom sections.
     ///
     /// # Errors
     /// The bytes are not a valid module, in words.
     fn new(
         engine: &Engine,
+        path: &Path,
         bytes: &[u8],
         disk: Option<&ModuleCache>,
-        disk_hits: &AtomicU64,
+        wait: Duration,
+        counts: &Counts,
     ) -> Result<Self, String> {
         let invalid = |error: &dyn std::fmt::Display| {
             format!("entry is not a valid WebAssembly module: {error}")
         };
-        let module = match disk {
-            Some(disk) => disk.load_or_compile(engine, bytes).map(|(module, cached)| {
-                if cached {
-                    disk_hits.fetch_add(1, Ordering::Relaxed);
-                }
-                module
-            }),
-            None => wasmtime::Module::new(engine, bytes),
+        let (module, origin) = match disk {
+            Some(disk) => disk.load_or_compile(engine, path, bytes, wait),
+            None => wasmtime::Module::new(engine, bytes).map(|module| (module, Origin::Here)),
         }
         .map_err(|error| invalid(&error))?;
+        match origin {
+            Origin::Cache => {
+                counts.disk_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            Origin::Child => {}
+            Origin::Here => {
+                counts.compiled_here.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let mut api_section = None;
         let mut layout_section = None;
         for payload in Parser::new(0).parse_all(bytes) {
@@ -157,7 +187,7 @@ impl PluginEngine {
             engine,
             modules: Mutex::new(HashMap::new()),
             disk: None,
-            disk_hits: AtomicU64::new(0),
+            counts: Counts::default(),
             limits: TimeLimits::default(),
             ticker: OnceLock::new(),
             epochs: EpochCount::default(),
@@ -214,6 +244,40 @@ impl PluginEngine {
         engine
     }
 
+    /// This engine, having modules its [`ModuleCache`] lacks compiled by
+    /// `compiler`, a process of its own, so that the compiler's memory and
+    /// threads end with it. Without a module cache it changes nothing.
+    #[must_use]
+    pub fn with_compiler(mut self, compiler: CompilerCommand) -> Self {
+        if let Some(disk) = &mut self.disk {
+            disk.compiler = Some(compiler);
+        }
+        self
+    }
+
+    /// What a [`CompilerCommand`]'s process does: compiles the module in
+    /// `wasm` into the module cache in `directory`, unless it is there. It
+    /// takes no lock: the client that started it holds the module's.
+    ///
+    /// # Errors
+    /// The file cannot be read or is not a valid module, or the cache
+    /// cannot be written.
+    pub fn compile_to_cache(wasm: &Path, directory: PathBuf) -> Result<(), String> {
+        let bytes = std::fs::read(wasm).map_err(|error| error.to_string())?;
+        let engine = Self::new().engine;
+        let disk = ModuleCache::new(&engine, directory);
+        let (_, key) = disk.key(&bytes);
+        let index = disk.index_path_of(&bytes);
+        if disk.cached(&engine, &index, &key).is_some() {
+            return Ok(());
+        }
+        disk.compile(&engine, &bytes)
+            .map_err(|error| error.to_string())?;
+        disk.code_path_of(&bytes)
+            .map(|_| ())
+            .ok_or_else(|| "the module cache could not be written".to_owned())
+    }
+
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
     }
@@ -225,19 +289,35 @@ impl PluginEngine {
     }
 
     /// How many modules this engine loaded from its [`ModuleCache`] rather
-    /// than compiled.
+    /// than compiled or had compiled.
     #[must_use]
     pub fn module_cache_hits(&self) -> u64 {
-        self.disk_hits.load(Ordering::Relaxed)
+        self.counts.disk_hits.load(Ordering::Relaxed)
+    }
+
+    /// How many modules this engine compiled in this process.
+    #[must_use]
+    pub fn modules_compiled_here(&self) -> u64 {
+        self.counts.compiled_here.load(Ordering::Relaxed)
     }
 
     /// The module in `path`, compiled once per process; a file whose size
     /// or time changed since is read again (so `/plugin reload` picks up a
-    /// rebuilt plugin).
+    /// rebuilt plugin). It waits as a starting client does
+    /// ([`Self::module_within`], [`compile_once::STARTING_WAIT`]).
     ///
     /// # Errors
     /// The file cannot be read or is not a valid module.
     pub fn module(&self, path: &Path) -> Result<PluginModule, String> {
+        self.module_within(path, compile_once::STARTING_WAIT)
+    }
+
+    /// [`Self::module`], waiting at most `wait` for another process to
+    /// compile the module before compiling it in this one.
+    ///
+    /// # Errors
+    /// The file cannot be read or is not a valid module.
+    pub fn module_within(&self, path: &Path, wait: Duration) -> Result<PluginModule, String> {
         let metadata =
             std::fs::metadata(path).map_err(|_| format!("entry not found: {}", path.display()))?;
         let length = metadata.len();
@@ -260,7 +340,14 @@ impl PluginEngine {
             .map_err(|error| format!("entry could not be read: {}: {error}", path.display()))?;
         // Compiled outside the lock: another session's load of another
         // plugin does not wait for this one.
-        let module = PluginModule::new(&self.engine, &bytes, self.disk.as_ref(), &self.disk_hits)?;
+        let module = PluginModule::new(
+            &self.engine,
+            path,
+            &bytes,
+            self.disk.as_ref(),
+            wait,
+            &self.counts,
+        )?;
         self.modules
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -288,6 +375,9 @@ const INDEX_EXTENSION: &str = "index";
 /// The extension of a code file.
 const CODE_EXTENSION: &str = "cwasm";
 
+/// The extension of a module's lock file.
+const LOCK_EXTENSION: &str = "lock";
+
 /// Compiled plugin modules kept on disk, so a start loads a plugin's
 /// machine code instead of compiling it, and every client process running
 /// the plugin shares one copy of it in memory. A module has two files:
@@ -310,11 +400,32 @@ const CODE_EXTENSION: &str = "cwasm";
 /// crash in between leaves a code file the next compile finds again. An
 /// index or code file that does not match its hashes (a torn write, a disk
 /// error, an edit) is ignored and written again.
+///
+/// The clients that start together after an update all miss. One of them
+/// compiles, or has a process of its own do it, and the others wait for its
+/// files ([`crate::compile_once`]); an empty lock file, named as the index,
+/// says whose turn it is.
 #[derive(Debug, Clone)]
 pub struct ModuleCache {
     directory: PathBuf,
     /// The SHA-256 of the engine's compatibility hash.
     engine_key: [u8; 32],
+    /// What compiles a module in a process of its own, if anything does.
+    compiler: Option<CompilerCommand>,
+    /// Waiting for another process went on for too long once: this client
+    /// does not do it again, so one that hangs costs it one wait, not one
+    /// for every plugin.
+    waited_in_vain: Arc<AtomicBool>,
+}
+
+/// Whether a client that missed the cache is the one to compile.
+enum Turn {
+    /// It is, and holds the lock while it does.
+    Ours(TurnLock),
+    /// Another client finished the module meanwhile.
+    Ready(wasmtime::Module),
+    /// There is no telling: no lock to be had, or no more time to wait.
+    Unknown,
 }
 
 /// Feeds a `Hash` into SHA-256 (the standard hasher's output is neither
@@ -350,6 +461,8 @@ impl ModuleCache {
         Self {
             directory,
             engine_key: hasher.0.finalize().into(),
+            compiler: None,
+            waited_in_vain: Arc::default(),
         }
     }
 
@@ -395,24 +508,121 @@ impl ModuleCache {
         (module_key, key)
     }
 
-    /// The module `bytes` compiles to, and whether it came from its cache
-    /// files: from there when they hold it, else compiled and written there
-    /// (a write that fails only means the next start compiles again).
+    /// The module `bytes` (the content of `path`) compiles to, and where it
+    /// came from: its cache files when they hold it, or do within `wait`
+    /// because another client is compiling it, else compiled and written
+    /// there (a write that fails only means the next start compiles again).
     ///
     /// # Errors
     /// The bytes are not a valid module.
     fn load_or_compile(
         &self,
         engine: &Engine,
+        path: &Path,
         bytes: &[u8],
-    ) -> wasmtime::Result<(wasmtime::Module, bool)> {
+        wait: Duration,
+    ) -> wasmtime::Result<(wasmtime::Module, Origin)> {
+        let (_, key) = self.key(bytes);
+        let index = self.index_path_of(bytes);
+        if let Some(module) = self.cached(engine, &index, &key) {
+            return Ok((module, Origin::Cache));
+        }
+        let deadline = Instant::now() + wait;
+        // The lock is held to the end of the function.
+        let _lock = match self.wait_for_turn(engine, &index, &key, deadline) {
+            Turn::Ready(module) => return Ok((module, Origin::Cache)),
+            Turn::Unknown => None,
+            Turn::Ours(lock) => {
+                if let Some(module) = self.compile_in_child(engine, path, &index, &key, deadline) {
+                    return Ok((module, Origin::Child));
+                }
+                Some(lock)
+            }
+        };
+        self.compile(engine, bytes)
+            .map(|module| (module, Origin::Here))
+    }
+
+    /// The module in the cache files, when they hold it.
+    fn cached(&self, engine: &Engine, index: &Path, key: &[u8; 64]) -> Option<wasmtime::Module> {
+        let hash = Self::read_index(index, key)?;
+        Self::load(engine, &self.code_path(&hash), &hash)
+    }
+
+    /// Waits for the lock of the module whose index file is `index`, or for
+    /// its files, whichever comes first, at most until `deadline`.
+    fn wait_for_turn(
+        &self,
+        engine: &Engine,
+        index: &Path,
+        key: &[u8; 64],
+        deadline: Instant,
+    ) -> Turn {
+        if std::fs::create_dir_all(&self.directory).is_err() {
+            return Turn::Unknown;
+        }
+        let lock_path = index.with_extension(LOCK_EXTENSION);
+        // An index is there although the module was not found: its code file
+        // is damaged or gone. Only the lock says when that is mended.
+        let damaged = Self::read_index(index, key).is_some();
+        loop {
+            match compile_once::ask(&lock_path) {
+                // Another client may have compiled it just before.
+                Asked::Locked(lock) => {
+                    return self
+                        .cached(engine, index, key)
+                        .map_or(Turn::Ours(lock), Turn::Ready);
+                }
+                Asked::Unavailable => return Turn::Unknown,
+                Asked::Busy => {}
+            }
+            // The index is written last. Seen from here, the many clients
+            // waiting load the module side by side, not one lock after
+            // another.
+            if !damaged && let Some(module) = self.cached(engine, index, key) {
+                return Turn::Ready(module);
+            }
+            if self.waited_in_vain.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                self.waited_in_vain.store(true, Ordering::Relaxed);
+                return Turn::Unknown;
+            }
+            std::thread::sleep(compile_once::LOOK_AGAIN);
+        }
+    }
+
+    /// Has the module in `path` compiled into the cache by a process of its
+    /// own, at most until `deadline`, and loads it from there. `None` when
+    /// there is no such process or it did not do it.
+    fn compile_in_child(
+        &self,
+        engine: &Engine,
+        path: &Path,
+        index: &Path,
+        key: &[u8; 64],
+        deadline: Instant,
+    ) -> Option<wasmtime::Module> {
+        let compiler = self.compiler?;
+        if self.waited_in_vain.load(Ordering::Relaxed) {
+            return None;
+        }
+        match compile_once::run(compiler, path, &self.directory, deadline) {
+            // Nothing is taken on trust: the files are checked as ever.
+            Ended::Done => self.cached(engine, index, key),
+            Ended::Failed => None,
+            Ended::TooLong => {
+                self.waited_in_vain.store(true, Ordering::Relaxed);
+                None
+            }
+        }
+    }
+
+    /// Compiles `bytes` in this process and writes the cache files.
+    ///
+    /// # Errors
+    /// The bytes are not a valid module.
+    fn compile(&self, engine: &Engine, bytes: &[u8]) -> wasmtime::Result<wasmtime::Module> {
         let (module_key, key) = self.key(bytes);
         let index = self.index_path_of(bytes);
-        if let Some(module) = Self::read_index(&index, &key)
-            .and_then(|hash| Self::load(engine, &self.code_path(&hash), &hash))
-        {
-            return Ok((module, true));
-        }
         let compiled = wasmtime::Module::new(engine, bytes)?;
         let kept = compiled.serialize().ok().and_then(|code| {
             let hash: [u8; 32] = Sha256::digest(&code).into();
@@ -421,7 +631,7 @@ impl ModuleCache {
                 .then_some((path, hash))
         });
         let Some((path, hash)) = kept else {
-            return Ok((compiled, false));
+            return Ok(compiled);
         };
         // Where clients before the index files kept this module: header and
         // code in one file, which nothing maps.
@@ -429,10 +639,9 @@ impl ModuleCache {
             self.directory
                 .join(format!("{}.{CODE_EXTENSION}", self.name(&module_key))),
         );
-        // The clients that start together after an update all compile it, so
-        // each goes over to the file it shares with the others.
-        let module = Self::load(engine, &path, &hash).unwrap_or(compiled);
-        Ok((module, false))
+        // The file is shared with the other clients; what was just compiled
+        // is this process's alone.
+        Ok(Self::load(engine, &path, &hash).unwrap_or(compiled))
     }
 
     /// The code hash in an index file, when its header and key match.

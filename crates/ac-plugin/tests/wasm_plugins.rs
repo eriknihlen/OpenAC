@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use ac_plugin::abi::layout::{LAYOUT_SECTION_BYTES, core_shape, import_key, section_at};
 use ac_plugin::abi::{
@@ -4302,7 +4303,17 @@ fn a_compiled_plugin_is_kept_on_disk_and_loaded_from_there() {
     let code = first.module_cache().unwrap().code_path_of(&bytes).unwrap();
     assert!(index.exists() && code.exists());
     assert!(!old.exists(), "the old file has no reader left");
-    assert_eq!(cache_files(&cache).len(), 2, "{:?}", cache_files(&cache));
+    let mut kept: Vec<PathBuf> = [&index, &code, &index.with_extension("lock")]
+        .map(|path| PathBuf::from(path.file_name().unwrap()))
+        .into();
+    kept.sort();
+    assert_eq!(
+        cache_files(&cache)
+            .iter()
+            .map(PathBuf::from)
+            .collect::<Vec<_>>(),
+        kept
+    );
 
     let second = Arc::new(PluginEngine::with_module_cache(cache));
     let mut plugins = PluginSession::new(Arc::clone(&second), options(&[&root.0], None));
@@ -4389,9 +4400,9 @@ fn a_damaged_cache_file_is_ignored_and_rebuilt() {
     );
 }
 
-/// Clients starting together compile the same plugin into one cache while
-/// others already run it: each gets a working module, the file those run
-/// from keeps its content, and the next start hits.
+/// Clients starting together want the same plugin from one cache while
+/// others already run it: one compiles it, each gets a working module, the
+/// file those run from keeps its content, and the next start hits.
 #[test]
 fn engines_racing_for_one_cache_all_get_the_module() {
     let root = Root::new("module-cache-race");
@@ -4407,16 +4418,22 @@ fn engines_racing_for_one_cache_all_get_the_module() {
     // The index is gone, so the others compile while the code is mapped.
     std::fs::remove_file(disk.index_path_of(&bytes)).unwrap();
 
+    let compiled = std::sync::atomic::AtomicU64::new(0);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 let engine = PluginEngine::with_module_cache(cache.clone());
                 let loaded = engine.module(&wasm).unwrap();
                 assert_eq!(loaded.imports().len(), module.imports().len());
+                compiled.fetch_add(
+                    engine.modules_compiled_here(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
             });
         }
     });
 
+    assert_eq!(compiled.into_inner(), 1, "one compiles, the others wait");
     assert_eq!(std::fs::read(&code).unwrap(), before);
     let next = PluginEngine::with_module_cache(cache.clone());
     next.module(&wasm).unwrap();
@@ -4427,6 +4444,154 @@ fn engines_racing_for_one_cache_all_get_the_module() {
             .all(|name| !name.ends_with("tmp")),
         "no temporary file stays"
     );
+}
+
+/// What the compiling child of the tests below is to do; unset in an
+/// ordinary run.
+const COMPILE_CHILD: &str = "OPENAC_TEST_COMPILE_CHILD";
+
+/// Runs in a process of its own ([`child_compiler`]).
+#[test]
+fn compile_child() {
+    let Some(what) = std::env::var_os(COMPILE_CHILD) else {
+        return;
+    };
+    let path = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+    match what.to_str().unwrap() {
+        "compile" => PluginEngine::compile_to_cache(
+            &path("OPENAC_TEST_COMPILE_WASM"),
+            path("OPENAC_TEST_COMPILE_CACHE"),
+        )
+        .unwrap(),
+        "hang" => std::thread::sleep(Duration::from_secs(60)),
+        // Says it is done and has done nothing.
+        "nothing" => {}
+        _ => panic!("a compiler that fails"),
+    }
+}
+
+/// This test program as the compiler, doing `what`.
+fn child_compiler(what: &str, wasm: &Path, cache: &Path) -> std::io::Result<std::process::Command> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["compile_child", "--exact", "--test-threads=1"])
+        .env(COMPILE_CHILD, what)
+        .env("OPENAC_TEST_COMPILE_WASM", wasm)
+        .env("OPENAC_TEST_COMPILE_CACHE", cache);
+    Ok(command)
+}
+
+/// A plugin the cache lacks is compiled by a process of its own; this one
+/// only loads the files. The plugin that comes of it runs.
+#[test]
+fn a_plugin_is_compiled_by_a_process_of_its_own() {
+    let root = Root::new("module-cache-child");
+    install(&root.0, "hello");
+    let cache = root.0.join("cache");
+    let engine = Arc::new(
+        PluginEngine::with_module_cache(cache)
+            .with_compiler(|wasm, cache| child_compiler("compile", wasm, cache)),
+    );
+    let mut plugins = PluginSession::new(Arc::clone(&engine), options(&[&root.0], None));
+    let mut api = FakeSession::default();
+    plugins.start(&mut api);
+    assert_eq!(plugins.loaded_ids(), ["openac.hello"]);
+    assert_eq!(engine.modules_compiled_here(), 0);
+    assert_eq!(engine.module_cache_hits(), 0, "it was not there before");
+    plugins.shutdown(&mut api);
+}
+
+/// Whatever becomes of the compiling process, the client gets its module,
+/// compiled in its own process; one that hangs is waited for only once.
+#[test]
+fn a_compiler_that_fails_is_done_without() {
+    let root = Root::new("module-cache-child-fails");
+    install(&root.0, "hello");
+    install(&root.0, "probe");
+    let hello = root.0.join("hello").join("hello.wasm");
+    let probe = root.0.join("probe").join("probe.wasm");
+    let compilers: [ac_plugin::CompilerCommand; 4] = [
+        |_, _| Err(std::io::ErrorKind::NotFound.into()),
+        |_, _| Ok(std::process::Command::new("no-such-program-anywhere")),
+        |wasm, cache| child_compiler("fail", wasm, cache),
+        |wasm, cache| child_compiler("nothing", wasm, cache),
+    ];
+    for (index, compiler) in compilers.into_iter().enumerate() {
+        let cache = root.0.join(format!("cache-{index}"));
+        let engine = PluginEngine::with_module_cache(cache.clone()).with_compiler(compiler);
+        engine.module(&hello).unwrap();
+        assert_eq!(engine.modules_compiled_here(), 1, "compiler {index}");
+        let next = PluginEngine::with_module_cache(cache);
+        next.module(&hello).unwrap();
+        assert_eq!(next.module_cache_hits(), 1, "compiler {index}");
+    }
+
+    let engine = PluginEngine::with_module_cache(root.0.join("cache-hang"))
+        .with_compiler(|wasm, cache| child_compiler("hang", wasm, cache));
+    engine
+        .module_within(&hello, Duration::from_millis(200))
+        .unwrap();
+    // This one would wait for the child's whole minute.
+    let started = std::time::Instant::now();
+    engine
+        .module_within(&probe, Duration::from_secs(600))
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(50));
+    assert_eq!(engine.modules_compiled_here(), 2);
+}
+
+/// While another client holds a module's lock, one that wants the module
+/// takes it as soon as its files are there, and compiles it itself when
+/// they do not come in time.
+#[test]
+fn a_waiting_client_takes_the_others_module_or_stops_waiting() {
+    let root = Root::new("module-cache-wait");
+    install(&root.0, "hello");
+    let wasm = root.0.join("hello").join("hello.wasm");
+    let bytes = std::fs::read(&wasm).unwrap();
+    let hold = |engine: &PluginEngine| {
+        let index = engine.module_cache().unwrap().index_path_of(&bytes);
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        let lock = std::fs::File::create(index.with_extension("lock")).unwrap();
+        lock.try_lock().unwrap();
+        lock
+    };
+
+    let cache = root.0.join("cache");
+    let engine = PluginEngine::with_module_cache(cache.clone());
+    let lock = hold(&engine);
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| engine.module_within(&wasm, Duration::from_secs(600)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!waiting.is_finished(), "it waits");
+        PluginEngine::compile_to_cache(&wasm, cache.clone()).unwrap();
+        waiting.join().unwrap().unwrap();
+    });
+    assert_eq!(engine.module_cache_hits(), 1);
+    assert_eq!(engine.modules_compiled_here(), 0);
+    drop(lock);
+
+    let engine = PluginEngine::with_module_cache(root.0.join("cache-stuck"));
+    let _lock = hold(&engine);
+    engine
+        .module_within(&wasm, Duration::from_millis(200))
+        .unwrap();
+    assert_eq!(engine.modules_compiled_here(), 1);
+}
+
+/// A cache folder that cannot be made is done without, compiler and all.
+#[test]
+fn a_cache_that_cannot_be_written_is_done_without() {
+    let root = Root::new("module-cache-unwritable");
+    install(&root.0, "hello");
+    let wasm = root.0.join("hello").join("hello.wasm");
+    let cache = root.0.join("a-file");
+    std::fs::write(&cache, b"").unwrap();
+    let engine = PluginEngine::with_module_cache(cache.clone())
+        .with_compiler(|_, _| panic!("there is no lock to compile under"));
+    engine.module(&wasm).unwrap();
+    assert_eq!(engine.modules_compiled_here(), 1);
+    assert!(PluginEngine::compile_to_cache(&wasm, cache).is_err());
 }
 
 // --- The status board's change notices (API 1.8) ---

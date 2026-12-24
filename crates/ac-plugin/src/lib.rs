@@ -20,6 +20,7 @@
 pub mod api;
 pub mod classifiers;
 pub mod commands;
+pub mod compile_once;
 pub mod discovery;
 pub mod engine;
 pub mod file_image;
@@ -42,6 +43,7 @@ pub mod version;
 pub mod watchdog;
 
 pub use api::{Caller, PluginReport, SessionApi};
+pub use compile_once::CompilerCommand;
 pub use engine::{ModuleCache, PluginEngine, PluginModule};
 pub use manifest::PluginManifest;
 pub use session::{PluginSession, PluginSessionOptions};
