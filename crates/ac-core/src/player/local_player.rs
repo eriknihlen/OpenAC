@@ -4,6 +4,7 @@
 //! attribute and skill values with spells and vitae applied, and the
 //! skill formula terms recomputed whenever an attribute changes.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -399,7 +400,7 @@ impl LocalPlayerState {
                 book.get_skill_mod(skill_id),
                 get_vitae_multiplier(book.active_enchantments()),
             ),
-            None => (VitalMod::IDENTITY, 1.0),
+            None => (Cow::Owned(VitalMod::IDENTITY), 1.0),
         };
         let intrinsic = saturating_i32(skill.current_level());
         Some(calculate(
@@ -408,7 +409,7 @@ impl LocalPlayerState {
             skill_id,
             skill.status,
             &augmentations,
-            modifier,
+            &modifier,
             vitae,
         ))
     }
@@ -504,9 +505,12 @@ impl LocalPlayerState {
         if unbuffed == 0 {
             return Some(0);
         }
-        let modifier = self.spellbook.as_ref().map_or(VitalMod::IDENTITY, |book| {
-            book.get_vital_mod(stat_key_for(kind))
-        });
+        let modifier = self
+            .spellbook
+            .as_ref()
+            .map_or(Cow::Owned(VitalMod::IDENTITY), |book| {
+                book.get_vital_mod(stat_key_for(kind))
+            });
         let mut buffed = modifier.apply(unbuffed as f32);
         let floor = if unbuffed >= 5 { 5.0 } else { 1.0 };
         if buffed < floor {
