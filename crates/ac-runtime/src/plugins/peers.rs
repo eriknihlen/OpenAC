@@ -17,6 +17,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ac_host::json::{self, Node, Value};
 use ac_plugin::abi::peers::{NetworkClient, PeerCast, PeerCommand};
@@ -183,6 +184,39 @@ struct Document {
     commands: Vec<CommandEntry>,
 }
 
+/// Where a note was read from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Source {
+    /// This file of the note folder.
+    File(PathBuf),
+    /// The peer hub pushed it.
+    Pushed,
+    /// A plugin imported it: never what a folder scan or the hub reports,
+    /// so a cursor on an imported peer is never moved by a note.
+    Imported,
+}
+
+/// What a cursor on a peer's rings is kept by.
+type Cursor = (Source, InstanceId);
+
+/// A note as read, shared with the registry that keeps it.
+#[derive(Debug, Clone)]
+struct Note {
+    source: Source,
+    document: Arc<Document>,
+}
+
+impl Note {
+    fn cursor(&self) -> Cursor {
+        (self.source.clone(), self.document.instance)
+    }
+
+    /// The order the notes' rings are taken in.
+    fn order(&self) -> (u32, [u8; 16]) {
+        (self.document.client.client_id, self.document.instance.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct ObservedPeer {
     highest_cast: i64,
@@ -213,10 +247,7 @@ struct ObservedCommand {
 /// code), with the counters its rings are numbered by.
 #[derive(Debug, Clone)]
 struct RemotePeer {
-    document: Document,
-    /// Not a file: a key no folder scan can report, so a cursor on an
-    /// imported peer is never moved by a note.
-    path: PathBuf,
+    document: Arc<Document>,
     cast_sequence: i64,
     command_sequence: i64,
     /// The last read listed this copy rather than a note.
@@ -255,7 +286,7 @@ pub struct PeerRegistry {
     client_id: u32,
     ring: VecDeque<CastEntry>,
     command_ring: VecDeque<CommandEntry>,
-    observed_peers: HashMap<(PathBuf, InstanceId), ObservedPeer>,
+    observed_peers: HashMap<Cursor, ObservedPeer>,
     observed_casts: Vec<ObservedCast>,
     observed_commands: Vec<ObservedCommand>,
     cast_sequence: i64,
@@ -276,7 +307,7 @@ pub struct PeerRegistry {
     /// (OpenAC `memoryOnly`).
     memory_only: bool,
     /// The other clients the hub pushed, as the notes they stand for.
-    pushed: Vec<(InstanceId, Document)>,
+    pushed: Vec<(InstanceId, Arc<Document>)>,
 }
 
 /// The labels as they travel: trimmed, blanks dropped, repeats (any case)
@@ -345,7 +376,11 @@ fn is_recent(document: &Document, now_ms: i64) -> bool {
 }
 
 fn same_world(document: &Document, world: &str) -> bool {
-    document.client.world_name.to_lowercase() == world.to_lowercase()
+    let theirs = &document.client.world_name;
+    if theirs.is_ascii() && world.is_ascii() {
+        return theirs.eq_ignore_ascii_case(world);
+    }
+    theirs.to_lowercase() == world.to_lowercase()
 }
 
 impl PeerRegistry {
@@ -537,18 +572,14 @@ impl PeerRegistry {
     pub fn remote_clients(&mut self, own_player: u32, now_ms: i64) -> Vec<NetworkClient> {
         let mut clients: Vec<NetworkClient> = self
             .read_notes(now_ms)
-            .into_iter()
-            .filter(|(_, d)| {
+            .iter()
+            .map(|note| &note.document)
+            .filter(|d| {
                 is_recent(d, now_ms) && !(d.client.is_remote && d.client.player_id == own_player)
             })
-            .map(|(_, d)| d.client)
+            .map(|d| d.client.clone())
             .collect();
-        clients.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then(a.client_id.cmp(&b.client_id))
-        });
+        clients.sort_by_cached_key(|c| (c.name.to_lowercase(), c.client_id));
         clients
     }
 
@@ -562,28 +593,20 @@ impl PeerRegistry {
         now_ms: i64,
     ) -> Vec<PeerCast> {
         let mut notes = self.read_notes(now_ms);
-        notes.sort_by(|a, b| {
-            (a.1.client.client_id, a.1.instance.0).cmp(&(b.1.client.client_id, b.1.instance.0))
-        });
-        for (path, document) in notes {
-            if !is_recent(&document, now_ms) || !same_world(&document, world) {
+        notes.sort_by_key(Note::order);
+        for note in notes {
+            let document = &note.document;
+            if !is_recent(document, now_ms) || !same_world(document, world) {
                 continue;
             }
-            let cursor = (path, document.instance);
-            let peer = self
-                .observed_peers
-                .get(&cursor)
-                .copied()
-                .unwrap_or_default();
-            let mut highest = peer.highest_cast;
-            let mut casts = document.casts.clone();
-            casts.sort_by_key(|c| c.sequence);
-            for entry in casts {
-                if entry.sequence <= highest {
+            let peer = self.observed_peers.entry(note.cursor()).or_default();
+            peer.last_seen_ms = now_ms;
+            for entry in above(&document.casts, peer.highest_cast, |c| c.sequence) {
+                if entry.sequence <= peer.highest_cast {
                     continue;
                 }
-                highest = entry.sequence;
-                if !cast_well_formed(&entry)
+                peer.highest_cast = entry.sequence;
+                if !cast_well_formed(entry)
                     || entry.caster_id == own_player
                     || !fresh(entry.at_unix_ms, now_ms)
                 {
@@ -594,17 +617,9 @@ impl PeerRegistry {
                     sequence: self.observed_sequence,
                     client_id: document.client.client_id,
                     is_remote: document.client.is_remote,
-                    entry,
+                    entry: entry.clone(),
                 });
             }
-            self.observed_peers.insert(
-                cursor,
-                ObservedPeer {
-                    highest_cast: highest,
-                    last_seen_ms: now_ms,
-                    ..peer
-                },
-            );
         }
         trim_front(&mut self.observed_casts, OBSERVED_CAST_CAPACITY);
         self.forget_stale(now_ms);
@@ -628,29 +643,26 @@ impl PeerRegistry {
         let notes = self.read_notes(now_ms);
         if !notes.is_empty() {
             let own_tags = normalize_tags(own_tags);
-            let mut ordered = notes.clone();
-            ordered.sort_by(|a, b| {
-                (a.1.client.client_id, a.1.instance.0).cmp(&(b.1.client.client_id, b.1.instance.0))
-            });
-            for (path, document) in ordered {
-                if !is_recent(&document, now_ms) || !same_world(&document, world) {
+            let mut ordered: Vec<&Note> = notes.iter().collect();
+            ordered.sort_by_key(|note| note.order());
+            for note in ordered {
+                let document = &note.document;
+                if !is_recent(document, now_ms) || !same_world(document, world) {
                     continue;
                 }
-                let cursor = (path, document.instance);
-                let peer = self
+                let cursor = note.cursor();
+                let mut peer = self
                     .observed_peers
                     .get(&cursor)
                     .copied()
                     .unwrap_or_default();
-                let mut highest = peer.highest_command;
-                let mut lines = document.commands.clone();
-                lines.sort_by_key(|c| c.sequence);
-                for entry in lines {
-                    if entry.sequence <= highest {
+                peer.last_seen_ms = now_ms;
+                for entry in above(&document.commands, peer.highest_command, |c| c.sequence) {
+                    if entry.sequence <= peer.highest_command {
                         continue;
                     }
-                    highest = entry.sequence;
-                    if !command_well_formed(&entry)
+                    peer.highest_command = entry.sequence;
+                    if !command_well_formed(entry)
                         || entry.sender_id == own_player
                         || !fresh(entry.at_unix_ms, now_ms)
                     {
@@ -673,19 +685,12 @@ impl PeerRegistry {
                         sequence: self.observed_command_sequence,
                         client_id: document.client.client_id,
                         is_remote: document.client.is_remote,
-                        entry,
+                        entry: entry.clone(),
                         aimed_at: aimed,
                         stagger_ms: stagger,
                     });
                 }
-                self.observed_peers.insert(
-                    cursor,
-                    ObservedPeer {
-                        highest_command: highest,
-                        last_seen_ms: now_ms,
-                        ..peer
-                    },
-                );
+                self.observed_peers.insert(cursor, peer);
             }
             trim_front(&mut self.observed_commands, OBSERVED_COMMAND_CAPACITY);
         }
@@ -713,7 +718,7 @@ impl PeerRegistry {
     /// aimed at) by client id.
     fn stagger_for(
         &self,
-        notes: &[(PathBuf, Document)],
+        notes: &[Note],
         now_ms: i64,
         world: &str,
         sender: u32,
@@ -725,7 +730,8 @@ impl PeerRegistry {
         }
         let ahead = notes
             .iter()
-            .filter(|(_, d)| {
+            .map(|note| &note.document)
+            .filter(|d| {
                 let id = d.client.client_id;
                 !d.client.is_remote
                     && id != sender
@@ -809,7 +815,7 @@ impl PeerRegistry {
             }
             let (instance, client_id) = self.new_remote_identity();
             let remote = RemotePeer {
-                document: Document {
+                document: Arc::new(Document {
                     instance,
                     updated_unix_ms: now_ms,
                     client: NetworkClient {
@@ -819,8 +825,7 @@ impl PeerRegistry {
                     },
                     casts: Vec::new(),
                     commands: Vec::new(),
-                },
-                path: PathBuf::from(format!("remote:{}", instance.compact())),
+                }),
                 cast_sequence: 0,
                 command_sequence: 0,
                 listed: false,
@@ -830,7 +835,7 @@ impl PeerRegistry {
         let Some(remote) = self.remote_peers.get_mut(&client.player_id) else {
             return false;
         };
-        let document = &mut remote.document;
+        let document = Arc::make_mut(&mut remote.document);
         document.updated_unix_ms = now_ms;
         document.client = NetworkClient {
             client_id: document.client.client_id,
@@ -872,8 +877,9 @@ impl PeerRegistry {
             return false;
         }
         remote.cast_sequence = entry.sequence;
-        remote.document.casts.push(entry);
-        trim_front(&mut remote.document.casts, CAST_RING_CAPACITY);
+        let casts = &mut Arc::make_mut(&mut remote.document).casts;
+        casts.push(entry);
+        trim_front(casts, CAST_RING_CAPACITY);
         true
     }
 
@@ -901,8 +907,9 @@ impl PeerRegistry {
             return false;
         }
         remote.command_sequence = entry.sequence;
-        remote.document.commands.push(entry);
-        trim_front(&mut remote.document.commands, COMMAND_RING_CAPACITY);
+        let commands = &mut Arc::make_mut(&mut remote.document).commands;
+        commands.push(entry);
+        trim_front(commands, COMMAND_RING_CAPACITY);
         true
     }
 
@@ -948,34 +955,38 @@ impl PeerRegistry {
     /// the note goes and the copy shows again; and a note that first shows
     /// while a copy of the same character was listed starts at the end of
     /// its rings, because the copy already carried what they hold.
-    fn read_notes(&mut self, now_ms: i64) -> Vec<(PathBuf, Document)> {
+    fn read_notes(&mut self, now_ms: i64) -> Vec<Note> {
         let mut notes = self.read_folder();
         if self.remote_peers.is_empty() {
             return notes;
         }
         let local = notes.len();
         for remote in self.remote_peers.values_mut() {
-            let shadowing = notes[..local].iter().position(|(_, d)| {
+            let shadowing = notes[..local].iter().position(|note| {
+                let d = &note.document;
                 d.client.player_id == remote.document.client.player_id
                     && is_recent(d, now_ms)
                     && same_world(d, &remote.document.client.world_name)
             });
             let Some(shadowing) = shadowing else {
-                notes.push((remote.path.clone(), remote.document.clone()));
+                notes.push(Note {
+                    source: Source::Imported,
+                    document: Arc::clone(&remote.document),
+                });
                 remote.listed = true;
                 continue;
             };
             // The hidden copy: everything it holds counts as read.
             self.observed_peers.insert(
-                (remote.path.clone(), remote.document.instance),
+                (Source::Imported, remote.document.instance),
                 ObservedPeer {
                     highest_cast: remote.cast_sequence,
                     highest_command: remote.command_sequence,
                     last_seen_ms: now_ms,
                 },
             );
-            let (path, note) = &notes[shadowing];
-            let note_cursor = (path.clone(), note.instance);
+            let note_cursor = notes[shadowing].cursor();
+            let note = &notes[shadowing].document;
             if remote.listed
                 && is_recent(&remote.document, now_ms)
                 && !self.observed_peers.contains_key(&note_cursor)
@@ -1028,8 +1039,10 @@ impl PeerRegistry {
         if at.is_none() && self.pushed.len() >= MAXIMUM_REMOTE_CLIENTS {
             return;
         }
-        let casts = at.map_or_else(Vec::new, |at| self.pushed[at].1.casts.clone());
-        let document = Document {
+        let casts = at.map_or_else(Vec::new, |at| {
+            std::mem::take(&mut Arc::make_mut(&mut self.pushed[at].1).casts)
+        });
+        let document = Arc::new(Document {
             instance,
             updated_unix_ms: now_ms,
             client: NetworkClient {
@@ -1039,7 +1052,7 @@ impl PeerRegistry {
             },
             casts,
             commands: Vec::new(),
-        };
+        });
         match at {
             Some(at) => self.pushed[at].1 = document,
             None => self.pushed.push((instance, document)),
@@ -1076,8 +1089,9 @@ impl PeerRegistry {
         if !cast_well_formed(&entry) {
             return;
         }
-        note.casts.push(entry);
-        trim_front(&mut note.casts, CAST_RING_CAPACITY);
+        let casts = &mut Arc::make_mut(note).casts;
+        casts.push(entry);
+        trim_front(casts, CAST_RING_CAPACITY);
     }
 
     /// A line the hub delivered to this client (OpenAC `PushCommand`),
@@ -1140,7 +1154,7 @@ impl PeerRegistry {
     }
 
     /// Every other client's note that is present and well shaped.
-    fn read_folder(&self) -> Vec<(PathBuf, Document)> {
+    fn read_folder(&self) -> Vec<Note> {
         if self.memory_only {
             // A pushed client is kept until the hub says it left, and is as
             // old as the last update this client received from it: one
@@ -1151,7 +1165,10 @@ impl PeerRegistry {
             return self
                 .pushed
                 .iter()
-                .map(|(instance, document)| (pushed_path(*instance), document.clone()))
+                .map(|(_, document)| Note {
+                    source: Source::Pushed,
+                    document: Arc::clone(document),
+                })
                 .collect();
         }
         let Ok(entries) = fs::read_dir(&self.directory) else {
@@ -1176,7 +1193,10 @@ impl PeerRegistry {
                 continue;
             };
             if let Some(document) = read_document(&bytes).and_then(|d| self.accept(d)) {
-                notes.push((path, document));
+                notes.push(Note {
+                    source: Source::File(path),
+                    document: Arc::new(document),
+                });
             }
         }
         notes
@@ -1216,11 +1236,6 @@ impl PeerRegistry {
     }
 }
 
-/// The key a pushed client's note is read under: no file has it.
-fn pushed_path(instance: InstanceId) -> PathBuf {
-    PathBuf::from(format!("pushed:{}", instance.compact()))
-}
-
 /// [`HEARTBEAT_SECONDS`] in milliseconds.
 const HEARTBEAT_MS: i64 = 5_000;
 
@@ -1234,6 +1249,14 @@ fn split_mix(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+/// The rows of a ring whose sequence is above `mark`, by sequence (rows
+/// sharing one keep their order). Nothing is allocated when there is none.
+fn above<T>(ring: &[T], mark: i64, sequence: impl Fn(&T) -> i64) -> Vec<&T> {
+    let mut rows: Vec<&T> = ring.iter().filter(|row| sequence(row) > mark).collect();
+    rows.sort_by_key(|row| sequence(row));
+    rows
 }
 
 fn trim_front<T>(list: &mut Vec<T>, capacity: usize) {

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ac_plugin::abi::peers::NetworkClient;
+use ac_plugin::abi::peers::{NetworkClient, PeerCast};
 use ac_plugin::abi::world::Position;
 
 use super::peers::{
@@ -680,4 +680,49 @@ fn a_stale_pushed_client_does_not_hide_a_fresh_import() {
     assert_eq!(listed.len(), 1);
     assert!(listed[0].is_remote);
     assert_eq!(listed[0].current_health, 100);
+}
+
+/// A pushed client's casts are taken in by sequence whatever order they
+/// came in, each once: a read with nothing new, and a late row at or below
+/// the mark, add nothing. World names match in any case, beyond ASCII too.
+#[test]
+fn casts_are_taken_in_once_by_sequence_however_often_they_are_read() {
+    let mut reader = PeerRegistry::in_memory(Path::new(""), InstanceId([1; 16]));
+    let sender = InstanceId([2; 16]);
+    let state = NetworkClient {
+        world_name: "Östra".into(),
+        ..client(sender.client_id(), 10, "Alpha", &[])
+    };
+    reader.push_client(sender, &state, NOON);
+    let push = |reader: &mut PeerRegistry, sequence: i64| {
+        let cast = PeerCast {
+            sequence,
+            caster_id: 10,
+            target_id: 99,
+            spell_id: u32::try_from(sequence).unwrap(),
+            effective_skill: 357,
+            seconds_remaining: 60.0,
+            landed: true,
+            ..PeerCast::default()
+        };
+        reader.push_cast(sender, &cast, NOON);
+    };
+    for sequence in [3, 1, 2, 3] {
+        push(&mut reader, sequence);
+    }
+    let spells = |reader: &mut PeerRegistry| -> Vec<(i64, u32)> {
+        reader
+            .remote_casts(0, "ÖSTRA", 20, NOON)
+            .iter()
+            .map(|c| (c.sequence, c.spell_id))
+            .collect()
+    };
+    assert_eq!(spells(&mut reader), [(1, 1), (2, 2), (3, 3)]);
+    assert_eq!(spells(&mut reader), [(1, 1), (2, 2), (3, 3)]);
+    push(&mut reader, 2);
+    assert_eq!(spells(&mut reader).len(), 3);
+    push(&mut reader, 4);
+    assert_eq!(spells(&mut reader).last(), Some(&(4, 4)));
+    assert!(reader.remote_casts(0, "Vastra", 20, NOON).len() == 4);
+    assert_eq!(reader.remote_clients(20, NOON), [state]);
 }
