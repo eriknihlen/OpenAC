@@ -23,7 +23,7 @@ use ac_launcher_core::launching::{
     SupervisorError, compose, compose_probe, serialize,
 };
 use ac_launcher_core::orchestration::{
-    Clock, LauncherActivityKind, LauncherActivityState, LauncherExecutableSet,
+    Clock, ENDED_SESSIONS_KEPT, LauncherActivityKind, LauncherActivityState, LauncherExecutableSet,
     LauncherOrchestrator, LauncherPlatformCapabilities, LauncherSessionStop, OrchestratorError,
     OrchestratorParts, SERVER_SESSION_HOLD, WINDOW_SWITCH_TIMEOUT,
 };
@@ -4243,4 +4243,286 @@ fn a_client_gets_a_bridge_of_its_own_only_while_agents_are_allowed() {
     let shown = format!("{connection:?} {:?}", launcher.snapshot().unwrap());
     assert!(tokens.iter().all(|token| !shown.contains(token)), "{shown}");
     assert!(!shown.contains("unknown host event"), "{shown}");
+}
+
+// ---- forgetting old ended sessions -------------------------------------------
+
+/// An orchestrator with several accounts, a clock that is set by hand and
+/// clients that end when told.
+struct EndedSessions {
+    _root: TempDir,
+    orchestrator: LauncherOrchestrator,
+    supervisors: Arc<FakeSupervisorFactory>,
+    statuses: Arc<QueueStatusSourceFactory>,
+    now: Arc<Mutex<SystemTime>>,
+}
+
+impl EndedSessions {
+    fn new(supervisors: FakeSupervisorFactory) -> Self {
+        let root = TempDir::new("orchestrator");
+        let supervisors = Arc::new(supervisors);
+        let statuses = Arc::new(QueueStatusSourceFactory::default());
+        let now = Arc::new(Mutex::new(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        ));
+        let clock_now = Arc::clone(&now);
+        let orchestrator = create_orchestrator(
+            &root,
+            Setup {
+                supervisors: supervisors.clone(),
+                statuses: statuses.clone(),
+                clock: Some(Arc::new(move || *lock(&clock_now))),
+                ..Setup::default()
+            },
+        );
+        for account in ["busy", "quiet"] {
+            orchestrator
+                .add_account("Local ACE", account, "test-only")
+                .unwrap();
+        }
+        Self {
+            _root: root,
+            orchestrator,
+            supervisors,
+            statuses,
+            now,
+        }
+    }
+
+    fn pass(&self, time: Duration) {
+        *lock(&self.now) += time;
+    }
+
+    fn play(&self, account: &str) -> String {
+        self.orchestrator
+            .launch("Local ACE", account, None, LaunchMode::GuiSelect, &none())
+            .unwrap()
+            .session_id
+    }
+
+    fn refresh(&self, account: &str) -> String {
+        self.orchestrator
+            .probe("Local ACE", account, &none())
+            .unwrap()
+            .session_id
+    }
+
+    /// The client says it exits with `code`; its process still runs.
+    fn report_exit(&self, session_id: &str, code: i32) {
+        let index = session_id[1..].parse::<usize>().unwrap() - 1;
+        let queue = Arc::clone(&lock(&self.statuses.created)[index].0);
+        enqueue(&queue, exited(session_id, code, "done"));
+        self.orchestrator.poll_status().unwrap();
+    }
+
+    fn supervisor(&self, session_id: &str) -> Arc<FakeSupervisor> {
+        let index = session_id[1..].parse::<usize>().unwrap() - 1;
+        Arc::clone(&self.supervisors.created()[index])
+    }
+
+    fn end(&self, session_id: &str, code: i32) {
+        self.report_exit(session_id, code);
+        self.supervisor(session_id).exit(code);
+    }
+
+    /// Runs and cleanly ends `count` sessions of the busy account.
+    fn run_others(&self, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|_| {
+                let id = self.play("busy");
+                self.end(&id, 0);
+                id
+            })
+            .collect()
+    }
+
+    /// The listed sessions, newest first.
+    fn listed(&self) -> Vec<ac_launcher_core::orchestration::LauncherSessionSnapshot> {
+        self.orchestrator.snapshot().unwrap().sessions
+    }
+
+    fn is_listed(&self, session_id: &str) -> bool {
+        self.listed()
+            .iter()
+            .any(|session| session.session_id == session_id)
+    }
+
+    fn held_for(&self, account: &str) -> Option<Duration> {
+        self.orchestrator
+            .account_launch_capability("Local ACE", account, LaunchMode::GuiSelect)
+            .unwrap()
+            .held_for
+    }
+}
+
+#[test]
+fn only_the_newest_ended_sessions_stay_listed() {
+    let sessions = EndedSessions::new(FakeSupervisorFactory::default());
+    let ids = sessions.run_others(ENDED_SESSIONS_KEPT);
+    assert_eq!(sessions.listed().len(), ENDED_SESSIONS_KEPT);
+    assert!(sessions.is_listed(&ids[0]));
+
+    let more = sessions.run_others(12);
+    assert_eq!(sessions.listed().len(), ENDED_SESSIONS_KEPT);
+    assert!(!sessions.is_listed(&ids[11]));
+    assert!(sessions.is_listed(&ids[12]));
+    assert!(sessions.is_listed(&more[11]));
+    assert!(sessions.orchestrator.session_log_path(&more[11]).is_some());
+    // Forgotten as clearing the list forgets one, and only those.
+    assert_eq!(sessions.supervisor(&ids[11]).stop_calls(), 1);
+    assert_eq!(sessions.supervisor(&ids[12]).stop_calls(), 0);
+    // Clean logouts leave no hold behind.
+    assert_eq!(sessions.held_for("busy"), None);
+}
+
+#[test]
+fn failed_starts_are_forgotten_too() {
+    let sessions = EndedSessions::new(FakeSupervisorFactory::failing(Arc::new(|_| {
+        std::io::Error::other("Fixture start failed.")
+    })));
+    for _ in 0..ENDED_SESSIONS_KEPT + 5 {
+        let failed =
+            sessions
+                .orchestrator
+                .launch("Local ACE", "busy", None, LaunchMode::GuiSelect, &none());
+        assert!(failed.unwrap_err().to_string().contains("Fixture start"));
+        sessions.pass(SERVER_SESSION_HOLD);
+    }
+    assert_eq!(sessions.listed().len(), ENDED_SESSIONS_KEPT);
+}
+
+// The row shows an account's newest session, and automatic relaunch reads
+// from its last play session that the player stopped it: a later refresh of
+// its characters must not hide that.
+#[test]
+fn each_accounts_newest_play_session_and_refresh_outlive_the_limit() {
+    let sessions = EndedSessions::new(FakeSupervisorFactory::default());
+    let older = sessions.play("quiet");
+    sessions.end(&older, 0);
+    let stopped = sessions.play("quiet");
+    sessions
+        .orchestrator
+        .stop_session(&stopped, Duration::ZERO, &none())
+        .unwrap();
+    sessions.report_exit(&stopped, 0);
+    let refreshed = sessions.refresh("quiet");
+    sessions.end(&refreshed, 0);
+
+    sessions.run_others(ENDED_SESSIONS_KEPT + 5);
+    let listed = sessions.listed();
+    assert_eq!(listed.len(), ENDED_SESSIONS_KEPT + 2);
+    assert!(!sessions.is_listed(&older));
+    assert!(sessions.is_listed(&refreshed));
+    let stopped = listed
+        .iter()
+        .find(|session| session.session_id == stopped)
+        .unwrap();
+    assert_eq!(stopped.stop, Some(LauncherSessionStop::Requested));
+}
+
+#[test]
+fn an_unclean_end_still_holds_the_account_once_forgotten() {
+    let sessions = EndedSessions::new(FakeSupervisorFactory::default());
+    let unclean = sessions.refresh("quiet");
+    sessions.end(&unclean, 23);
+    // A refresh does not wait for the hold, so a newer one can follow.
+    let newer = sessions.refresh("quiet");
+    sessions.end(&newer, 0);
+    sessions.pass(Duration::from_secs(10));
+    let hold = Some(SERVER_SESSION_HOLD - Duration::from_secs(10));
+    assert_eq!(sessions.held_for("quiet"), hold);
+
+    sessions.run_others(ENDED_SESSIONS_KEPT);
+    assert!(!sessions.is_listed(&unclean));
+    assert!(sessions.is_listed(&newer));
+    assert_eq!(sessions.held_for("quiet"), hold);
+    assert!(
+        sessions
+            .orchestrator
+            .launch("Local ACE", "quiet", None, LaunchMode::GuiSelect, &none())
+            .unwrap_err()
+            .to_string()
+            .starts_with("The server may still hold this account.")
+    );
+    sessions.pass(Duration::from_secs(20));
+    assert_eq!(sessions.held_for("quiet"), None);
+}
+
+// A process is often seen to end before its client's report is read: until
+// that can no longer change anything, the session stays.
+#[test]
+fn a_session_whose_exit_report_is_not_read_yet_is_not_forgotten() {
+    let sessions = EndedSessions::new(FakeSupervisorFactory::default());
+    let late = sessions.refresh("quiet");
+    sessions.supervisor(&late).exit(0);
+    let silent = sessions.refresh("quiet");
+    sessions.supervisor(&silent).exit(0);
+    let newer = sessions.refresh("quiet");
+    sessions.end(&newer, 0);
+    sessions.run_others(ENDED_SESSIONS_KEPT);
+    assert!(sessions.is_listed(&late) && sessions.is_listed(&silent));
+    assert_eq!(sessions.held_for("quiet"), Some(SERVER_SESSION_HOLD));
+
+    // The late report shows a clean logout; the silent one never reports.
+    sessions.report_exit(&late, 0);
+    sessions.run_others(1);
+    assert!(!sessions.is_listed(&late) && sessions.is_listed(&silent));
+    assert_eq!(sessions.held_for("quiet"), Some(SERVER_SESSION_HOLD));
+    sessions.pass(SERVER_SESSION_HOLD);
+    sessions.run_others(1);
+    assert!(!sessions.is_listed(&silent));
+    assert_eq!(sessions.held_for("quiet"), None);
+}
+
+#[test]
+fn a_session_that_still_runs_is_never_forgotten() {
+    let sessions = EndedSessions::new(FakeSupervisorFactory::default());
+    let running = sessions.play("quiet");
+    // Its client said goodbye, but its process lives: it has the account.
+    let leaving = sessions.play("testaccount");
+    sessions.report_exit(&leaving, 0);
+
+    sessions.run_others(ENDED_SESSIONS_KEPT + 5);
+    assert_eq!(sessions.listed().len(), ENDED_SESSIONS_KEPT + 2);
+    for id in [&running, &leaving] {
+        assert!(sessions.is_listed(id));
+        assert_eq!(sessions.supervisor(id).stop_calls(), 0);
+    }
+    assert!(sessions.orchestrator.try_send_console_line(&running, "hi"));
+    let capability = sessions
+        .orchestrator
+        .account_launch_capability("Local ACE", "testaccount", LaunchMode::GuiSelect)
+        .unwrap();
+    assert!(capability.reason.unwrap().starts_with("Stop the running"));
+}
+
+// Asking for all modes at once answers as asking for each account and mode.
+#[test]
+fn availability_for_several_modes_is_that_of_each_mode() {
+    let sessions = EndedSessions::new(FakeSupervisorFactory::default());
+    sessions.play("quiet");
+    let unclean = sessions.play("busy");
+    sessions.end(&unclean, 23);
+    sessions.pass(Duration::from_secs(3));
+
+    let modes = [LaunchMode::Gui, LaunchMode::Headless, LaunchMode::GuiSelect];
+    let check = || {
+        let together = sessions
+            .orchestrator
+            .account_launch_capabilities_for(modes)
+            .unwrap();
+        for (mode, together) in modes.into_iter().zip(together) {
+            assert_eq!(together.len(), 3);
+            for ((server, account), capability) in &together {
+                let single = sessions
+                    .orchestrator
+                    .account_launch_capability(server, account, mode)
+                    .unwrap();
+                assert_eq!(*capability, single, "{account} {mode:?}");
+            }
+        }
+    };
+    check();
+    sessions.orchestrator.set_install_record(None).unwrap();
+    check();
 }
