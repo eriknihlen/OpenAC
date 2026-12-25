@@ -20,6 +20,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ac_plugin_abi::callback::{Callback, CallbackAnswer, InterceptDecision};
 use ac_plugin_abi::services::{ServiceCall, ServiceError, ServiceInfo};
@@ -183,6 +184,11 @@ pub struct PluginSession {
     started: bool,
     /// How long loading a plugin waits for another process to compile it.
     compile_wait: std::time::Duration,
+    /// The same for all the plugins of one reload together.
+    reload_wait: std::time::Duration,
+    /// Until when the reload going on may wait, while plugins of it are
+    /// left for the next pump.
+    reload_deadline: Option<Instant>,
     /// The plugins are hearing lines a call just wrote ([`Self::settle`]);
     /// what those calls write in turn waits for the next settle.
     settling: bool,
@@ -280,12 +286,23 @@ impl PluginSession {
             window_attached: false,
             started: false,
             compile_wait: compile_once::RUNNING_WAIT,
+            reload_wait: compile_once::RUNNING_WAIT,
+            reload_deadline: None,
             settling: false,
             replayed: Vec::new(),
             offline: Vec::new(),
             requested_reloads: Vec::new(),
             watch: FolderWatch::default(),
         }
+    }
+
+    /// This host with another limit on a reload's waiting than
+    /// [`compile_once::RUNNING_WAIT`], so a test need not wait that long.
+    #[cfg(feature = "test-fixtures")]
+    #[must_use]
+    pub fn with_reload_wait(mut self, wait: std::time::Duration) -> Self {
+        self.reload_wait = wait;
+        self
     }
 
     /// The loaded plugins' ids, in load order.
@@ -362,7 +379,6 @@ impl PluginSession {
             // goes now, before the next plugin starts and hears of it.
             self.unload_faulted(api);
         }
-        self.compile_wait = compile_once::RUNNING_WAIT;
         for loaded in &self.plugins {
             self.watch.watch(&loaded.directory, &loaded.manifest.id);
         }
@@ -961,7 +977,10 @@ impl PluginSession {
     }
 
     /// The reloads due now: those asked for, and the plugins whose files
-    /// changed and have been quiet since.
+    /// changed and have been quiet since. Together they wait for other
+    /// processes to compile them no longer than one alone may. Once that
+    /// time is up, each pump reloads one plugin and leaves the rest to the
+    /// next, so the session goes on between them.
     fn reload_requested(&mut self, quiet: Vec<String>, api: &mut dyn SessionApi) {
         let mut due = quiet;
         due.append(&mut self.requested_reloads);
@@ -985,9 +1004,20 @@ impl PluginSession {
                 }
             }
         }
-        for id in ids {
+        let deadline = self
+            .reload_deadline
+            .take()
+            .unwrap_or_else(|| Instant::now() + self.reload_wait);
+        let mut ids = ids.into_iter();
+        while let Some(id) = ids.next() {
+            self.compile_wait = deadline.saturating_duration_since(Instant::now());
             self.reload(&id, api);
             self.unload_faulted(api);
+            if Instant::now() >= deadline && ids.len() > 0 {
+                self.reload_deadline = Some(deadline);
+                self.requested_reloads.extend(ids);
+                break;
+            }
         }
     }
 

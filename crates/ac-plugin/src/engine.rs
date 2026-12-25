@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -34,6 +34,7 @@ use wasmtime::{Config, Engine, ExternType, FuncType, ImportType, ValType};
 use crate::compile_once::{self, Asked, CompilerCommand, Ended, TurnLock};
 use crate::manifest::PluginManifest;
 use crate::watchdog::{EpochCount, Ticker, TimeLimits};
+use crate::whole_file;
 
 /// The engine and the modules it has compiled, shared by every session of
 /// the process (each session gets its own instance and memory).
@@ -233,12 +234,14 @@ impl PluginEngine {
     /// [`Self::new`], keeping compiled modules in `directory` (the client's
     /// `<cache>/plugin-modules`, `ac_host::PathSet::plugin_modules_directory`)
     /// so a plugin is compiled once per plugin and client version, not once
-    /// per start.
+    /// per start. Files a process stopped while writing left there are
+    /// removed.
     ///
     /// # Panics
     /// As [`Self::new`].
     #[must_use]
     pub fn with_module_cache(directory: PathBuf) -> Self {
+        whole_file::clear_leftovers(&directory, None);
         let mut engine = Self::new();
         engine.disk = Some(ModuleCache::new(&engine.engine, directory));
         engine
@@ -264,6 +267,7 @@ impl PluginEngine {
     /// cannot be written.
     pub fn compile_to_cache(wasm: &Path, directory: PathBuf) -> Result<(), String> {
         let bytes = std::fs::read(wasm).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         let engine = Self::new().engine;
         let disk = ModuleCache::new(&engine, directory);
         let (_, key) = disk.key(&bytes);
@@ -602,7 +606,7 @@ impl ModuleCache {
         deadline: Instant,
     ) -> Option<wasmtime::Module> {
         let compiler = self.compiler?;
-        if self.waited_in_vain.load(Ordering::Relaxed) {
+        if self.waited_in_vain.load(Ordering::Relaxed) || Instant::now() >= deadline {
             return None;
         }
         match compile_once::run(compiler, path, &self.directory, deadline) {
@@ -676,7 +680,7 @@ impl ModuleCache {
         // version and settings, the processor's features); and the SHA-256
         // of its content was checked above through this same open file, so
         // a torn, damaged or swapped file never reaches here. It stays so
-        // because no client ever writes to a code file: `write_file` writes
+        // because no client ever writes to a code file: `whole_file` writes
         // a file of its own and renames it, which leaves a file already
         // open or mapped as it was, and on Windows this open file also
         // refuses every writer. wasmtime checks its own header and the
@@ -701,7 +705,8 @@ impl ModuleCache {
     }
 
     /// Writes a module's code file, then its index file. False when either
-    /// is not there afterwards.
+    /// is not there afterwards. The folder is not made here: one that was
+    /// moved away while the module compiled must not come back.
     fn store(
         &self,
         index: &Path,
@@ -718,19 +723,16 @@ impl ModuleCache {
                 .and_then(|file| sha256_of(&file))
                 .is_ok_and(|found| found == *hash)
         };
-        if std::fs::create_dir_all(&self.directory).is_err() {
-            return false;
-        }
         // Asked again after a failed write: another client's may have come
         // first.
-        if !kept() && write_file(code_path, code).is_err() && !kept() {
+        if !kept() && whole_file::write(code_path, code).is_err() && !kept() {
             return false;
         }
         let mut content = Vec::with_capacity(INDEX_LENGTH);
         content.extend_from_slice(INDEX_MAGIC);
         content.extend_from_slice(key);
         content.extend_from_slice(hash);
-        write_file(index, &content).is_ok()
+        whole_file::write(index, &content).is_ok()
     }
 }
 
@@ -765,29 +767,6 @@ fn sha256_of(mut file: &File) -> std::io::Result<[u8; 32]> {
             Err(error) => return Err(error),
         }
     }
-}
-
-/// Puts a file at `path` through a temporary file renamed into place, so a
-/// reader never sees half of one and one already open keeps its content.
-/// The temporary file is this call's alone: two sessions of one process may
-/// be loading the same plugin, and writing on into a file the other just
-/// renamed would change it under its readers.
-fn write_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
-    let temporary = path.with_extension(format!(
-        "{}-{}.tmp",
-        std::process::id(),
-        WRITES.fetch_add(1, Ordering::Relaxed)
-    ));
-    // One a crashed process with this id left behind.
-    let _ = std::fs::remove_file(&temporary);
-    let written = File::create_new(&temporary)
-        .and_then(|mut file| file.write_all(content))
-        .and_then(|()| std::fs::rename(&temporary, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written
 }
 
 /// What the client checked a module for, and the imports to link.
