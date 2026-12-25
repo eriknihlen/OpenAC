@@ -41,6 +41,7 @@ pub mod storage;
 pub mod tick;
 pub mod version;
 pub mod watchdog;
+mod whole_file;
 
 pub use api::{Caller, PluginReport, SessionApi};
 pub use compile_once::CompilerCommand;

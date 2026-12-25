@@ -44,7 +44,32 @@ fn plugin_api_file_text() -> String {
 }
 
 fn main() -> ExitCode {
-    // First: it must come before any thread.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // The plugin compiler a client starts for a plugin that is not in the
+    // cache of compiled plugins. Before the crash reports: it is started
+    // without the variables that say which folder they belong in, and the
+    // client that started it meets the same failure itself.
+    if let [verb, wasm, cache] = arguments.as_slice()
+        && verb == plugins::COMPILE_VERB
+    {
+        let compiled =
+            ac_plugin::compile_once::end_with_input(ac_plugin::compile_once::CHILD_LIMIT)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    ac_plugin::PluginEngine::compile_to_cache(
+                        std::path::Path::new(wasm),
+                        std::path::PathBuf::from(cache),
+                    )
+                });
+        return match compiled {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                errln!("openac: the plugin could not be compiled: {error}");
+                ExitCode::from(EXIT_SESSION_FAILED)
+            }
+        };
+    }
+    // It must come before any thread.
     realtime::refuse_realtime_audio();
     // A panic on any thread leaves a local crash report in the crash folder
     // under the logs, with what the open window (if any) knew.
@@ -58,7 +83,6 @@ fn main() -> ExitCode {
             .map(ac_host::PathSet::crash_reports_directory),
         facts.clone(),
     );
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
     // The peer hub the sessions on this computer share (OpenAC
     // `acdream-headless peer-hub <peer-directory>`): started by the first
     // session that wants peers, it runs until nobody has used it for 15 s.
@@ -71,22 +95,6 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 errln!("openac: the peer hub could not run: {error}");
-                ExitCode::from(EXIT_SESSION_FAILED)
-            }
-        };
-    }
-    // The plugin compiler a client starts for a plugin that is not in the
-    // cache of compiled plugins.
-    if let [verb, wasm, cache] = arguments.as_slice()
-        && verb == plugins::COMPILE_VERB
-    {
-        return match ac_plugin::PluginEngine::compile_to_cache(
-            std::path::Path::new(wasm),
-            std::path::PathBuf::from(cache),
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                errln!("openac: the plugin could not be compiled: {error}");
                 ExitCode::from(EXIT_SESSION_FAILED)
             }
         };

@@ -291,7 +291,8 @@ pub fn engine(paths: Option<&ac_host::PathSet>) -> std::sync::Arc<ac_plugin::Plu
 
 /// `openac compile-plugin <wasm> <folder>`: compile one plugin into a
 /// module cache folder and exit. A client starts it for a plugin the cache
-/// lacks, so the memory and threads compiling takes end with it.
+/// lacks, so the memory and threads compiling takes end with it. It ends
+/// early when its standard input does, that is, when the client ends.
 pub const COMPILE_VERB: &str = "compile-plugin";
 
 /// The installed client as the plugin compiler ([`COMPILE_VERB`]).
@@ -300,12 +301,7 @@ fn compiler_command(wasm: &Path, cache: &Path) -> std::io::Result<std::process::
     let executable =
         std::env::current_exe()?.with_file_name(format!("openac{}", std::env::consts::EXE_SUFFIX));
     let mut command = std::process::Command::new(executable);
-    command
-        .arg(COMPILE_VERB)
-        .arg(wasm)
-        .arg(cache)
-        // It has no use for this client's secret.
-        .env_remove(ac_runtime::agent::TOKEN_VARIABLE);
+    command.arg(COMPILE_VERB).arg(wasm).arg(cache);
     Ok(command)
 }
 
@@ -426,7 +422,7 @@ mod tests {
     }
 
     /// The compiler is the client beside this program, told what to compile
-    /// and not the agent bridge's secret.
+    /// and nothing else.
     #[test]
     fn the_plugin_compiler_is_the_client_in_this_folder() {
         let command = compiler_command(Path::new("a.wasm"), Path::new("cache")).unwrap();
@@ -435,11 +431,8 @@ mod tests {
         assert_eq!(program.file_stem().unwrap(), "openac");
         let arguments: Vec<_> = command.get_args().collect();
         assert_eq!(arguments, [COMPILE_VERB, "a.wasm", "cache"]);
-        assert!(
-            command.get_envs().any(|(name, value)| {
-                name == ac_runtime::agent::TOKEN_VARIABLE && value.is_none()
-            })
-        );
+        // Variables set here would reach it; all others are kept from it.
+        assert_eq!(command.get_envs().len(), 0);
     }
 
     #[test]

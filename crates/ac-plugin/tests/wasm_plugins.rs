@@ -4466,6 +4466,52 @@ fn compile_child() {
         "hang" => std::thread::sleep(Duration::from_secs(60)),
         // Says it is done and has done nothing.
         "nothing" => {}
+        "slow" => {
+            std::thread::sleep(Duration::from_secs(1));
+            PluginEngine::compile_to_cache(
+                &path("OPENAC_TEST_COMPILE_WASM"),
+                path("OPENAC_TEST_COMPILE_CACHE"),
+            )
+            .unwrap();
+        }
+        // Fails half-way through writing a file.
+        "half" => {
+            let name = format!("half.{}-0.tmp", std::process::id());
+            std::fs::write(path("OPENAC_TEST_COMPILE_CACHE").join(name), b"half").unwrap();
+            panic!("a compiler that fails");
+        }
+        "environment" => {
+            let names: Vec<String> = std::env::vars_os()
+                .map(|(name, _)| name.into_string().unwrap())
+                .collect();
+            let list = path("OPENAC_TEST_COMPILE_CACHE").join("environment");
+            std::fs::write(list, names.join("\n")).unwrap();
+        }
+        // Hangs, as a compiler of the client below does: a lock file says
+        // how long it lives.
+        "stay" => {
+            ac_plugin::compile_once::end_with_input(Duration::from_secs(600)).unwrap();
+            let alive = path("OPENAC_TEST_COMPILE_CACHE").join("alive");
+            let alive = std::fs::File::create(alive).unwrap();
+            alive.try_lock().unwrap();
+            std::thread::sleep(Duration::from_secs(120));
+        }
+        "limited" => {
+            ac_plugin::compile_once::end_with_input(Duration::from_millis(200)).unwrap();
+            std::thread::sleep(Duration::from_secs(120));
+        }
+        // A client whose compiler is this program doing something else.
+        client @ ("client of environment" | "client of stay") => {
+            let compiler: ac_plugin::CompilerCommand = if client.ends_with("stay") {
+                |wasm, cache| child_compiler("stay", wasm, cache)
+            } else {
+                |wasm, cache| child_compiler("environment", wasm, cache)
+            };
+            PluginEngine::with_module_cache(path("OPENAC_TEST_COMPILE_CACHE"))
+                .with_compiler(compiler)
+                .module_within(&path("OPENAC_TEST_COMPILE_WASM"), Duration::from_secs(600))
+                .unwrap();
+        }
         _ => panic!("a compiler that fails"),
     }
 }
@@ -4538,6 +4584,175 @@ fn a_compiler_that_fails_is_done_without() {
         .unwrap();
     assert!(started.elapsed() < Duration::from_secs(50));
     assert_eq!(engine.modules_compiled_here(), 2);
+}
+
+/// The compiling process hears of nothing in the client's environment that
+/// it does not need, whatever it is called.
+#[test]
+fn a_compiler_gets_none_of_the_clients_secrets() {
+    let root = Root::new("module-cache-environment");
+    install(&root.0, "hello");
+    let wasm = root.0.join("hello").join("hello.wasm");
+    let cache = root.0.join("cache");
+    let output = child_compiler("client of environment", &wasm, &cache)
+        .unwrap()
+        .env("OPENAC_PASSWORD", "secret")
+        .env("ANY_NAME_AT_ALL", "secret")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let names = std::fs::read_to_string(cache.join("environment")).unwrap();
+    let unexpected: Vec<&str> = names
+        .lines()
+        // Set by the test; needed to start; made by the system itself.
+        .filter(|name| {
+            !(*name == COMPILE_CHILD
+                || *name == "OPENAC_TEST_COMPILE_WASM"
+                || *name == "OPENAC_TEST_COMPILE_CACHE"
+                || name.eq_ignore_ascii_case("SystemRoot")
+                || *name == "LD_LIBRARY_PATH"
+                || name.starts_with('=')
+                || name.starts_with("__CF"))
+        })
+        .collect();
+    assert!(names.contains(COMPILE_CHILD), "{names}");
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+/// A client that is killed takes its compiling process with it.
+#[test]
+fn a_compiler_does_not_outlive_its_client() {
+    let root = Root::new("module-cache-orphan");
+    install(&root.0, "hello");
+    let wasm = root.0.join("hello").join("hello.wasm");
+    let cache = root.0.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut client = child_compiler("client of stay", &wasm, &cache)
+        .unwrap()
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Whether the compiler holds its lock file.
+    let alive = || {
+        std::fs::File::open(cache.join("alive"))
+            .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    };
+    let within = |limit: Duration, what: &dyn Fn() -> bool| {
+        let started = std::time::Instant::now();
+        while !what() {
+            if started.elapsed() > limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    };
+    let started = within(Duration::from_secs(30), &alive);
+    std::thread::sleep(Duration::from_millis(500));
+    let stays = alive();
+    client.kill().unwrap();
+    client.wait().unwrap();
+    assert!(started, "the compiler runs");
+    assert!(stays, "it runs on while its client does");
+    assert!(within(Duration::from_secs(30), &|| !alive()), "it is gone");
+}
+
+/// One whose client neither ends nor stops it ends by itself.
+#[test]
+fn a_compiler_ends_at_its_own_limit() {
+    let mut compiler = child_compiler("limited", Path::new(""), Path::new(""))
+        .unwrap()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Waiting for the process would close its input.
+    let input = compiler.stdin.take();
+    let started = std::time::Instant::now();
+    let status = compiler.wait().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert_eq!(status.code(), Some(1));
+    drop(input);
+}
+
+/// What a compiling process left half-written goes with it, and what an
+/// earlier one left goes at the next start.
+#[test]
+fn half_written_files_do_not_stay() {
+    let root = Root::new("module-cache-leftovers");
+    install(&root.0, "hello");
+    let wasm = root.0.join("hello").join("hello.wasm");
+    let cache = root.0.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let old = std::fs::File::create(cache.join("older.1-0.tmp")).unwrap();
+    old.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(old);
+    let temporary = || {
+        let mut names = cache_files(&cache);
+        names.retain(|name| name.ends_with(".tmp"));
+        names
+    };
+    let engine = PluginEngine::with_module_cache(cache.clone())
+        .with_compiler(|wasm, cache| child_compiler("half", wasm, cache));
+    assert!(temporary().is_empty(), "{:?}", temporary());
+    engine.module(&wasm).unwrap();
+    assert_eq!(engine.modules_compiled_here(), 1);
+    assert!(temporary().is_empty(), "{:?}", temporary());
+}
+
+/// Plugins reloaded together share one wait: when it is over the session
+/// goes on, and each later pump reloads one more without waiting.
+#[test]
+fn plugins_reloaded_together_wait_no_longer_than_one() {
+    let root = Root::new("module-cache-reload-wait");
+    let names = ["hello", "probe", "suite", "uidemo"];
+    let cache = root.0.join("cache");
+    for name in names {
+        install(&root.0, name);
+        let wasm = root.0.join(name).join(format!("{name}.wasm"));
+        PluginEngine::compile_to_cache(&wasm, cache.clone()).unwrap();
+    }
+    let engine = Arc::new(
+        PluginEngine::with_module_cache(cache)
+            .with_compiler(|wasm, cache| child_compiler("slow", wasm, cache)),
+    );
+    let mut plugins = PluginSession::new(Arc::clone(&engine), options(&[&root.0], None))
+        .with_reload_wait(Duration::from_millis(1500));
+    let mut api = FakeSession::default();
+    plugins.start(&mut api);
+    assert_eq!(plugins.loaded_ids().len(), names.len());
+    assert_eq!(engine.module_cache_hits(), names.len() as u64);
+
+    // An update of each: the same plugin with one more custom section.
+    for name in names {
+        let wasm = root.0.join(name).join(format!("{name}.wasm"));
+        let mut bytes = std::fs::read(&wasm).unwrap();
+        bytes.extend_from_slice(&[0, 2, 1, b'x']);
+        std::fs::write(&wasm, bytes).unwrap();
+    }
+    let reloaded = |api: &FakeSession| {
+        api.posts
+            .iter()
+            .filter(|line| line.starts_with("Reloaded "))
+            .count()
+    };
+    plugins.request_reload("all");
+    plugins.pump(0.0, None, &mut api);
+    // Each compiler takes over a second: there is time for one.
+    let mut done = reloaded(&api);
+    assert!((1..=2).contains(&done), "{:?}", api.posts);
+    while done < names.len() {
+        let before = engine.modules_compiled_here();
+        plugins.pump(0.0, None, &mut api);
+        assert_eq!(engine.modules_compiled_here(), before + 1, "it waits again");
+        done += 1;
+        assert_eq!(reloaded(&api), done, "{:?}", api.posts);
+    }
+    plugins.pump(0.0, None, &mut api);
+    assert_eq!(reloaded(&api), names.len());
+    assert_eq!(plugins.loaded_ids().len(), names.len());
+    plugins.shutdown(&mut api);
 }
 
 /// While another client holds a module's lock, one that wants the module
