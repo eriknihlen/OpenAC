@@ -12,6 +12,35 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.32 (2026-12-25)
+
+- A client uses less of the processor, above all with plugins and many
+  enchantments: the enchantments' effect on attributes, skills and vitals is
+  worked out when they change, not at every look, and what the other clients on
+  the computer report is no longer copied at every look. Ten clients without a
+  window used about 15 % less in a test
+  ([#397](https://github.com/eriknihlen/OpenAC/pull/397)). Code by eriknihlen
+  and Claude.
+- Clients on the same computer share one copy of a plugin's compiled code in
+  memory instead of each keeping its own: in the same test about 50 MB less per
+  client ([#397](https://github.com/eriknihlen/OpenAC/pull/397)). Code by
+  eriknihlen and Claude.
+- After a plugin or client update one client has the plugins compiled, in a
+  short-lived process of its own, and the others use the result. Before, every
+  client compiled them all at once and kept the memory that took until it was
+  restarted. The first start of this version compiles each plugin once more
+  ([#398](https://github.com/eriknihlen/OpenAC/pull/398),
+  [#399](https://github.com/eriknihlen/OpenAC/pull/399)). Code by eriknihlen
+  and Claude.
+- A launcher that stays open for days no longer gets slower: it keeps the
+  newest 50 ended sessions in its list, and each account's newest. Log folders
+  stay ([#396](https://github.com/eriknihlen/OpenAC/pull/396)). Code by
+  eriknihlen and Claude.
+- The launcher's Play selected starts only the clients that are ready, and the
+  button says how many those are. Its errors scroll within a few lines, and a
+  button clears them ([#393](https://github.com/eriknihlen/OpenAC/pull/393)).
+  Code by Kolossos.
+
 ## OpenAC (Rust) 0.2.31 (2026-12-22)
 
 - The launcher's console works like the game's chat box: a menu picks the
