@@ -7,6 +7,7 @@
 //! a process, reading a status file) runs while it is held, and listeners
 //! are told of changes after it is released.
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,6 +53,9 @@ use crate::updates::{SessionLease, UpdateSessionBarrier};
 /// one gets in: the launcher waits this long, and a refusal starts the
 /// wait again.
 pub const SERVER_SESSION_HOLD: Duration = Duration::from_secs(30);
+/// How many ended sessions stay listed, the newest ones. Older ones are
+/// forgotten, except each account's newest play session and newest refresh.
+pub const ENDED_SESSIONS_KEPT: usize = 50;
 
 /// Why nothing may launch before first-run setup.
 pub const FIRST_RUN_REQUIRED: &str =
@@ -315,6 +319,16 @@ impl Activity {
                 || self.host_reported_exit)
     }
 
+    /// Ended without the client's own exit report, so recently that it may
+    /// only not be read yet: it can still show a clean logout or a roster.
+    fn may_still_report(&self, now: SystemTime) -> bool {
+        !self.host_reported_exit
+            && self.status_source.is_some()
+            && self
+                .terminal_at
+                .is_some_and(|ended_at| is_within_hold(ended_at, now))
+    }
+
     /// Ended, failed or cancelled.
     fn is_terminal(&self) -> bool {
         !self.state.is_active()
@@ -374,6 +388,76 @@ impl Activity {
             startup_in_flight: self.startup_in_flight,
             window: self.window.clone(),
         }
+    }
+}
+
+/// Whether the server may still hold an account whose session ended
+/// uncleanly at `ended_at`.
+fn is_within_hold(ended_at: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(ended_at).unwrap_or_default() < SERVER_SESSION_HOLD
+}
+
+impl State {
+    /// Takes the ended sessions `forget` picks off the list; the caller
+    /// disposes them once the lock is released.
+    fn take_ended(&mut self, now: SystemTime, forget: impl Fn(&Activity) -> bool) -> Vec<Activity> {
+        let (forgotten, kept): (Vec<Activity>, Vec<Activity>) =
+            std::mem::take(&mut self.activities)
+                .into_iter()
+                .partition(|activity| !activity.is_active() && forget(activity));
+        self.activities = kept;
+        // Leaving the list does not end the server's hold: an unclean end is
+        // remembered for its account (only the newest matters).
+        self.cleared_holds
+            .retain(|(_, _, ended_at)| is_within_hold(*ended_at, now));
+        for activity in forgotten
+            .iter()
+            .filter(|activity| !activity.exited_gracefully())
+        {
+            if let Some(ended_at) = activity.terminal_at {
+                self.cleared_holds.push((
+                    activity.server_name.clone(),
+                    activity.account_name.clone(),
+                    ended_at,
+                ));
+            }
+        }
+        forgotten
+    }
+
+    /// Takes the ended sessions nothing needs any more off the list: all but
+    /// the newest [`ENDED_SESSIONS_KEPT`] and each account's newest of either
+    /// kind (its row shows it, and automatic relaunch reads from the last
+    /// play session whether it was stopped).
+    fn take_old_ended(&mut self, now: SystemTime) -> Vec<Activity> {
+        if self.activities.len() <= ENDED_SESSIONS_KEPT {
+            return Vec::new();
+        }
+        let mut ended = 0;
+        let mut accounts = HashSet::new();
+        let mut old = HashSet::new();
+        // Sessions are listed in the order they started.
+        for activity in self.activities.iter().rev() {
+            if activity.is_active() {
+                continue;
+            }
+            ended += 1;
+            let is_newest_of_account = accounts.insert((
+                activity.server_name.as_str(),
+                activity.account_name.as_str(),
+                activity.kind == LauncherActivityKind::Play,
+            ));
+            if ended > ENDED_SESSIONS_KEPT
+                && !is_newest_of_account
+                && !activity.may_still_report(now)
+            {
+                old.insert(activity.serial);
+            }
+        }
+        if old.is_empty() {
+            return Vec::new();
+        }
+        self.take_ended(now, |activity| old.contains(&activity.serial))
     }
 }
 
@@ -627,9 +711,10 @@ pub(super) fn find_active<'a>(
     account_name: &str,
 ) -> Option<&'a Activity> {
     activities.iter().rev().find(|activity| {
-        activity.is_active()
-            && activity.server_name == server_name
+        // The names first: whether it is active takes its process's locks.
+        activity.server_name == server_name
             && same_account(&activity.account_name, account_name)
+            && activity.is_active()
     })
 }
 
@@ -853,13 +938,9 @@ impl LauncherOrchestrator {
         }
         let state = self.inner.state()?;
         find_account(&state.store, server_name, account_name)?;
-        if let Some(active) = find_active(&state.activities, server_name, account_name) {
-            return Ok(LauncherCapability::unavailable(format!(
-                "Stop the running {} for this account before starting another activity.",
-                active.kind.lower_name()
-            )));
-        }
-        Ok(self.inner.start_hold(&state, server_name, account_name))
+        Ok(self
+            .inner
+            .idle_capability(&state, server_name, account_name))
     }
 
     /// [`account_launch_capability`](Self::account_launch_capability) for
@@ -870,28 +951,42 @@ impl LauncherOrchestrator {
         &self,
         mode: LaunchMode,
     ) -> Result<AccountCapabilities, OrchestratorError> {
-        let host = self.launch_capability(mode)?;
+        let [capabilities] = self.account_launch_capabilities_for([mode])?;
+        Ok(capabilities)
+    }
+
+    /// [`account_launch_capabilities`](Self::account_launch_capabilities) for
+    /// several modes, in their order: what an account's sessions say of it is
+    /// the same for every mode, so it is looked up once.
+    pub fn account_launch_capabilities_for<const MODES: usize>(
+        &self,
+        modes: [LaunchMode; MODES],
+    ) -> Result<[AccountCapabilities; MODES], OrchestratorError> {
+        let hosts = modes
+            .into_iter()
+            .map(|mode| self.launch_capability(mode))
+            .collect::<Result<Vec<_>, _>>()?;
         let state = self.inner.state()?;
-        let mut result = AccountCapabilities::new();
+        let mut results = std::array::from_fn(|_| AccountCapabilities::new());
         for server in &state.store.document().servers {
             for account in &server.accounts {
-                let capability = if !host.is_available {
-                    host.clone()
-                } else if let Some(active) =
-                    find_active(&state.activities, &server.name, &account.account)
-                {
-                    LauncherCapability::unavailable(format!(
-                        "Stop the running {} for this account before starting another activity.",
-                        active.kind.lower_name()
-                    ))
-                } else {
-                    self.inner
-                        .start_hold(&state, &server.name, &account.account)
-                };
-                result.insert((server.name.clone(), account.account.clone()), capability);
+                let mut of_account = None;
+                for (host, result) in hosts.iter().zip(&mut results) {
+                    let capability = if host.is_available {
+                        of_account
+                            .get_or_insert_with(|| {
+                                self.inner
+                                    .idle_capability(&state, &server.name, &account.account)
+                            })
+                            .clone()
+                    } else {
+                        host.clone()
+                    };
+                    result.insert((server.name.clone(), account.account.clone()), capability);
+                }
             }
         }
-        Ok(result)
+        Ok(results)
     }
 
     /// Whether this account's characters may be refreshed now.
@@ -1811,30 +1906,8 @@ impl LauncherOrchestrator {
     pub fn clear_finished_sessions(&self) -> Result<(), OrchestratorError> {
         let removed: Vec<Activity> = {
             let mut state = self.inner.state()?;
-            let (finished, kept): (Vec<Activity>, Vec<Activity>) =
-                std::mem::take(&mut state.activities)
-                    .into_iter()
-                    .partition(|activity| !activity.is_active());
-            state.activities = kept;
-            // Clearing the list does not end the server's hold: an unclean
-            // end is remembered for its account (only the newest matters).
             let now = (self.inner.clock)();
-            state.cleared_holds.retain(|(_, _, ended_at)| {
-                now.duration_since(*ended_at).unwrap_or_default() < SERVER_SESSION_HOLD
-            });
-            for activity in finished
-                .iter()
-                .filter(|activity| !activity.exited_gracefully())
-            {
-                if let Some(ended_at) = activity.terminal_at {
-                    state.cleared_holds.push((
-                        activity.server_name.clone(),
-                        activity.account_name.clone(),
-                        ended_at,
-                    ));
-                }
-            }
-            finished
+            state.take_ended(now, |_| true)
         };
         let any = !removed.is_empty();
         for activity in removed {
@@ -2079,6 +2152,23 @@ impl Inner {
         Ok(session_id)
     }
 
+    /// Whether an account may start now as far as its own sessions go:
+    /// nothing runs on it, and no hold or restart has it.
+    fn idle_capability(
+        &self,
+        state: &State,
+        server_name: &str,
+        account_name: &str,
+    ) -> LauncherCapability {
+        match find_active(&state.activities, server_name, account_name) {
+            Some(active) => LauncherCapability::unavailable(format!(
+                "Stop the running {} for this account before starting another activity.",
+                active.kind.lower_name()
+            )),
+            None => self.start_hold(state, server_name, account_name),
+        }
+    }
+
     /// Whether an idle account may start now, for anyone but the restart
     /// that has it.
     fn start_hold(
@@ -2137,6 +2227,15 @@ impl Inner {
         LauncherCapability::held(remaining)
     }
 
+    /// Forgets the ended sessions nothing needs any more; the caller raises
+    /// the change. Called whenever a start is over or a process ended, the
+    /// only times a session can become an ended one.
+    fn forget_old_sessions(&self) {
+        let now = (self.clock)();
+        let forgotten = lock(&self.gate).take_old_ended(now);
+        forgotten.into_iter().for_each(dispose_activity);
+    }
+
     fn with_activity<T>(&self, serial: u64, action: impl FnOnce(&mut Activity) -> T) -> Option<T> {
         let mut state = lock(&self.gate);
         state
@@ -2164,6 +2263,7 @@ impl Inner {
             }
             request.completed.set();
         }
+        inner.forget_old_sessions();
         inner.raise_state_changed();
         result?;
         inner
@@ -2432,6 +2532,9 @@ impl Inner {
             return;
         };
         drop(lease);
+        if process_state == LauncherSessionState::Exited {
+            self.forget_old_sessions();
+        }
         self.raise_state_changed();
         if let Some(ended) = ended {
             self.note_ending(ended);

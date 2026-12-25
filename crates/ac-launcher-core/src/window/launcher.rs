@@ -1885,20 +1885,17 @@ impl LauncherWindow {
 
     /// Captures every account's launch availability for this refresh.
     fn refresh_account_availability(&mut self) {
-        let read = |mode| self.orchestrator.account_launch_capabilities(mode);
-        match (
-            read(LaunchMode::Gui),
-            read(LaunchMode::Headless),
-            read(LaunchMode::GuiSelect),
-        ) {
-            (Ok(graphical), Ok(headless), Ok(select)) => {
+        match self.orchestrator.account_launch_capabilities_for([
+            LaunchMode::Gui,
+            LaunchMode::Headless,
+            LaunchMode::GuiSelect,
+        ]) {
+            Ok([graphical, headless, select]) => {
                 self.graphical_availability = graphical;
                 self.headless_availability = headless;
                 self.character_select_availability = select;
             }
-            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
-                self.last_error = Some(error_text(&error));
-            }
+            Err(error) => self.last_error = Some(error_text(&error)),
         }
     }
 

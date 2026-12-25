@@ -7,6 +7,13 @@
 /// Whether `a` and `b` name the same account: equal once each is lowercased
 /// character by character.
 pub fn same_account(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    // Between ASCII names that rule is the plain ASCII comparison.
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
     a.chars()
         .flat_map(char::to_lowercase)
         .eq(b.chars().flat_map(char::to_lowercase))
@@ -40,6 +47,43 @@ mod tests {
         assert!(!same_account("fefe", "fefe2"));
         assert!(!same_account("fefe", "fefe "));
         assert!(!same_account("", "fefe"));
+    }
+
+    #[test]
+    fn the_short_cuts_answer_as_lowercasing_every_character_does() {
+        let names = [
+            "",
+            "fefe",
+            "Fefe",
+            "FEFE",
+            "fefe ",
+            "fefe2",
+            "k",
+            "K",
+            "\u{212a}",
+            "\u{130}",
+            "i",
+            "I",
+            "i\u{307}",
+            "\u{df}",
+            "\u{1e9e}",
+            "ss",
+            "\u{c4}rlig",
+            "\u{e4}RLIG",
+            "[a",
+            "{a",
+            "@a",
+            "`a",
+        ];
+        for a in names {
+            for b in names {
+                let lowercased = a
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .eq(b.chars().flat_map(char::to_lowercase));
+                assert_eq!(same_account(a, b), lowercased, "{a:?} and {b:?}");
+            }
+        }
     }
 
     #[test]
