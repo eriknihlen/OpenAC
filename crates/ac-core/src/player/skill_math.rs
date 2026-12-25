@@ -87,13 +87,13 @@ pub fn calculate(
     skill_id: u32,
     advancement_class: u32,
     augmentations: &AugmentationBonuses,
-    enchantment: VitalMod,
+    enchantment: &VitalMod,
     vitae_multiplier: f32,
 ) -> SkillValue {
     let before = augmentations.before_enchantments(skill_id);
     let unenchanted = intrinsic_level.max(0).saturating_add(before);
     let enchanted_base = enchanted_intrinsic_level.max(0).saturating_add(before);
-    let enchanted = enchant_skill(&enchantment, enchanted_base.cast_unsigned());
+    let enchanted = enchant_skill(enchantment, enchanted_base.cast_unsigned());
     let effective = enchanted.saturating_add(augmentations.after_enchantments(advancement_class));
     SkillValue {
         unenchanted_level: unenchanted,
@@ -125,7 +125,7 @@ mod tests {
             0x1F,
             3,
             &augmentations,
-            VitalMod::new(0.5, 0.0),
+            &VitalMod::new(0.5, 0.0),
             0.8,
         );
         assert_eq!(value.unenchanted_level, 113); // 100 + all 3 + magic 10
@@ -145,7 +145,7 @@ mod tests {
             0x1F,
             2,
             &augmentations,
-            VitalMod::new(1.0, 50.0),
+            &VitalMod::new(1.0, 50.0),
             1.0,
         );
         assert_eq!(value.unenchanted_level, 341);

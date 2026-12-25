@@ -6,8 +6,9 @@
 //! counters (spellbook, enchantments, desired components) and the methods
 //! return what was added or removed, so the owner can notify observers.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::enchantment::{
     ActiveEnchantmentRecord, BUCKET_ADDITIVE, BUCKET_COOLDOWN, BUCKET_MULTIPLICATIVE, BUCKET_VITAE,
@@ -68,6 +69,51 @@ impl std::fmt::Display for MetadataAlreadyInstalled {
 
 impl std::error::Error for MetadataAlreadyInstalled {}
 
+/// Stat ids below this have their modifier kept (the game's attributes are
+/// 1 to 6, its vital maxima 1, 3 and 5); others are worked out per query.
+const KEPT_STATS: usize = 8;
+/// Skill ids below this have their modifier kept (the game's end at 54).
+const KEPT_SKILLS: usize = 64;
+
+/// What the stat queries work out from the enchantments, each part on its
+/// first use.
+#[derive(Debug)]
+struct StatMods {
+    /// Where in the book's `active` the multiplicative, additive and vitae
+    /// records are, each list from its head: the order the stat math takes
+    /// them in, which decides exact stacking ties.
+    order: Vec<usize>,
+    attributes: [OnceLock<VitalMod>; KEPT_STATS],
+    vitals: [OnceLock<VitalMod>; KEPT_STATS],
+    skills: [OnceLock<VitalMod>; KEPT_SKILLS],
+}
+
+/// The book's [`StatMods`], empty until a stat is asked for and again after
+/// every change to `active` or `order_by_bucket`. A clone starts empty.
+#[derive(Default)]
+struct StatCache(OnceLock<Box<StatMods>>);
+
+impl StatCache {
+    /// The enchantments are about to change, or just did.
+    fn forget(&mut self) {
+        self.0.take();
+    }
+}
+
+impl Clone for StatCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for StatCache {
+    /// Nothing of what is kept: a book reads the same before and after a
+    /// query.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StatCache")
+    }
+}
+
 /// The spellbook and enchantment registry.
 #[derive(Debug, Clone)]
 pub struct Spellbook {
@@ -84,9 +130,13 @@ pub struct Spellbook {
     spellbook_revision: u64,
     enchantment_revision: u64,
     desired_components_revision: u64,
+    /// Worked out from `active` and `order_by_bucket`; whatever changes
+    /// either one empties it.
+    stat_cache: StatCache,
 }
 
-/// Every field of a [`Spellbook`], for code that copies a book whole (a
+/// Every field of a [`Spellbook`] (but not the stat modifiers it keeps,
+/// which it works out from these), for code that copies a book whole (a
 /// window's link encodes it and builds it again on the other side). Taking
 /// a book apart and building it from these names every field, so a field
 /// added to the book must be added here too.
@@ -130,6 +180,7 @@ impl From<Spellbook> for SpellbookParts {
             spellbook_revision,
             enchantment_revision,
             desired_components_revision,
+            stat_cache: _,
         } = book;
         Self {
             learned,
@@ -174,6 +225,7 @@ impl From<SpellbookParts> for Spellbook {
             spellbook_revision,
             enchantment_revision,
             desired_components_revision,
+            stat_cache: StatCache::default(),
         }
     }
 }
@@ -201,6 +253,7 @@ impl Spellbook {
             spellbook_revision: 0,
             enchantment_revision: 0,
             desired_components_revision: 0,
+            stat_cache: StatCache::default(),
         }
     }
 
@@ -263,40 +316,79 @@ impl Spellbook {
 
     /// The vital-maximum modifier (vitae included).
     #[must_use]
-    pub fn get_vital_mod(&self, stat_key: u32) -> VitalMod {
-        get_mod(
-            self.stat_enchantments_in_list_order(),
-            stat_key,
-            EnchantmentTypeFlags::SECOND_ATT,
-            true,
-        )
+    pub fn get_vital_mod(&self, stat_key: u32) -> Cow<'_, VitalMod> {
+        let mods = self.stat_mods();
+        self.kept_or_worked_out(&mods.vitals, stat_key, |records| {
+            get_mod(records, stat_key, EnchantmentTypeFlags::SECOND_ATT, true)
+        })
     }
 
     /// The attribute modifier (attributes ignore vitae).
     #[must_use]
-    pub fn get_attribute_mod(&self, attribute_id: u32) -> VitalMod {
-        get_mod(
-            self.stat_enchantments_in_list_order(),
-            attribute_id,
-            EnchantmentTypeFlags::ATTRIBUTE,
-            false,
-        )
+    pub fn get_attribute_mod(&self, attribute_id: u32) -> Cow<'_, VitalMod> {
+        let mods = self.stat_mods();
+        self.kept_or_worked_out(&mods.attributes, attribute_id, |records| {
+            get_mod(
+                records,
+                attribute_id,
+                EnchantmentTypeFlags::ATTRIBUTE,
+                false,
+            )
+        })
     }
 
     /// The skill modifier (vitae included).
     #[must_use]
-    pub fn get_skill_mod(&self, skill_id: u32) -> VitalMod {
-        get_skill_mod(self.stat_enchantments_in_list_order(), skill_id)
+    pub fn get_skill_mod(&self, skill_id: u32) -> Cow<'_, VitalMod> {
+        let mods = self.stat_mods();
+        self.kept_or_worked_out(&mods.skills, skill_id, |records| {
+            get_skill_mod(records, skill_id)
+        })
     }
 
-    /// The multiplicative, additive and vitae records, each list from its
-    /// head: the order the stat math takes them in, which decides exact
-    /// stacking ties.
+    /// The modifier kept for `id`, worked out if this is its first query
+    /// since the enchantments changed; one with no place in `kept` is worked
+    /// out every time.
+    fn kept_or_worked_out<'a>(
+        &'a self,
+        kept: &'a [OnceLock<VitalMod>],
+        id: u32,
+        work_out: impl FnOnce(Vec<&'a ActiveEnchantmentRecord>) -> VitalMod,
+    ) -> Cow<'a, VitalMod> {
+        let work_out = || work_out(self.stat_enchantments_in_list_order());
+        match usize::try_from(id).ok().and_then(|id| kept.get(id)) {
+            Some(slot) => Cow::Borrowed(slot.get_or_init(work_out)),
+            None => Cow::Owned(work_out()),
+        }
+    }
+
+    /// The records the stat math takes, in its order ([`StatMods::order`]).
     fn stat_enchantments_in_list_order(&self) -> Vec<&ActiveEnchantmentRecord> {
-        let by_identity: HashMap<u32, &ActiveEnchantmentRecord> = self
+        self.stat_mods()
+            .order
+            .iter()
+            .map(|&index| &self.active[index])
+            .collect()
+    }
+
+    fn stat_mods(&self) -> &StatMods {
+        self.stat_cache.0.get_or_init(|| {
+            Box::new(StatMods {
+                order: self.stat_order(),
+                attributes: [const { OnceLock::new() }; KEPT_STATS],
+                vitals: [const { OnceLock::new() }; KEPT_STATS],
+                skills: [const { OnceLock::new() }; KEPT_SKILLS],
+            })
+        })
+    }
+
+    /// See [`StatMods::order`].
+    fn stat_order(&self) -> Vec<usize> {
+        let by_identity: HashMap<u32, usize> = self
             .active
             .iter()
-            .map(|record| (record.identity(), record))
+            .enumerate()
+            .map(|(index, record)| (record.identity(), index))
             .collect();
         [BUCKET_MULTIPLICATIVE, BUCKET_ADDITIVE, BUCKET_VITAE]
             .into_iter()
@@ -306,7 +398,7 @@ impl Spellbook {
                     .into_iter()
                     .flatten()
                     .filter_map(|identity| by_identity.get(identity).copied())
-                    .filter(move |record| record.bucket == bucket)
+                    .filter(move |&index| self.active[index].bucket == bucket)
             })
             .collect()
     }
@@ -557,6 +649,7 @@ impl Spellbook {
         spellbook_filters: u32,
     ) {
         self.learned = learned_spells.into_iter().collect();
+        self.stat_cache.forget();
         self.active.clear();
         self.order_by_bucket.clear();
         for enchantment in enchantments {
@@ -630,6 +723,7 @@ impl Spellbook {
     /// table stays.
     pub fn clear(&mut self) {
         self.learned.clear();
+        self.stat_cache.forget();
         self.active.clear();
         self.order_by_bucket.clear();
         for bar in &mut self.favorites {
@@ -663,6 +757,7 @@ impl Spellbook {
     /// head of its bucket list; the login manifest appends, keeping the
     /// received order. A replacement in the same bucket keeps its place.
     fn upsert(&mut self, record: ActiveEnchantmentRecord, at_head: bool) {
+        self.stat_cache.forget();
         let identity = record.identity();
         if let Some(slot) = self.active.iter_mut().find(|r| r.identity() == identity) {
             let previous = std::mem::replace(slot, record);
@@ -686,6 +781,7 @@ impl Spellbook {
 
     fn remove_active(&mut self, identity: u32) -> Option<ActiveEnchantmentRecord> {
         let index = self.active.iter().position(|r| r.identity() == identity)?;
+        self.stat_cache.forget();
         let record = self.active.remove(index);
         self.remove_from_order(&record);
         Some(record)
@@ -1066,5 +1162,144 @@ mod tests {
         book.clear();
         assert_eq!(book.spellbook_filters(), DEFAULT_SPELLBOOK_FILTERS);
         assert!(book.desired_components().is_empty());
+    }
+
+    /// The modifiers a book must give, worked out from its parts alone with
+    /// nothing kept.
+    fn worked_out(book: &Spellbook, id: u32) -> [VitalMod; 3] {
+        let parts = SpellbookParts::from(book.clone());
+        let mut records = Vec::new();
+        for bucket in [BUCKET_MULTIPLICATIVE, BUCKET_ADDITIVE, BUCKET_VITAE] {
+            for &identity in parts.order_by_bucket.get(&bucket).into_iter().flatten() {
+                records.extend(
+                    parts
+                        .active
+                        .iter()
+                        .filter(|r| r.identity() == identity && r.bucket == bucket),
+                );
+            }
+        }
+        let of = |family, vitae| get_mod(records.iter().copied(), id, family, vitae);
+        [
+            of(EnchantmentTypeFlags::ATTRIBUTE, false),
+            of(EnchantmentTypeFlags::SECOND_ATT, true),
+            of(EnchantmentTypeFlags::SKILL, true),
+        ]
+    }
+
+    /// Every modifier the book gives (asked twice, so the second answer is a
+    /// kept one) is the one worked out afresh, step for step. True when some
+    /// enchantment showed.
+    fn assert_kept_mods_are_current(book: &Spellbook, step: usize) -> bool {
+        let mut any = false;
+        let places = u32::try_from(KEPT_SKILLS).unwrap();
+        for id in (0..places + 2).chain([u32::MAX]) {
+            let expected = worked_out(book, id);
+            any |= expected.iter().any(|m| *m != VitalMod::IDENTITY);
+            for _ in 0..2 {
+                let given = [
+                    book.get_attribute_mod(id),
+                    book.get_vital_mod(id),
+                    book.get_skill_mod(id),
+                ];
+                for (given, expected) in given.iter().zip(&expected) {
+                    assert_eq!(given.steps(), expected.steps(), "step {step}, id {id}");
+                    assert_eq!(
+                        given.apply(217.0).to_bits(),
+                        expected.apply(217.0).to_bits(),
+                        "step {step}, id {id}"
+                    );
+                }
+            }
+        }
+        any
+    }
+
+    #[test]
+    fn kept_modifiers_follow_every_change_to_the_enchantments() {
+        // A fixed xorshift sequence: every run takes the same steps.
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut below = |n: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            u32::try_from((state >> 16) % u64::from(n)).unwrap()
+        };
+        // Few spells, layers, categories, powers and start times, so
+        // refreshes, moves between lists, duels and exact ties are common.
+        fn record(below: &mut impl FnMut(u32) -> u32) -> ActiveEnchantmentRecord {
+            let families = [0x1, 0x2, 0x10, 0x2001, 0x2002, 0x2010, 0x1_0010, 0x2_0010];
+            let operations = [0x4000, 0x8000, 0xC000, 0];
+            let good = below(2) * EnchantmentTypeFlags::BENEFICIAL.bits();
+            let kind = families[below(8) as usize] | operations[below(4) as usize] | good;
+            let bucket = [1, 1, 2, 2, 2, BUCKET_VITAE, BUCKET_COOLDOWN][below(7) as usize];
+            let spell = if bucket == BUCKET_COOLDOWN {
+                COOLDOWN_SPELL_OFFSET + 1 + below(3)
+            } else {
+                below(12)
+            };
+            ActiveEnchantmentRecord {
+                bucket,
+                stat_mod_type: (below(12) != 0).then_some(kind),
+                stat_mod_key: (below(12) != 0).then_some(below(9)),
+                stat_mod_value: (below(12) != 0).then_some(0.7 + below(90) as f32 / 97.0),
+                spell_category: below(6),
+                power_level: below(3),
+                start_time: f64::from(below(3)),
+                ..ActiveEnchantmentRecord::new(
+                    spell,
+                    below(3),
+                    if below(4) == 0 { -1.0 } else { 60.0 },
+                    1,
+                )
+            }
+        }
+
+        let mut book = Spellbook::default();
+        let mut shown = 0;
+        for step in 0..1_500 {
+            match below(24) {
+                0..=9 => book.on_enchantment_added(record(&mut below)),
+                10 | 11 => {
+                    let records: Vec<_> = (0..below(6)).map(|_| record(&mut below)).collect();
+                    book.on_enchantments_added(records);
+                }
+                12..=15 => {
+                    if let Some(present) = book.active_enchantments().first().copied() {
+                        book.on_enchantment_removed(present.layer_id, present.spell_id);
+                    }
+                }
+                16 => {
+                    let gone: Vec<_> = (0..4).map(|_| (below(12), below(3))).collect();
+                    book.on_enchantments_removed(gone);
+                }
+                17 | 18 => {
+                    // Before and after the 60 seconds a cooldown lasts.
+                    let now = f64::from(below(2)) * 100.0;
+                    book.on_cooldown(1 + below(3), now);
+                }
+                19 => {
+                    book.on_purge_bad_enchantments();
+                }
+                20 if below(3) == 0 => {
+                    book.on_purge_all();
+                }
+                21 if below(3) == 0 => {
+                    let records: Vec<_> = (0..below(20)).map(|_| record(&mut below)).collect();
+                    book.replace_manifest([], records, &[], &[], 0);
+                }
+                22 if below(6) == 0 => book.clear(),
+                23 => {
+                    // A copy keeps nothing and changes on its own.
+                    let mut copy = book.clone();
+                    copy.on_enchantment_added(record(&mut below));
+                    assert_kept_mods_are_current(&copy, step);
+                    book = SpellbookParts::from(book).into();
+                }
+                _ => {}
+            }
+            shown += usize::from(assert_kept_mods_are_current(&book, step));
+        }
+        assert!(shown > 1_000, "enchantments showed in {shown} steps");
     }
 }

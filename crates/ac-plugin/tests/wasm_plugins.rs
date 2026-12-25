@@ -4268,8 +4268,18 @@ fn a_plugin_that_starts_hears_every_service_already_offered() {
 
 // --- The compile cache (`ac_plugin::ModuleCache`) ---
 
-/// The first load compiles and writes the cache file; the next engine
-/// (the next start) loads the machine code from it and the plugin runs.
+/// The names in a module cache, sorted.
+fn cache_files(cache: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The first load compiles and writes the cache files; the next engine
+/// (the next start) loads the machine code from them and the plugin runs.
 #[test]
 fn a_compiled_plugin_is_kept_on_disk_and_loaded_from_there() {
     let root = Root::new("module-cache-hit");
@@ -4279,11 +4289,20 @@ fn a_compiled_plugin_is_kept_on_disk_and_loaded_from_there() {
     let bytes = std::fs::read(&wasm).unwrap();
 
     let first = PluginEngine::with_module_cache(cache.clone());
-    let file = first.module_cache().unwrap().path_of(&bytes);
-    assert!(!file.exists());
+    let index = first.module_cache().unwrap().index_path_of(&bytes);
+    assert!(!index.exists());
+    assert_eq!(first.module_cache().unwrap().code_path_of(&bytes), None);
+    // What a client before the index files kept, under its name for this
+    // module.
+    std::fs::create_dir_all(&cache).unwrap();
+    let old = index.with_extension("cwasm");
+    std::fs::write(&old, b"OACPMOD1").unwrap();
     first.module(&wasm).unwrap();
     assert_eq!(first.module_cache_hits(), 0, "a miss compiles");
-    assert!(file.exists(), "and writes {}", file.display());
+    let code = first.module_cache().unwrap().code_path_of(&bytes).unwrap();
+    assert!(index.exists() && code.exists());
+    assert!(!old.exists(), "the old file has no reader left");
+    assert_eq!(cache_files(&cache).len(), 2, "{:?}", cache_files(&cache));
 
     let second = Arc::new(PluginEngine::with_module_cache(cache));
     let mut plugins = PluginSession::new(Arc::clone(&second), options(&[&root.0], None));
@@ -4291,13 +4310,24 @@ fn a_compiled_plugin_is_kept_on_disk_and_loaded_from_there() {
     plugins.start(&mut api);
     assert_eq!(second.module_cache_hits(), 1, "a hit loads");
     assert_eq!(plugins.loaded_ids(), ["openac.hello"]);
+    // The running plugin's code is the file, not a copy of it.
+    #[cfg(target_os = "linux")]
+    {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let code = code.to_str().unwrap();
+        assert!(
+            maps.lines()
+                .any(|line| line.ends_with(code) && line.contains(" r-xp ")),
+            "{code} is not mapped to run"
+        );
+    }
     plugins.pump(0.015, None, &mut api);
     assert!(plugins.handle_line("/hello ticks", &mut api));
     assert_eq!(api.posts.last().unwrap(), "hello: 1 ticks");
     plugins.shutdown(&mut api);
 }
 
-/// A damaged cache file, or one holding another module, is ignored: the
+/// A damaged cache file, or an index of another module, is ignored: the
 /// plugin is compiled again and the file rewritten.
 #[test]
 fn a_damaged_cache_file_is_ignored_and_rebuilt() {
@@ -4307,54 +4337,96 @@ fn a_damaged_cache_file_is_ignored_and_rebuilt() {
     let cache = root.0.join("cache");
     let hello = root.0.join("hello").join("hello.wasm");
     let probe = root.0.join("probe").join("probe.wasm");
+    let bytes = std::fs::read(&hello).unwrap();
+    // Each load is a new engine, dropped with its modules: Windows refuses
+    // to change a file that is mapped.
+    let load = |wasm: &Path| {
+        let engine = PluginEngine::with_module_cache(cache.clone());
+        let module = engine.module(wasm).unwrap();
+        (engine.module_cache_hits(), module.imports().len())
+    };
+    assert_eq!(load(&hello).0, 0);
+    assert_eq!(load(&probe).0, 0);
     let engine = PluginEngine::with_module_cache(cache.clone());
-    engine.module(&hello).unwrap();
-    engine.module(&probe).unwrap();
     let disk = engine.module_cache().unwrap();
-    let hello_file = disk.path_of(&std::fs::read(&hello).unwrap());
-    let probe_file = disk.path_of(&std::fs::read(&probe).unwrap());
+    let index = disk.index_path_of(&bytes);
+    let code = disk.code_path_of(&bytes).unwrap();
+    let probe_index = disk.index_path_of(&std::fs::read(&probe).unwrap());
+    let good = std::fs::read(&code).unwrap();
+    let imports = PluginEngine::new().module(&hello).unwrap().imports().len();
 
-    // One byte of the machine code changed.
-    let mut damaged = std::fs::read(&hello_file).unwrap();
+    // One byte of the machine code changed, then the file cut short, then
+    // gone (a crash between two writes, or a cleaned folder).
+    let mut damaged = good.clone();
     let last = damaged.len() - 1;
     damaged[last] ^= 0xFF;
-    std::fs::write(&hello_file, &damaged).unwrap();
-    let again = PluginEngine::with_module_cache(cache.clone());
-    again.module(&hello).unwrap();
-    assert_eq!(
-        again.module_cache_hits(),
-        0,
-        "the damaged file is not loaded"
-    );
-    assert_ne!(
-        std::fs::read(&hello_file).unwrap(),
-        damaged,
-        "it is rewritten"
-    );
-    let healed = PluginEngine::with_module_cache(cache.clone());
-    healed.module(&hello).unwrap();
-    assert_eq!(healed.module_cache_hits(), 1);
+    for content in [Some(&damaged[..]), Some(&good[..good.len() / 2]), None] {
+        match content {
+            Some(content) => std::fs::write(&code, content).unwrap(),
+            None => std::fs::remove_file(&code).unwrap(),
+        }
+        assert_eq!(load(&hello), (0, imports), "the damaged file is not loaded");
+        let now = disk.code_path_of(&bytes).unwrap();
+        assert_ne!(
+            std::fs::read(&now).unwrap(),
+            damaged,
+            "the damaged file is not kept"
+        );
+        assert_eq!(load(&hello), (1, imports), "the new one is loaded");
+    }
 
-    // Another module's file under this module's name.
-    std::fs::copy(&probe_file, &hello_file).unwrap();
-    let swapped = PluginEngine::with_module_cache(cache.clone());
-    let module = swapped.module(&hello).unwrap();
-    assert_eq!(
-        swapped.module_cache_hits(),
-        0,
-        "a key mismatch is not loaded"
+    // Another module's index under this module's name, then one cut short.
+    for content in [std::fs::read(&probe_index).unwrap(), b"OACPMOD2".to_vec()] {
+        std::fs::write(&index, content).unwrap();
+        assert_eq!(load(&hello), (0, imports), "hello's own module, compiled");
+        assert_eq!(load(&hello), (1, imports));
+    }
+    assert!(
+        cache_files(&cache)
+            .iter()
+            .all(|name| !name.ends_with("tmp")),
+        "no temporary file stays"
     );
-    assert_eq!(
-        module.imports().len(),
-        PluginEngine::new().module(&hello).unwrap().imports().len(),
-        "hello's own module, not probe's"
-    );
+}
 
-    // Cut short after its first bytes.
-    std::fs::write(&hello_file, b"OACPMOD1").unwrap();
-    let truncated = PluginEngine::with_module_cache(cache);
-    truncated.module(&hello).unwrap();
-    assert_eq!(truncated.module_cache_hits(), 0);
+/// Clients starting together compile the same plugin into one cache while
+/// others already run it: each gets a working module, the file those run
+/// from keeps its content, and the next start hits.
+#[test]
+fn engines_racing_for_one_cache_all_get_the_module() {
+    let root = Root::new("module-cache-race");
+    install(&root.0, "hello");
+    let cache = root.0.join("cache");
+    let wasm = root.0.join("hello").join("hello.wasm");
+    let bytes = std::fs::read(&wasm).unwrap();
+    let running = PluginEngine::with_module_cache(cache.clone());
+    let module = running.module(&wasm).unwrap();
+    let disk = running.module_cache().unwrap();
+    let code = disk.code_path_of(&bytes).unwrap();
+    let before = std::fs::read(&code).unwrap();
+    // The index is gone, so the others compile while the code is mapped.
+    std::fs::remove_file(disk.index_path_of(&bytes)).unwrap();
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let engine = PluginEngine::with_module_cache(cache.clone());
+                let loaded = engine.module(&wasm).unwrap();
+                assert_eq!(loaded.imports().len(), module.imports().len());
+            });
+        }
+    });
+
+    assert_eq!(std::fs::read(&code).unwrap(), before);
+    let next = PluginEngine::with_module_cache(cache.clone());
+    next.module(&wasm).unwrap();
+    assert_eq!(next.module_cache_hits(), 1);
+    assert!(
+        cache_files(&cache)
+            .iter()
+            .all(|name| !name.ends_with("tmp")),
+        "no temporary file stays"
+    );
 }
 
 // --- The status board's change notices (API 1.8) ---

@@ -467,8 +467,9 @@ impl PathSet {
         self.cache_directory.join("plugin-peers")
     }
 
-    /// Plugins compiled to machine code, one file per plugin build and
-    /// client build (`ac_plugin::ModuleCache`); safe to delete.
+    /// Plugins compiled to machine code, a code file and an index file per
+    /// plugin build and client build (`ac_plugin::ModuleCache`); safe to
+    /// delete while no client runs.
     pub fn plugin_modules_directory(&self) -> PathBuf {
         self.cache_directory.join("plugin-modules")
     }
