@@ -75,6 +75,22 @@ fn main() -> ExitCode {
             }
         };
     }
+    // The plugin compiler a client starts for a plugin that is not in the
+    // cache of compiled plugins.
+    if let [verb, wasm, cache] = arguments.as_slice()
+        && verb == plugins::COMPILE_VERB
+    {
+        return match ac_plugin::PluginEngine::compile_to_cache(
+            std::path::Path::new(wasm),
+            std::path::PathBuf::from(cache),
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                errln!("openac: the plugin could not be compiled: {error}");
+                ExitCode::from(EXIT_SESSION_FAILED)
+            }
+        };
+    }
     // The agent bridge as an MCP server on standard input and output, for
     // an AI client to start: it talks to a running client's bridge, or to
     // the launcher and through it to its clients.

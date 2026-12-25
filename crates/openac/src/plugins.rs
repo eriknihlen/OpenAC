@@ -279,12 +279,34 @@ pub fn peer_tags(declared: Option<&[String]>, env: impl Fn(&str) -> Option<Strin
 
 /// The process's plugin engine: with a path set, compiled plugins are kept
 /// in `<cache>/plugin-modules` (`content/docs/launch-options.md`), so a plugin is
-/// compiled once per plugin and client build rather than at every start.
+/// compiled once per plugin and client build rather than at every start, by
+/// a process of its own ([`COMPILE_VERB`]).
 #[must_use]
 pub fn engine(paths: Option<&ac_host::PathSet>) -> std::sync::Arc<ac_plugin::PluginEngine> {
     std::sync::Arc::new(paths.map_or_else(ac_plugin::PluginEngine::new, |p| {
         ac_plugin::PluginEngine::with_module_cache(p.plugin_modules_directory())
+            .with_compiler(compiler_command)
     }))
+}
+
+/// `openac compile-plugin <wasm> <folder>`: compile one plugin into a
+/// module cache folder and exit. A client starts it for a plugin the cache
+/// lacks, so the memory and threads compiling takes end with it.
+pub const COMPILE_VERB: &str = "compile-plugin";
+
+/// The installed client as the plugin compiler ([`COMPILE_VERB`]).
+fn compiler_command(wasm: &Path, cache: &Path) -> std::io::Result<std::process::Command> {
+    // By name, not this very program: a test's program is no compiler.
+    let executable =
+        std::env::current_exe()?.with_file_name(format!("openac{}", std::env::consts::EXE_SUFFIX));
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg(COMPILE_VERB)
+        .arg(wasm)
+        .arg(cache)
+        // It has no use for this client's secret.
+        .env_remove(ac_runtime::agent::TOKEN_VARIABLE);
+    Ok(command)
 }
 
 /// The environment variable naming another folder for the shared VTank
@@ -401,6 +423,23 @@ mod tests {
         );
         let error = super::settings(None, missing).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
+    }
+
+    /// The compiler is the client beside this program, told what to compile
+    /// and not the agent bridge's secret.
+    #[test]
+    fn the_plugin_compiler_is_the_client_in_this_folder() {
+        let command = compiler_command(Path::new("a.wasm"), Path::new("cache")).unwrap();
+        let program = Path::new(command.get_program());
+        assert_eq!(program.parent(), std::env::current_exe().unwrap().parent());
+        assert_eq!(program.file_stem().unwrap(), "openac");
+        let arguments: Vec<_> = command.get_args().collect();
+        assert_eq!(arguments, [COMPILE_VERB, "a.wasm", "cache"]);
+        assert!(
+            command.get_envs().any(|(name, value)| {
+                name == ac_runtime::agent::TOKEN_VARIABLE && value.is_none()
+            })
+        );
     }
 
     #[test]
