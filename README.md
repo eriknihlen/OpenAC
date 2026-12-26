@@ -25,6 +25,10 @@
   <a href="https://discord.gg/C8cNvGq7Vd"><strong>Discord</strong></a>
 </p>
 
+<p align="center">
+  <img src="static/img/hero.webp" alt="A robed character under a purple night sky with two moons, in OpenAC">
+</p>
+
 ## What it does
 
 - **Plays like the original.** Movement, combat, magic and the game's own

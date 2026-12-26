@@ -38,8 +38,8 @@ discord = "https://discord.gg/C8cNvGq7Vd"
 # The latest release, read when the site is built.
 releases_api = "https://api.github.com/repos/eriknihlen/OpenAC/releases/latest"
 # A screenshot behind the homepage's first screen, a path under static/
-# (for example "img/hero.png"); empty for the painted background.
-hero_image = ""
+# (for example "img/hero.webp"); empty for the painted background.
+hero_image = "img/hero.webp"
 
 # The homepage's download links, matched against the latest release's
 # files: `file` is the exact name, or `suffix` the end of a name starting
