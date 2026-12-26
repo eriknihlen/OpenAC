@@ -1171,9 +1171,10 @@ impl AttachedWindow {
         };
         let feedback = ui.cursor_feedback();
         let dats = ui.dats().clone();
+        let appearance = ac_ui::cursor::CursorAppearance::from_display(&self.settings.display);
         let notices = self
             .cursor_art
-            .apply(event_loop, &self.window, &dats, feedback);
+            .apply(event_loop, &self.window, &dats, feedback, appearance);
         self.notices.extend(notices);
     }
 

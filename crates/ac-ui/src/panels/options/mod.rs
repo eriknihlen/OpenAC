@@ -476,9 +476,12 @@ impl RowHost for Host<'_> {
                 };
                 show(self.ui, &binding.widget, &value);
                 // The interface scale moves the slider under the pointer, so
-                // it settles (applies and saves) only when the drag ends.
-                let settled = key != OptionKey::Display(DisplayField::UiScale)
-                    || !slider_dragging(self.ui, &binding.widget);
+                // it applies and saves only when the drag ends. The cursor
+                // size shows at once and is saved when the drag ends.
+                let settled = !matches!(
+                    key,
+                    OptionKey::Display(DisplayField::UiScale | DisplayField::CursorSize)
+                ) || !slider_dragging(self.ui, &binding.widget);
                 if let Some(section) = self.live.write(key, &value) {
                     emit(
                         self.ui,
@@ -1819,7 +1822,9 @@ impl PanelController for OptionsWindowController {
                 Some(OptionKey::Chat(ChatField::DefaultOpacity | ChatField::ActiveOpacity)) => {
                     Some(Section::Chat)
                 }
-                Some(OptionKey::Display(DisplayField::UiScale)) => Some(Section::Display),
+                Some(OptionKey::Display(DisplayField::UiScale | DisplayField::CursorSize)) => {
+                    Some(Section::Display)
+                }
                 _ => None,
             };
             if let Some(section) = section {

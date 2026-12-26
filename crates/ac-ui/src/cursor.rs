@@ -6,6 +6,7 @@
 //! cursor; this module only decides.
 
 use ac_core::combat::CombatMode;
+use ac_host::settings::CursorColor;
 
 use crate::element_info::CursorMedia;
 use crate::event::DragAcceptance;
@@ -547,4 +548,133 @@ pub fn resolve_global_cursor(
         hotspot_x: spec.hotspot_x,
         hotspot_y: spec.hotspot_y,
     })
+}
+
+/// How the window cursor is drawn: the game's own art, or the player's
+/// chosen size and colour (Options, Configuration, Interface).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorAppearance {
+    /// Size, percent of the game's own cursor art (100 keeps its size).
+    pub size_percent: i32,
+    /// Colour; [`CursorColor::Default`] keeps the game's own cursor art.
+    pub color: CursorColor,
+}
+
+impl Default for CursorAppearance {
+    fn default() -> Self {
+        Self {
+            size_percent: ac_host::settings::CURSOR_SIZE_DEFAULT_PERCENT,
+            color: CursorColor::Default,
+        }
+    }
+}
+
+impl CursorAppearance {
+    /// The appearance `display` asks for.
+    #[must_use]
+    pub fn from_display(display: &ac_host::settings::DisplaySettings) -> Self {
+        Self {
+            size_percent: display.cursor_size_percent,
+            color: display.cursor_color,
+        }
+    }
+}
+
+/// A cursor image ready for the window: RGBA pixels, their size and the hot
+/// spot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorImage {
+    /// RGBA pixels, `width * height` of them.
+    pub rgba: Vec<u8>,
+    /// Width, pixels.
+    pub width: u32,
+    /// Height, pixels.
+    pub height: u32,
+    /// Hot spot x, pixels.
+    pub hotspot_x: i32,
+    /// Hot spot y, pixels.
+    pub hotspot_y: i32,
+}
+
+/// Prepare decoded cursor `rgba` (a `width` x `height` surface with its hot
+/// spot) as `appearance` draws it: the retail key colour is knocked out,
+/// the visible pixels take shades of the chosen colour (unless
+/// [`CursorColor::Default`]), and the image and its hot spot scale to the
+/// chosen size with whole pixels repeated (nearest neighbour). `None` when
+/// the pixels do not match the size.
+#[must_use]
+pub fn prepare_cursor(
+    mut rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    hotspot_x: i32,
+    hotspot_y: i32,
+    appearance: CursorAppearance,
+) -> Option<CursorImage> {
+    let pixels = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?;
+    if width == 0 || height == 0 || rgba.len() != pixels.checked_mul(4)? {
+        return None;
+    }
+    knock_out_key_color(&mut rgba);
+    if let Some(rgb) = appearance.color.rgb() {
+        for pixel in rgba.chunks_exact_mut(4) {
+            if pixel[3] != 0 {
+                let shade = tint([pixel[0], pixel[1], pixel[2]], rgb);
+                pixel[..3].copy_from_slice(&shade);
+            }
+        }
+    }
+    let percent = ac_host::settings::cursor_size_percent(appearance.size_percent);
+    let (rgba, new_width, new_height) = if percent == 100 {
+        (rgba, width, height)
+    } else {
+        let scale = u64::try_from(percent).ok()?;
+        let scaled = |size: u32| -> Option<u32> {
+            let size = (u64::from(size) * scale + 50) / 100;
+            u32::try_from(size.max(1)).ok()
+        };
+        let new_width = scaled(width)?;
+        let new_height = scaled(height)?;
+        let count = usize::try_from(new_width)
+            .ok()?
+            .checked_mul(usize::try_from(new_height).ok()?)?;
+        let mut out = Vec::with_capacity(count.checked_mul(4)?);
+        for y in 0..new_height {
+            let source_y = u64::from(y) * u64::from(height) / u64::from(new_height);
+            for x in 0..new_width {
+                let source_x = u64::from(x) * u64::from(width) / u64::from(new_width);
+                let at = usize::try_from(source_y * u64::from(width) + source_x).ok()? * 4;
+                out.extend_from_slice(&rgba[at..at + 4]);
+            }
+        }
+        (out, new_width, new_height)
+    };
+    Some(CursorImage {
+        rgba,
+        width: new_width,
+        height: new_height,
+        hotspot_x: scaled_hotspot(hotspot_x, width, new_width),
+        hotspot_y: scaled_hotspot(hotspot_y, height, new_height),
+    })
+}
+
+/// `pixel` as a shade of `color`, as bright as its strongest channel makes
+/// it and half again. Black stays black, so the outline, the bright edge
+/// over an object and the crossed-out target all still show; the lift keeps
+/// the arrow's darker body easy to find.
+fn tint(pixel: [u8; 3], color: [u8; 3]) -> [u8; 3] {
+    let strongest = u16::from(pixel.into_iter().max().unwrap_or(0));
+    let brightness = (strongest * 3 / 2).min(255);
+    color.map(|channel| u8::try_from(u16::from(channel) * brightness / 255).unwrap_or(u8::MAX))
+}
+
+fn scaled_hotspot(value: i32, from: u32, to: u32) -> i32 {
+    if from == 0 || to == 0 {
+        return 0;
+    }
+    let scaled = (i64::from(value.max(0)) * i64::from(to) + i64::from(from) / 2) / i64::from(from);
+    let max = i32::try_from(to - 1).unwrap_or(i32::MAX);
+    i32::try_from(scaled).unwrap_or(i32::MAX).clamp(0, max)
 }

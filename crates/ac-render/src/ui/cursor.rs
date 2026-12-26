@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use ac_dat::DatCollection;
 use ac_dat::objects::{Palette, RenderSurface};
 use ac_ui::cursor::{
-    CursorFeedback, CursorLayer, GlobalCursorKind, knock_out_key_color, plan_application,
-    resolve_global_cursor,
+    CursorAppearance, CursorFeedback, CursorLayer, GlobalCursorKind, plan_application,
+    prepare_cursor, resolve_global_cursor,
 };
 use ac_ui::element_info::CursorMedia;
 use winit::event_loop::ActiveEventLoop;
@@ -31,6 +31,7 @@ pub struct CursorManager {
     customs: HashMap<CursorMedia, Option<CustomCursor>>,
     reported: HashSet<GlobalCursorKind>,
     shown: Option<Shown>,
+    appearance: CursorAppearance,
 }
 
 impl CursorManager {
@@ -40,16 +41,24 @@ impl CursorManager {
         Self::default()
     }
 
-    /// Show `feedback` on `window`, changing only the layers that changed.
-    /// Returns a line for the log the first time a global cursor falls
-    /// back to the system one.
+    /// Show `feedback` on `window` as `appearance` draws it, changing only
+    /// the layers that changed and rebuilding the custom cursors when the
+    /// size or colour changed. Returns a line for the log the first time a
+    /// global cursor falls back to the system one.
     pub fn apply(
         &mut self,
         event_loop: &ActiveEventLoop,
         window: &Window,
         dats: &DatCollection,
         feedback: CursorFeedback,
+        appearance: CursorAppearance,
     ) -> Vec<String> {
+        if appearance != self.appearance {
+            self.appearance = appearance;
+            self.customs.clear();
+            self.shown = None;
+            self.previous = None;
+        }
         let mut notices = Vec::new();
         for layer in plan_application(self.previous, feedback.global, feedback.cursor) {
             let custom = match (layer, feedback.cursor) {
@@ -111,16 +120,19 @@ impl CursorManager {
         dats: &DatCollection,
         media: CursorMedia,
     ) -> Option<CustomCursor> {
+        let appearance = self.appearance;
         self.customs
             .entry(media)
             .or_insert_with(|| {
                 let (rgba, w, h) = cursor_image(dats, media.file)?;
+                let image =
+                    prepare_cursor(rgba, w, h, media.hotspot_x, media.hotspot_y, appearance)?;
                 let source = CustomCursor::from_rgba(
-                    rgba,
-                    u16::try_from(w).ok()?,
-                    u16::try_from(h).ok()?,
-                    u16::try_from(media.hotspot_x.clamp(0, w as i32 - 1)).ok()?,
-                    u16::try_from(media.hotspot_y.clamp(0, h as i32 - 1)).ok()?,
+                    image.rgba,
+                    u16::try_from(image.width).ok()?,
+                    u16::try_from(image.height).ok()?,
+                    u16::try_from(image.hotspot_x).ok()?,
+                    u16::try_from(image.hotspot_y).ok()?,
                 )
                 .ok()?;
                 Some(event_loop.create_custom_cursor(source))
@@ -129,7 +141,7 @@ impl CursorManager {
     }
 }
 
-/// Cursor art `file` as RGBA with its key colour knocked out.
+/// Cursor art `file` decoded to RGBA, the retail key colour still in it.
 fn cursor_image(dats: &DatCollection, file: u32) -> Option<(Vec<u8>, u32, u32)> {
     let rs = dats.get::<RenderSurface>(file).ok()??;
     let palette = if rs.default_palette_id == 0 {
@@ -137,7 +149,7 @@ fn cursor_image(dats: &DatCollection, file: u32) -> Option<(Vec<u8>, u32, u32)> 
     } else {
         dats.get::<Palette>(rs.default_palette_id).ok().flatten()
     };
-    let mut decoded = ac_dat::texture::decode(
+    let decoded = ac_dat::texture::decode(
         &rs,
         palette.as_ref(),
         ac_dat::texture::DecodeOptions::default(),
@@ -146,7 +158,6 @@ fn cursor_image(dats: &DatCollection, file: u32) -> Option<(Vec<u8>, u32, u32)> 
     if decoded.width == 0 || decoded.height == 0 || decoded.rgba.is_empty() {
         return None;
     }
-    knock_out_key_color(&mut decoded.rgba);
     Some((decoded.rgba, decoded.width, decoded.height))
 }
 
