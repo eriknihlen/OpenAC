@@ -12,10 +12,11 @@ mod common;
 use std::collections::HashMap;
 
 use ac_core::combat::CombatMode;
+use ac_host::settings::CursorColor;
 use ac_ui::cursor::{
-    CURSOR_ENUM_TABLE, CursorFacts, CursorFeedbackController, CursorFeedbackKind, CursorLayer,
-    CursorSnapshot, CursorTargetMode, GlobalCursorKind, global_cursor, knock_out_key_color,
-    plan_application, window_control_cursor,
+    CURSOR_ENUM_TABLE, CursorAppearance, CursorFacts, CursorFeedbackController, CursorFeedbackKind,
+    CursorLayer, CursorSnapshot, CursorTargetMode, GlobalCursorKind, global_cursor,
+    knock_out_key_color, plan_application, prepare_cursor, window_control_cursor,
 };
 use ac_ui::element_info::CursorMedia;
 use ac_ui::event::{DragAcceptance, MouseButton};
@@ -690,6 +691,173 @@ fn art_with_real_alpha_is_left_alone() {
     let mut rgba = [255, 255, 255, 255, 255, 255, 255, 0];
     knock_out_key_color(&mut rgba);
     assert_eq!(rgba[3], 255);
+}
+
+#[test]
+fn the_default_cursor_appearance_keeps_the_retail_art_and_its_size() {
+    let art = vec![
+        255, 255, 255, 255, // the key
+        10, 20, 30, 255, // opaque
+        40, 50, 60, 255, // opaque
+        70, 80, 90, 255, // opaque
+    ];
+    let image =
+        prepare_cursor(art.clone(), 2, 2, 1, 0, CursorAppearance::default()).expect("the image");
+    assert_eq!((image.width, image.height), (2, 2));
+    assert_eq!((image.hotspot_x, image.hotspot_y), (1, 0));
+    assert_eq!(image.rgba[3], 0, "the key colour becomes transparent");
+    assert_eq!(
+        &image.rgba[4..],
+        &art[4..],
+        "the other pixels are unchanged"
+    );
+    let display = ac_host::settings::DisplaySettings::default();
+    assert_eq!(
+        CursorAppearance::from_display(&display),
+        CursorAppearance::default()
+    );
+}
+
+#[test]
+fn the_cursor_scales_to_the_chosen_size_and_its_hot_spot_follows() {
+    let art = vec![
+        1, 2, 3, 255, 4, 5, 6, 255, // row 0
+        7, 8, 9, 255, 10, 11, 12, 255, // row 1
+    ];
+    let doubled = prepare_cursor(
+        art.clone(),
+        2,
+        2,
+        1,
+        1,
+        CursorAppearance {
+            size_percent: 200,
+            color: CursorColor::Default,
+        },
+    )
+    .expect("the scaled image");
+    assert_eq!((doubled.width, doubled.height), (4, 4));
+    assert_eq!((doubled.hotspot_x, doubled.hotspot_y), (2, 2));
+    let pixel = |image: &ac_ui::cursor::CursorImage, x: usize, y: usize| {
+        let at = (y * image.width as usize + x) * 4;
+        image.rgba[at..at + 4].to_vec()
+    };
+    assert_eq!(pixel(&doubled, 0, 0), [1, 2, 3, 255]);
+    assert_eq!(pixel(&doubled, 1, 0), [1, 2, 3, 255]);
+    assert_eq!(pixel(&doubled, 2, 0), [4, 5, 6, 255]);
+    assert_eq!(pixel(&doubled, 3, 0), [4, 5, 6, 255]);
+    assert_eq!(pixel(&doubled, 0, 1), [1, 2, 3, 255]);
+    assert_eq!(pixel(&doubled, 0, 2), [7, 8, 9, 255]);
+    assert_eq!(pixel(&doubled, 3, 3), [10, 11, 12, 255]);
+
+    // The size snaps to the offered 25% steps and stays within 100..=300.
+    let rounded = prepare_cursor(
+        art.clone(),
+        2,
+        2,
+        0,
+        0,
+        CursorAppearance {
+            size_percent: 138,
+            color: CursorColor::Default,
+        },
+    )
+    .expect("the rounded image");
+    assert_eq!((rounded.width, rounded.height), (3, 3));
+    let huge = prepare_cursor(
+        art.clone(),
+        2,
+        2,
+        0,
+        0,
+        CursorAppearance {
+            size_percent: 1000,
+            color: CursorColor::Default,
+        },
+    )
+    .expect("the capped image");
+    assert_eq!((huge.width, huge.height), (6, 6));
+    let tiny = prepare_cursor(
+        art,
+        2,
+        2,
+        0,
+        0,
+        CursorAppearance {
+            size_percent: 10,
+            color: CursorColor::Default,
+        },
+    )
+    .expect("the floored image");
+    assert_eq!((tiny.width, tiny.height), (2, 2));
+}
+
+#[test]
+fn the_chosen_colour_recolours_visible_pixels_and_keeps_alpha() {
+    let art = vec![
+        255, 255, 255, 255, // the key
+        10, 20, 30, 255, // opaque
+        40, 50, 60, 255, // opaque
+        7, 8, 9, 255, // opaque
+    ];
+    let yellow = prepare_cursor(
+        art,
+        2,
+        2,
+        0,
+        0,
+        CursorAppearance {
+            size_percent: 100,
+            color: CursorColor::Yellow,
+        },
+    )
+    .expect("the coloured image");
+    assert_eq!(
+        yellow.rgba,
+        vec![
+            255, 255, 255, 0, // the key stays transparent
+            255, 255, 0, 255, // the shape turns yellow
+            255, 255, 0, 255, 255, 255, 0, 255,
+        ]
+    );
+
+    // Art that already carries transparency keeps its alpha; the visible
+    // pixels take the colour.
+    let art = vec![
+        255, 255, 255, 255, // visible (the key rule leaves real alpha alone)
+        10, 20, 30, 255, // opaque
+        40, 50, 60, 128, // half transparent
+        7, 8, 9, 0, // invisible
+    ];
+    let cyan = prepare_cursor(
+        art,
+        2,
+        2,
+        0,
+        0,
+        CursorAppearance {
+            size_percent: 100,
+            color: CursorColor::Cyan,
+        },
+    )
+    .expect("the coloured image");
+    assert_eq!(
+        cyan.rgba,
+        vec![
+            0, 255, 255, 255, // visible
+            0, 255, 255, 255, // opaque
+            0, 255, 255, 128, // alpha kept
+            7, 8, 9, 0, // invisible pixels stay as they were
+        ]
+    );
+}
+
+#[test]
+fn prepare_cursor_refuses_pixels_that_do_not_match_the_size() {
+    let appearance = CursorAppearance::default();
+    assert_eq!(prepare_cursor(vec![0; 4], 2, 2, 0, 0, appearance), None);
+    assert_eq!(prepare_cursor(vec![], 0, 0, 0, 0, appearance), None);
+    assert!(prepare_cursor(vec![0; 16], 2, 2, 0, 0, appearance).is_some());
 }
 
 mod real_dats {

@@ -75,6 +75,96 @@ pub fn ui_scale_percent(percent: i32) -> i32 {
     (UI_SCALE_MIN_PERCENT + steps * UI_SCALE_STEP_PERCENT).min(UI_SCALE_MAX_PERCENT)
 }
 
+/// The smallest cursor size, percent: the game's own size.
+pub const CURSOR_SIZE_MIN_PERCENT: i32 = 100;
+/// The largest cursor size, percent.
+pub const CURSOR_SIZE_MAX_PERCENT: i32 = 300;
+/// The cursor size's step, percent.
+pub const CURSOR_SIZE_STEP_PERCENT: i32 = 25;
+/// The cursor size by default: the game's own pixels.
+pub const CURSOR_SIZE_DEFAULT_PERCENT: i32 = 100;
+
+/// `percent` as a cursor size the options offer: within
+/// [`CURSOR_SIZE_MIN_PERCENT`] to [`CURSOR_SIZE_MAX_PERCENT`], on the
+/// nearest [`CURSOR_SIZE_STEP_PERCENT`] step (a half step rounds up).
+#[must_use]
+pub fn cursor_size_percent(percent: i32) -> i32 {
+    let clamped = percent.clamp(CURSOR_SIZE_MIN_PERCENT, CURSOR_SIZE_MAX_PERCENT);
+    let steps = (clamped - CURSOR_SIZE_MIN_PERCENT + CURSOR_SIZE_STEP_PERCENT / 2)
+        / CURSOR_SIZE_STEP_PERCENT;
+    (CURSOR_SIZE_MIN_PERCENT + steps * CURSOR_SIZE_STEP_PERCENT).min(CURSOR_SIZE_MAX_PERCENT)
+}
+
+/// The colour of a custom cursor. Every colour but [`Self::Default`] draws
+/// the game's cursor shape in that solid colour so it stands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorColor {
+    /// The game's own cursor art, unchanged.
+    Default,
+    /// Solid white.
+    White,
+    /// Solid yellow.
+    Yellow,
+    /// Solid green.
+    Green,
+    /// Solid cyan.
+    Cyan,
+    /// Solid magenta.
+    Magenta,
+    /// Solid red.
+    Red,
+}
+
+const CURSOR_COLOR_NAMES: [(&str, CursorColor); 7] = [
+    ("Default", CursorColor::Default),
+    ("White", CursorColor::White),
+    ("Yellow", CursorColor::Yellow),
+    ("Green", CursorColor::Green),
+    ("Cyan", CursorColor::Cyan),
+    ("Magenta", CursorColor::Magenta),
+    ("Red", CursorColor::Red),
+];
+
+impl CursorColor {
+    /// The name the settings file and the options menu use.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::White => "White",
+            Self::Yellow => "Yellow",
+            Self::Green => "Green",
+            Self::Cyan => "Cyan",
+            Self::Magenta => "Magenta",
+            Self::Red => "Red",
+        }
+    }
+
+    /// The colour named `name` (any case), or `None` when there is none.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        CURSOR_COLOR_NAMES
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+            .map(|(_, color)| *color)
+    }
+
+    /// The opaque RGB each visible pixel is drawn in; `None` for
+    /// [`Self::Default`], which keeps the retail art.
+    #[must_use]
+    pub const fn rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::Default => None,
+            Self::White => Some([255, 255, 255]),
+            Self::Yellow => Some([255, 255, 0]),
+            Self::Green => Some([0, 255, 0]),
+            Self::Cyan => Some([0, 255, 255]),
+            Self::Magenta => Some([255, 0, 255]),
+            Self::Red => Some([255, 0, 0]),
+        }
+    }
+}
+
 /// How far particles are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParticleRange {
@@ -144,6 +234,12 @@ pub struct DisplaySettings {
     /// ([`UI_SCALE_MIN_PERCENT`] to [`UI_SCALE_MAX_PERCENT`] in steps of
     /// [`UI_SCALE_STEP_PERCENT`]; 100 is one interface unit a pixel).
     pub ui_scale_percent: i32,
+    /// How large the mouse cursor is drawn, percent of the game's own cursor
+    /// art ([`CURSOR_SIZE_MIN_PERCENT`] to [`CURSOR_SIZE_MAX_PERCENT`] in
+    /// steps of [`CURSOR_SIZE_STEP_PERCENT`]; 100 is the authored size).
+    pub cursor_size_percent: i32,
+    /// The cursor's colour ([`CursorColor::Default`] keeps the game's art).
+    pub cursor_color: CursorColor,
     /// The render-pack selection, kept as read (`None`: the retail pack).
     pub render_pack: Option<Node>,
 }
@@ -175,6 +271,8 @@ impl Default for DisplaySettings {
             ui_only: false,
             ui_only_when_unfocused: false,
             ui_scale_percent: UI_SCALE_DEFAULT_PERCENT,
+            cursor_size_percent: CURSOR_SIZE_DEFAULT_PERCENT,
+            cursor_color: CursorColor::Default,
             render_pack: None,
         }
     }
@@ -649,6 +747,12 @@ fn read_display(d: &[Member], version: i32) -> Result<DisplaySettings, Unreadabl
         ui_only: read_bool(d, "uiOnly", def.ui_only),
         ui_only_when_unfocused: read_bool(d, "uiOnlyWhenUnfocused", def.ui_only_when_unfocused),
         ui_scale_percent: ui_scale_percent(read_int(d, "uiScalePercent", def.ui_scale_percent)?),
+        cursor_size_percent: cursor_size_percent(read_int(
+            d,
+            "cursorSizePercent",
+            def.cursor_size_percent,
+        )?),
+        cursor_color: read_enum(d, "cursorColor", &CURSOR_COLOR_NAMES, def.cursor_color),
         render_pack: member(d, "renderPack")
             .filter(|n| !is_retail_pack(n))
             .cloned(),
@@ -711,12 +815,17 @@ fn display_object(d: &DisplaySettings) -> String {
             out
         },
     );
-    let fields: [(&str, String); 25] = [
+    let fields: [(&str, String); 27] = [
         ("automaticDegrades", boolean(d.automatic_degrades)),
         (
             "buildingDetailTextures",
             boolean(d.building_detail_textures),
         ),
+        (
+            "cursorColor",
+            string(name_of(&CURSOR_COLOR_NAMES, &d.cursor_color)),
+        ),
+        ("cursorSizePercent", d.cursor_size_percent.to_string()),
         ("degradeDistance", float(d.degrade_distance)),
         (
             "environmentTextureDetail",
@@ -895,6 +1004,8 @@ mod tests {
             ui_only: true,
             ui_only_when_unfocused: true,
             ui_scale_percent: 230,
+            cursor_size_percent: 200,
+            cursor_color: CursorColor::Cyan,
             render_pack: None,
         };
         t.store().save_display(&original).unwrap();
@@ -964,6 +1075,81 @@ mod tests {
         assert_eq!(ui_scale_percent(100), 100);
         assert_eq!(ui_scale_percent(i32::MAX), 300);
         assert_eq!(ui_scale_percent(i32::MIN), 50);
+    }
+
+    #[test]
+    fn the_cursor_defaults_to_the_retail_art_and_round_trips() {
+        let t = Temp::new("cursor");
+        let def = DisplaySettings::default();
+        assert_eq!(def.cursor_size_percent, 100);
+        assert_eq!(def.cursor_color, CursorColor::Default);
+        let styled = DisplaySettings {
+            cursor_size_percent: 200,
+            cursor_color: CursorColor::Yellow,
+            ..DisplaySettings::default()
+        };
+        t.store().save_display(&styled).unwrap();
+        let text = std::fs::read_to_string(&t.0).unwrap();
+        assert!(text.contains("\"cursorSizePercent\": 200"), "{text}");
+        assert!(text.contains("\"cursorColor\": \"Yellow\""), "{text}");
+        assert_eq!(t.store().load_display().0, styled);
+    }
+
+    #[test]
+    fn a_stored_cursor_size_off_the_steps_reads_as_the_nearest_offered_one() {
+        let t = Temp::new("cursor-range");
+        for (stored, read) in [
+            (10, 100),
+            (112, 100),
+            (113, 125),
+            (137, 125),
+            (138, 150),
+            (163, 175),
+            (287, 275),
+            (288, 300),
+            (1000, 300),
+            (-5, 100),
+        ] {
+            t.write(&format!(
+                r#"{{ "version": 4, "display": {{ "cursorSizePercent": {stored} }} }}"#
+            ));
+            assert_eq!(
+                t.store().load_display().0.cursor_size_percent,
+                read,
+                "{stored}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cursor_size_steps_are_twenty_five_percent_from_one_hundred_to_three_hundred() {
+        let mut offered: Vec<i32> = (0..=500).map(cursor_size_percent).collect();
+        offered.dedup();
+        assert_eq!(offered, (100..=300).step_by(25).collect::<Vec<_>>());
+        assert_eq!(cursor_size_percent(100), 100);
+        assert_eq!(cursor_size_percent(i32::MAX), 300);
+        assert_eq!(cursor_size_percent(i32::MIN), 100);
+    }
+
+    #[test]
+    fn a_stored_cursor_color_reads_any_case_and_an_unknown_one_is_the_default() {
+        let t = Temp::new("cursor-color");
+        for (stored, read) in [
+            ("yellow", CursorColor::Yellow),
+            ("CYAN", CursorColor::Cyan),
+            ("magenta", CursorColor::Magenta),
+            ("Retail", CursorColor::Default),
+            ("chartreuse", CursorColor::Default),
+        ] {
+            t.write(&format!(
+                r#"{{ "version": 4, "display": {{ "cursorColor": "{stored}" }} }}"#
+            ));
+            assert_eq!(t.store().load_display().0.cursor_color, read, "{stored}");
+        }
+        assert_eq!(CursorColor::from_name(" White "), Some(CursorColor::White));
+        assert_eq!(CursorColor::from_name("nope"), None);
+        assert_eq!(CursorColor::Default.rgb(), None);
+        assert_eq!(CursorColor::Yellow.rgb(), Some([255, 255, 0]));
     }
 
     #[test]

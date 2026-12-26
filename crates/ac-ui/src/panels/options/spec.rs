@@ -478,6 +478,57 @@ const fn mixer(field: MixerField) -> OptionKey {
 pub const MODERN_MOUSE_TURNING_LABEL: &str = "Modern Mouse Turning";
 /// The caption of its both-buttons-run option.
 pub const BOTH_MOUSE_BUTTONS_RUN_FORWARD_LABEL: &str = "Both Mouse Buttons Run Forward";
+/// The caption of the cursor size row.
+pub const CURSOR_SIZE_LABEL: &str = "Cursor Size";
+/// The caption of the cursor colour row.
+pub const CURSOR_COLOR_LABEL: &str = "Cursor Color";
+
+/// The colours the cursor may be drawn in: the game's own art, or its shape
+/// in one solid colour so it stands out.
+pub const CURSOR_COLOR_CHOICES: &[ExplicitChoice] = &[
+    ExplicitChoice {
+        id: "Default",
+        label: "Default",
+        enabled: true,
+        tooltip: "The game's own cursor art, unchanged.",
+    },
+    ExplicitChoice {
+        id: "White",
+        label: "White",
+        enabled: true,
+        tooltip: "Draws the cursor's shape in solid white.",
+    },
+    ExplicitChoice {
+        id: "Yellow",
+        label: "Yellow",
+        enabled: true,
+        tooltip: "Draws the cursor's shape in solid yellow.",
+    },
+    ExplicitChoice {
+        id: "Green",
+        label: "Green",
+        enabled: true,
+        tooltip: "Draws the cursor's shape in solid green.",
+    },
+    ExplicitChoice {
+        id: "Cyan",
+        label: "Cyan",
+        enabled: true,
+        tooltip: "Draws the cursor's shape in solid cyan.",
+    },
+    ExplicitChoice {
+        id: "Magenta",
+        label: "Magenta",
+        enabled: true,
+        tooltip: "Draws the cursor's shape in solid magenta.",
+    },
+    ExplicitChoice {
+        id: "Red",
+        label: "Red",
+        enabled: true,
+        tooltip: "Draws the cursor's shape in solid red.",
+    },
+];
 
 /// A row the settings make unavailable now: Use Mouse Turning while modern
 /// mouse turning is on (modern turning replaces it), and Both Mouse
@@ -837,6 +888,26 @@ pub fn config_rows() -> Vec<ConfigRow> {
             OptionKey::Chat(ChatField::FontSize),
             false,
         ),
+        ConfigRow::ExplicitSlider {
+            label: CURSOR_SIZE_LABEL,
+            min: f64::from(ac_host::settings::CURSOR_SIZE_MIN_PERCENT),
+            max: f64::from(ac_host::settings::CURSOR_SIZE_MAX_PERCENT),
+            step: f64::from(ac_host::settings::CURSOR_SIZE_STEP_PERCENT),
+            integer: true,
+            default: f64::from(def.cursor_size_percent),
+            target: display(DisplayField::CursorSize),
+            tooltip: "How large the mouse cursor is drawn, from the game's own size (100%) up to three times it (300%). The pointer's hot spot scales with it. A cursor the dats lack still falls back to the system cursor.",
+            dimmed_by_retail_mixer: false,
+            range_low: Some("100%"),
+            range_high: Some("300%"),
+            value_suffix: Some("%"),
+        },
+        ConfigRow::ExplicitMenu {
+            label: CURSOR_COLOR_LABEL,
+            choices: CURSOR_COLOR_CHOICES,
+            default: "Default",
+            target: display(DisplayField::CursorColor),
+        },
         Separator,
     ]
     .into_iter()
@@ -1165,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn the_configuration_page_has_40_option_rows_in_49_list_items() {
+    fn the_configuration_page_has_42_option_rows_in_54_list_items() {
         let all = config_rows();
         // The Graphics Enhancements section follows the game's rows.
         let enhancements = all
@@ -1174,9 +1245,9 @@ mod tests {
             .expect("the enhancements section");
         let rows = &all[..enhancements];
         // The 39, the UI scale row, the landscape detail textures row (the
-        // game has its caption but never offered it), and OpenAC's two
-        // modern mouse turning rows, last of the explicit toggles (they sit
-        // in the input section).
+        // game has its caption but never offered it), OpenAC's two modern
+        // mouse turning rows (in the input section) and its two cursor rows
+        // (size and colour, in the interface section).
         let modern: Vec<&str> = rows
             .iter()
             .filter_map(|r| match r {
@@ -1191,8 +1262,8 @@ mod tests {
                 BOTH_MOUSE_BUTTONS_RUN_FORWARD_LABEL
             ]
         );
-        assert_eq!(option_rows(rows), 39 + 1 + 1 + 2);
-        assert_eq!(rows.len(), 48 + 1 + 1 + 2);
+        assert_eq!(option_rows(rows), 39 + 1 + 1 + 2 + 2);
+        assert_eq!(rows.len(), 48 + 1 + 1 + 2 + 2);
         let headers = rows
             .iter()
             .filter(|r| matches!(r, ConfigRow::Header(_)))
@@ -1205,6 +1276,64 @@ mod tests {
         // A header, the quality menu, the 20 settings, a separator.
         assert_eq!(option_rows(&all[enhancements..]), 21);
         assert_eq!(all.len() - enhancements, 23);
+    }
+
+    #[test]
+    fn the_cursor_rows_start_at_the_retail_art_and_one_hundred_percent() {
+        let rows = config_rows();
+        let size = rows
+            .iter()
+            .find_map(|r| match r {
+                ConfigRow::ExplicitSlider {
+                    label,
+                    min,
+                    max,
+                    step,
+                    default,
+                    target,
+                    value_suffix,
+                    ..
+                } if *label == CURSOR_SIZE_LABEL => {
+                    Some((*min, *max, *step, *default, *target, *value_suffix))
+                }
+                _ => None,
+            })
+            .expect("the cursor size row");
+        assert_eq!(
+            size,
+            (
+                100.0,
+                300.0,
+                25.0,
+                100.0,
+                OptionKey::Display(DisplayField::CursorSize),
+                Some("%")
+            )
+        );
+        let color = rows
+            .iter()
+            .find_map(|r| match r {
+                ConfigRow::ExplicitMenu {
+                    label,
+                    choices,
+                    default,
+                    target,
+                } if *label == CURSOR_COLOR_LABEL => Some((*choices, *default, *target)),
+                _ => None,
+            })
+            .expect("the cursor colour row");
+        assert_eq!(color.0, CURSOR_COLOR_CHOICES);
+        assert_eq!(
+            (color.1, color.2),
+            ("Default", OptionKey::Display(DisplayField::CursorColor))
+        );
+        let ids: Vec<&str> = CURSOR_COLOR_CHOICES.iter().map(|c| c.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "Default", "White", "Yellow", "Green", "Cyan", "Magenta", "Red"
+            ]
+        );
     }
 
     #[test]

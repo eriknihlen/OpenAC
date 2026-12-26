@@ -60,6 +60,8 @@ pub enum DisplayField {
     Quality,
     PotatoMode,
     UiScale,
+    CursorSize,
+    CursorColor,
     UiOnly,
     UiOnlyWhenUnfocused,
     LandscapeTextureDetail,
@@ -259,6 +261,8 @@ impl LiveValues {
                     DisplayField::Quality => Text(quality_name(d.quality).to_owned()),
                     DisplayField::PotatoMode => Bool(d.potato_mode),
                     DisplayField::UiScale => Float(d.ui_scale_percent as f32),
+                    DisplayField::CursorSize => Float(d.cursor_size_percent as f32),
+                    DisplayField::CursorColor => Text(d.cursor_color.name().to_owned()),
                     DisplayField::UiOnly => Bool(d.ui_only),
                     DisplayField::UiOnlyWhenUnfocused => Bool(d.ui_only_when_unfocused),
                     DisplayField::LandscapeTextureDetail => Int(d.landscape_texture_detail),
@@ -364,6 +368,13 @@ impl LiveValues {
                     (DisplayField::PotatoMode, Bool(x)) => d.potato_mode = *x,
                     (DisplayField::UiScale, Float(x)) => {
                         d.ui_scale_percent = ac_host::settings::ui_scale_percent(x.round() as i32);
+                    }
+                    (DisplayField::CursorSize, Float(x)) => {
+                        d.cursor_size_percent =
+                            ac_host::settings::cursor_size_percent(x.round() as i32);
+                    }
+                    (DisplayField::CursorColor, Text(x)) => {
+                        d.cursor_color = ac_host::settings::CursorColor::from_name(x)?;
                     }
                     (DisplayField::UiOnly, Bool(x)) => d.ui_only = *x,
                     (DisplayField::UiOnlyWhenUnfocused, Bool(x)) => d.ui_only_when_unfocused = *x,
@@ -518,6 +529,14 @@ mod tests {
                 OptionValue::Bool(false),
             ),
             (
+                OptionKey::Display(DisplayField::CursorSize),
+                OptionValue::Float(175.0),
+            ),
+            (
+                OptionKey::Display(DisplayField::CursorColor),
+                OptionValue::Text("Yellow".into()),
+            ),
+            (
                 OptionKey::Chat(ChatField::Filter(2)),
                 OptionValue::Bits(0x1_0000_0000),
             ),
@@ -580,6 +599,20 @@ mod tests {
         let mut live = LiveValues::default();
         assert_eq!(
             live.write(OptionKey::Audio(AudioField::Sfx), &OptionValue::Bool(true)),
+            None
+        );
+        assert_eq!(
+            live.write(
+                OptionKey::Display(DisplayField::CursorColor),
+                &OptionValue::Text("chartreuse".into())
+            ),
+            None
+        );
+        assert_eq!(
+            live.write(
+                OptionKey::Display(DisplayField::CursorSize),
+                &OptionValue::Text("200".into())
+            ),
             None
         );
         assert_eq!(live, LiveValues::default());

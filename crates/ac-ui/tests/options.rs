@@ -269,14 +269,15 @@ fn binding_builds_every_page_and_shows_gameplay() {
     assert_eq!(b.c.page(OptionsPage::Character).len(), 50);
     assert_eq!(b.c.page(OptionsPage::Chat).len(), 7);
     // The game's 39, the UI Scale row, the landscape detail textures row,
-    // the Graphics Enhancements section's 21 and the two modern mouse
-    // turning rows in the input section.
-    assert_eq!(b.c.page(OptionsPage::Configuration).len(), 64);
-    // 6 headers, 50 toggles, 6 separators; 6 + 40 + 6 (the game's 36, the
-    // UI Scale row, the landscape detail textures row and the two modern
-    // mouse turning rows) and 1 + 21 + 1; 1 + 2 + 1 + 5 x 3.
+    // the Graphics Enhancements section's 21, the two modern mouse turning
+    // rows in the input section and the two cursor rows in the interface
+    // section.
+    assert_eq!(b.c.page(OptionsPage::Configuration).len(), 66);
+    // 6 headers, 50 toggles, 6 separators; 6 + 42 + 6 (the game's 36, the
+    // UI Scale row, the landscape detail textures row, the two modern mouse
+    // turning rows and the two cursor rows) and 1 + 21 + 1; 1 + 2 + 1 + 5 x 3.
     assert_eq!(list_rows(&b, options::CHARACTER_LIST_ID).len(), 62);
-    assert_eq!(list_rows(&b, options::CONFIG_LIST_ID).len(), 75);
+    assert_eq!(list_rows(&b, options::CONFIG_LIST_ID).len(), 77);
     assert_eq!(list_rows(&b, options::CHAT_LIST_ID).len(), 19);
     let notices = b.c.take_notices();
     assert!(notices.is_empty(), "{notices:?}");
@@ -622,8 +623,9 @@ fn the_vsync_and_resolution_rows_write_the_display_section() {
             menus.push(m);
         }
     }
-    // The game's nine, then the atmospheric quality and the shadow filter.
-    assert_eq!(menus.len(), 11);
+    // The game's nine, then OpenAC's cursor colour, atmospheric quality
+    // and shadow filter.
+    assert_eq!(menus.len(), 12);
     let resolution = menus[1];
     let items: Vec<String> =
         b.ui.widget::<Menu>(resolution)
@@ -809,6 +811,69 @@ fn the_ui_scale_row_follows_potato_mode_and_shows_its_percent() {
             section: Section::Display,
             persist: true
         })]
+    );
+}
+
+#[test]
+#[ignore = "needs the retail dat files"]
+fn the_cursor_rows_write_the_display_section() {
+    let c = content();
+    let mut b = bind_with(&c, live());
+    b.c.show_page(&mut b.ui, OptionsPage::Configuration);
+    pump(&mut b);
+    let rows = list_rows(&b, options::CONFIG_LIST_ID);
+    let size = rows
+        .iter()
+        .find_map(|row| {
+            let caption = b.ui.find_descendant(*row, 0x1000_021B)?;
+            text_of(&b.ui, caption)
+                .starts_with("Cursor Size")
+                .then_some(*row)
+        })
+        .expect("the cursor size row");
+    let caption = b.ui.find_descendant(size, 0x1000_021B).unwrap();
+    assert_eq!(text_of(&b.ui, caption), "Cursor Size (100%)");
+    let slider = b.ui.find_descendant(size, 0x1000_021C).unwrap();
+    // 100..300 in steps of 25: 0.41 of the way is 182, snapping to 175.
+    let out = send(&mut b, slider, ElementMessage::ScalarChanged(0.41));
+    assert_eq!(
+        out,
+        vec![Out::Opt(OptionsOutput::Changed {
+            section: Section::Display,
+            persist: true
+        })]
+    );
+    assert_eq!(b.c.live().settings.display.cursor_size_percent, 175);
+    assert_eq!(text_of(&b.ui, caption), "Cursor Size (175%)");
+    let color = rows
+        .iter()
+        .find_map(|row| {
+            let menu = b.ui.find_descendant(*row, 0x1000_0224)?;
+            let items: Vec<String> =
+                b.ui.widget::<Menu>(menu)?
+                    .items
+                    .iter()
+                    .map(|i| i.label.clone())
+                    .collect();
+            (items
+                == [
+                    "Default", "White", "Yellow", "Green", "Cyan", "Magenta", "Red",
+                ])
+            .then_some(menu)
+        })
+        .expect("the cursor color row");
+    assert_eq!(b.ui.widget::<Menu>(color).unwrap().button_label, "Default");
+    let out = send(&mut b, color, ElementMessage::MenuSelected(2));
+    assert_eq!(
+        out,
+        vec![Out::Opt(OptionsOutput::Changed {
+            section: Section::Display,
+            persist: true
+        })]
+    );
+    assert_eq!(
+        b.c.live().settings.display.cursor_color,
+        ac_host::settings::CursorColor::Yellow
     );
 }
 
