@@ -166,11 +166,27 @@ code, kbd, pre { font-family: var(--mono); font-size: 0.9em; }
     linear-gradient(180deg, var(--hero-base), var(--bg));
   border-bottom: 1px solid var(--line);
 
-  // A screenshot, when the config names one, under a shade that keeps the text readable.
+  // A screenshot, when the config names one, under a shade that keeps the
+  // text readable. It is a night scene, so the text is light in both themes;
+  // it is shifted so that the character stands beside the text.
   &[style*="--hero-image"] {
+    --text: #ece5d8;
+    --muted: #cfc6d6;
+    --accent: #e0aa48;
+    --accent-strong: #f0c06a;
+    --accent-ink: #1b1306;
+    --link: #f0c06a;
+    --surface: #1c1814;
+    --line: #4a4152;
+    color: var(--text);
     background:
-      linear-gradient(90deg, color-mix(in srgb, var(--bg) 92%, transparent) 0%, color-mix(in srgb, var(--bg) 55%, transparent) 60%, transparent),
-      var(--hero-image) center / cover no-repeat;
+      linear-gradient(90deg, rgba(12, 8, 24, 0.82) 0%, rgba(12, 8, 24, 0.6) 45%, rgba(12, 8, 24, 0) 75%),
+      var(--hero-image) 0 88% / 134% auto no-repeat #0c0818;
+    @media (max-width: 1000px) {
+      background:
+        linear-gradient(rgba(12, 8, 24, 0.68), rgba(12, 8, 24, 0.68)),
+        var(--hero-image) center / cover no-repeat;
+    }
   }
 }
 
@@ -200,7 +216,7 @@ code, kbd, pre { font-family: var(--mono); font-size: 0.9em; }
 .section-title + .cards { margin-top: 28px; }
 
 .cards { display: grid; gap: 16px; }
-.cards.four { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.cards.six { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
 .cards.three { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 
 .card {

@@ -4,11 +4,45 @@ on:
   push:
     branches: [main]
     paths-ignore:
+      # The README and the site: docs.yml builds the site. A test reads
+      # content/docs/launch-options.md, so that page is not listed, and a new
+      # guide runs CI until it is added here.
+      - 'README.md'
+      - 'zola.toml'
+      - 'data/**'
+      - 'sass/**'
+      - 'static/**'
+      - 'templates/**'
+      - 'content/_index.md'
+      - 'content/docs/_index.md'
+      - 'content/docs/ai-agent.md'
+      - 'content/docs/building-and-running.md'
+      - 'content/docs/getting-started.md'
+      - 'content/docs/plugin-development.md'
+      - 'content/docs/rust-client.md'
+      - 'content/docs/whats-new.md'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
   pull_request:
     branches: [main]
     paths-ignore:
+      # The README and the site: docs.yml builds the site. A test reads
+      # content/docs/launch-options.md, so that page is not listed, and a new
+      # guide runs CI until it is added here.
+      - 'README.md'
+      - 'zola.toml'
+      - 'data/**'
+      - 'sass/**'
+      - 'static/**'
+      - 'templates/**'
+      - 'content/_index.md'
+      - 'content/docs/_index.md'
+      - 'content/docs/ai-agent.md'
+      - 'content/docs/building-and-running.md'
+      - 'content/docs/getting-started.md'
+      - 'content/docs/plugin-development.md'
+      - 'content/docs/rust-client.md'
+      - 'content/docs/whats-new.md'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:

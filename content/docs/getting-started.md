@@ -62,6 +62,13 @@ The client speaks [ACEmulator](https://github.com/ACEmulator/ACE)'s protocol.
 Add your server and account in the launcher. A local ACE server works well for
 trying things out.
 
+## Let an AI play
+
+Once you can play yourself, you can also let an AI do it: Claude Code, or
+another AI program that speaks the Model Context Protocol, can start your
+characters and play them from what you tell it in plain words. It is off until
+you allow it. [Let an AI play](@/docs/ai-agent.md) shows how to set it up.
+
 ## What your computer needs
 
 - A GPU and driver with Direct3D 12 (Windows) or Vulkan (Windows or Linux).
@@ -70,6 +77,6 @@ trying things out.
 
 ## Problems?
 
-Ask in [Discord](https://discord.gg/mBWtvgmuF), or open an
+Ask in [Discord](https://discord.gg/C8cNvGq7Vd), or open an
 [issue](https://github.com/eriknihlen/OpenAC/issues) with your version, what
 you did, what happened, and a screenshot if you can.
