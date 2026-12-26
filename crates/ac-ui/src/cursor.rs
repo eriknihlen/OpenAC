@@ -598,7 +598,7 @@ pub struct CursorImage {
 
 /// Prepare decoded cursor `rgba` (a `width` x `height` surface with its hot
 /// spot) as `appearance` draws it: the retail key colour is knocked out,
-/// the visible shape takes the chosen colour (unless
+/// the visible pixels take shades of the chosen colour (unless
 /// [`CursorColor::Default`]), and the image and its hot spot scale to the
 /// chosen size with whole pixels repeated (nearest neighbour). `None` when
 /// the pixels do not match the size.
@@ -621,7 +621,8 @@ pub fn prepare_cursor(
     if let Some(rgb) = appearance.color.rgb() {
         for pixel in rgba.chunks_exact_mut(4) {
             if pixel[3] != 0 {
-                pixel[..3].copy_from_slice(&rgb);
+                let shade = tint([pixel[0], pixel[1], pixel[2]], rgb);
+                pixel[..3].copy_from_slice(&shade);
             }
         }
     }
@@ -657,6 +658,16 @@ pub fn prepare_cursor(
         hotspot_x: scaled_hotspot(hotspot_x, width, new_width),
         hotspot_y: scaled_hotspot(hotspot_y, height, new_height),
     })
+}
+
+/// `pixel` as a shade of `color`, as bright as its strongest channel makes
+/// it and half again. Black stays black, so the outline, the bright edge
+/// over an object and the crossed-out target all still show; the lift keeps
+/// the arrow's darker body easy to find.
+fn tint(pixel: [u8; 3], color: [u8; 3]) -> [u8; 3] {
+    let strongest = u16::from(pixel.into_iter().max().unwrap_or(0));
+    let brightness = (strongest * 3 / 2).min(255);
+    color.map(|channel| u8::try_from(u16::from(channel) * brightness / 255).unwrap_or(u8::MAX))
 }
 
 fn scaled_hotspot(value: i32, from: u32, to: u32) -> i32 {

@@ -793,12 +793,12 @@ fn the_cursor_scales_to_the_chosen_size_and_its_hot_spot_follows() {
 }
 
 #[test]
-fn the_chosen_colour_recolours_visible_pixels_and_keeps_alpha() {
+fn the_chosen_colour_shades_visible_pixels_and_keeps_alpha() {
     let art = vec![
         255, 255, 255, 255, // the key
-        10, 20, 30, 255, // opaque
-        40, 50, 60, 255, // opaque
-        7, 8, 9, 255, // opaque
+        0, 0, 0, 255, // the outline
+        20, 100, 40, 255, // the body
+        255, 160, 0, 255, // the bright edge
     ];
     let yellow = prepare_cursor(
         art,
@@ -816,8 +816,9 @@ fn the_chosen_colour_recolours_visible_pixels_and_keeps_alpha() {
         yellow.rgba,
         vec![
             255, 255, 255, 0, // the key stays transparent
-            255, 255, 0, 255, // the shape turns yellow
-            255, 255, 0, 255, 255, 255, 0, 255,
+            0, 0, 0, 255, // the outline stays black
+            150, 150, 0, 255, // the body: its strongest channel, half again
+            255, 255, 0, 255, // the edge is the full colour
         ]
     );
 
@@ -845,11 +846,36 @@ fn the_chosen_colour_recolours_visible_pixels_and_keeps_alpha() {
         cyan.rgba,
         vec![
             0, 255, 255, 255, // visible
-            0, 255, 255, 255, // opaque
-            0, 255, 255, 128, // alpha kept
+            0, 45, 45, 255, // opaque
+            0, 90, 90, 128, // alpha kept
             7, 8, 9, 0, // invisible pixels stay as they were
         ]
     );
+}
+
+#[test]
+fn a_coloured_cursor_keeps_its_shades_apart_in_every_colour() {
+    // Outline, body and bright edge: one flat colour would lose the edge
+    // that says the pointer is over something.
+    let art = vec![0, 0, 0, 255, 90, 70, 30, 255, 255, 160, 0, 255];
+    for color in [
+        CursorColor::White,
+        CursorColor::Yellow,
+        CursorColor::Green,
+        CursorColor::Cyan,
+        CursorColor::Magenta,
+        CursorColor::Red,
+    ] {
+        let appearance = CursorAppearance {
+            size_percent: 100,
+            color,
+        };
+        let image = prepare_cursor(art.clone(), 3, 1, 0, 0, appearance).expect("the image");
+        let strongest = |at: usize| image.rgba[at * 4..at * 4 + 3].iter().max().copied();
+        assert_eq!(strongest(0), Some(0), "{color:?}");
+        assert_eq!(strongest(1), Some(135), "{color:?}");
+        assert_eq!(image.rgba[8..11], color.rgb().unwrap(), "{color:?}");
+    }
 }
 
 #[test]

@@ -483,8 +483,8 @@ pub const CURSOR_SIZE_LABEL: &str = "Cursor Size";
 /// The caption of the cursor colour row.
 pub const CURSOR_COLOR_LABEL: &str = "Cursor Color";
 
-/// The colours the cursor may be drawn in: the game's own art, or its shape
-/// in one solid colour so it stands out.
+/// The colours the cursor may be drawn in: the game's own art, or that art in
+/// shades of one colour so it stands out.
 pub const CURSOR_COLOR_CHOICES: &[ExplicitChoice] = &[
     ExplicitChoice {
         id: "Default",
@@ -496,37 +496,37 @@ pub const CURSOR_COLOR_CHOICES: &[ExplicitChoice] = &[
         id: "White",
         label: "White",
         enabled: true,
-        tooltip: "Draws the cursor's shape in solid white.",
+        tooltip: "Draws the cursor in shades of white. The melee and magic cursors then no longer differ by colour.",
     },
     ExplicitChoice {
         id: "Yellow",
         label: "Yellow",
         enabled: true,
-        tooltip: "Draws the cursor's shape in solid yellow.",
+        tooltip: "Draws the cursor in shades of yellow. The melee and magic cursors then no longer differ by colour.",
     },
     ExplicitChoice {
         id: "Green",
         label: "Green",
         enabled: true,
-        tooltip: "Draws the cursor's shape in solid green.",
+        tooltip: "Draws the cursor in shades of green. The melee and magic cursors then no longer differ by colour.",
     },
     ExplicitChoice {
         id: "Cyan",
         label: "Cyan",
         enabled: true,
-        tooltip: "Draws the cursor's shape in solid cyan.",
+        tooltip: "Draws the cursor in shades of cyan. The melee and magic cursors then no longer differ by colour.",
     },
     ExplicitChoice {
         id: "Magenta",
         label: "Magenta",
         enabled: true,
-        tooltip: "Draws the cursor's shape in solid magenta.",
+        tooltip: "Draws the cursor in shades of magenta. The melee and magic cursors then no longer differ by colour.",
     },
     ExplicitChoice {
         id: "Red",
         label: "Red",
         enabled: true,
-        tooltip: "Draws the cursor's shape in solid red.",
+        tooltip: "Draws the cursor in shades of red. The melee and magic cursors then no longer differ by colour.",
     },
 ];
 

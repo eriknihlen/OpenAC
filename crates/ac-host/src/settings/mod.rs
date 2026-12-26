@@ -96,22 +96,22 @@ pub fn cursor_size_percent(percent: i32) -> i32 {
 }
 
 /// The colour of a custom cursor. Every colour but [`Self::Default`] draws
-/// the game's cursor shape in that solid colour so it stands out.
+/// the game's cursor art in shades of that colour so it stands out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorColor {
     /// The game's own cursor art, unchanged.
     Default,
-    /// Solid white.
+    /// Shades of white.
     White,
-    /// Solid yellow.
+    /// Shades of yellow.
     Yellow,
-    /// Solid green.
+    /// Shades of green.
     Green,
-    /// Solid cyan.
+    /// Shades of cyan.
     Cyan,
-    /// Solid magenta.
+    /// Shades of magenta.
     Magenta,
-    /// Solid red.
+    /// Shades of red.
     Red,
 }
 
@@ -149,7 +149,7 @@ impl CursorColor {
             .map(|(_, color)| *color)
     }
 
-    /// The opaque RGB each visible pixel is drawn in; `None` for
+    /// The RGB the cursor's brightest pixels are drawn in; `None` for
     /// [`Self::Default`], which keeps the retail art.
     #[must_use]
     pub const fn rgb(self) -> Option<[u8; 3]> {

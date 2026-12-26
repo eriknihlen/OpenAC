@@ -475,9 +475,9 @@ impl RowHost for Host<'_> {
                     _ => value.clone(),
                 };
                 show(self.ui, &binding.widget, &value);
-                // The interface scale and cursor size move the slider under
-                // the pointer (and the cursor previews live), so they settle
-                // (apply and save) only when the drag ends.
+                // The interface scale moves the slider under the pointer, so
+                // it applies and saves only when the drag ends. The cursor
+                // size shows at once and is saved when the drag ends.
                 let settled = !matches!(
                     key,
                     OptionKey::Display(DisplayField::UiScale | DisplayField::CursorSize)
