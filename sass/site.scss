@@ -200,7 +200,7 @@ code, kbd, pre { font-family: var(--mono); font-size: 0.9em; }
 .section-title + .cards { margin-top: 28px; }
 
 .cards { display: grid; gap: 16px; }
-.cards.four { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.cards.six { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
 .cards.three { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 
 .card {

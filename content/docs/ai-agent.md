@@ -1,6 +1,6 @@
 +++
 title = "Let an AI play"
-weight = 35
+weight = 15
 +++
 An AI on your computer, such as Claude Code, can use the OpenAC launcher and
 play in the game clients it starts: you tell it what you want in plain words,
@@ -27,6 +27,26 @@ play.
 
 The launcher must be running. Clients that already ran when you ticked the
 box must be restarted before the AI can play in them.
+
+## What to ask
+
+Plain words are enough; the AI finds the right actions. For example:
+
+- *What is my character carrying that a vendor would buy? Sell it.*
+- *Look at what is around me, and tell me which of it is dangerous.*
+- *Tell me when somebody sends me a tell, and what they said.*
+- *Which skill can I afford to raise? Tell me the price before you do it.*
+- *Start all the clients I have checked and tell me if one does not come up.*
+
+An AI thinks for a few seconds between actions, which is slow for a fight. If
+the MossTank plugin is installed, the AI can hand it the fighting, healing,
+buffing and looting, and decide what to do next itself; GoArrow does the same
+for travelling:
+
+- *Hunt here with MossTank until my pack is full, then stop.*
+- *Travel to Holtburg with GoArrow.*
+
+You install both from the launcher's plugin list.
 
 ## What it may do
 
@@ -68,6 +88,9 @@ window if you would rather not.
 ## Stop it
 
 - Tell the AI to stop: `stop` ends what the character is doing.
+- Type `/agent pause` in the game window's chat or at the console: the AI may
+  look and stop things, but do nothing else, until you type `/agent resume`.
+  A plugin it started, such as MossTank, goes on; stop that one yourself.
 - Press **Stop** or **Stop all** in the launcher. It also ends a restart the
   AI began, and the client stays down.
 - Untick **Allow AI agent**: the launcher ends every connection at once and

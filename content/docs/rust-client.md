@@ -32,6 +32,9 @@ fetches the client.
 - **The launcher** (`openac-launcher`) keeps your accounts and servers, starts
   sessions graphical or headless, installs plugins, and updates itself and the
   client.
+- **An AI can play.** An AI on your computer, such as Claude Code, can start
+  your clients and play in them through the launcher, once you allow it and
+  only as far as you allow. See [Let an AI play](@/docs/ai-agent.md).
 
 ## Plugin API versions
 

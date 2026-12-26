@@ -34,7 +34,7 @@ internal_level = "error"
 
 [extra]
 repo = "https://github.com/eriknihlen/OpenAC"
-discord = "https://discord.gg/mBWtvgmuF"
+discord = "https://discord.gg/C8cNvGq7Vd"
 # The latest release, read when the site is built.
 releases_api = "https://api.github.com/repos/eriknihlen/OpenAC/releases/latest"
 # A screenshot behind the homepage's first screen, a path under static/

@@ -13,7 +13,8 @@ aliases = ["docs/building-and-running.html"]
   engine (wasmtime) compiles, and on Linux the OpenSSL bindings run the C
   preprocessor over the system headers. On Windows install the Visual Studio
   Build Tools with "Desktop development with C++"; on Linux your
-  distribution's compiler.
+  distribution's compiler; on macOS the Xcode command-line tools
+  (`xcode-select --install`).
 - **Linux only:** `pkg-config` and the OpenSSL and ALSA development headers.
   On Debian or Ubuntu:
 
@@ -50,6 +51,9 @@ This builds every program into `target/release/`:
 | `openac-launcher` | the launcher window |
 | `actool` | inspects the game's data files (`actool dat info`, ...) |
 | `plugincheck` | checks and packs WebAssembly plugins |
+
+On macOS, `scripts/bundle-macos.sh` builds the launcher and the client into
+`OpenAC.app`.
 
 The project's gate is the check script, which CI runs on Windows and Linux:
 
