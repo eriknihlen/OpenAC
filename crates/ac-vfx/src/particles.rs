@@ -91,9 +91,9 @@ pub struct Particle {
     /// Third motion vector, resolved at birth.
     pub c: Vec3,
     /// System time at birth.
-    pub spawned_at: f32,
+    pub spawned_at: f64,
     /// The emitter's frozen time at birth.
-    pub frozen_time_at_spawn: f32,
+    pub frozen_time_at_spawn: f64,
     /// Life, seconds.
     pub lifetime: f32,
     /// Age, seconds.
@@ -157,11 +157,11 @@ pub struct ParticleEmitter {
     /// Fractional emissions owed by the per-second rate path.
     pub emitted_accumulator: f32,
     /// System time it started.
-    pub started_at: f32,
+    pub started_at: f64,
     /// System time of the last emission.
-    pub last_emit_time: f32,
+    pub last_emit_time: f64,
     /// Time spent degraded (infinite emitters freeze their particles' age).
-    pub frozen_time: f32,
+    pub frozen_time: f64,
     /// Anchor at the last emission.
     pub last_emit_offset: Vec3,
     /// Particles emitted in all.
@@ -320,7 +320,10 @@ pub struct ParticleSystem {
     tick_snapshot_version: Option<u64>,
     simulation_snapshot_rebuilds: usize,
     next_handle: EmitterHandle,
-    time: f32,
+    /// Double precision, as is every time taken from it: the sum runs for as
+    /// long as the session, and in single precision a pass of a few
+    /// milliseconds adds nothing to it after a day or two.
+    time: f64,
     active_particle_count: i32,
     last_tick_emitter_visit_count: usize,
     last_retail_view_emitter_visit_count: usize,
@@ -383,7 +386,7 @@ impl ParticleSystem {
 
     /// The shared clock, seconds.
     #[must_use]
-    pub fn time(&self) -> f32 {
+    pub fn time(&self) -> f64 {
         self.time
     }
 
@@ -689,7 +692,7 @@ impl ParticleSystem {
         if !(dt > 0.0 && dt.is_finite()) {
             return;
         }
-        self.time += dt;
+        self.time += f64::from(dt);
         self.active_particle_count = 0;
         self.last_tick_emitter_visit_count = 0;
 
@@ -722,7 +725,9 @@ impl ParticleSystem {
             let live = em.active_count;
             self.active_particle_count += live;
 
-            if em.desc.total_duration > 0.0 && (time - em.started_at) > em.desc.total_duration {
+            if em.desc.total_duration > 0.0
+                && (time - em.started_at) > f64::from(em.desc.total_duration)
+            {
                 em.finished = true;
             }
             if em.desc.total_particles > 0 && em.total_emitted >= em.desc.total_particles {
@@ -850,7 +855,7 @@ fn matches_unattached_scope(em: &ParticleEmitter, scope: UnattachedEmitterCellSc
     }
 }
 
-fn advance_emitter(em: &mut ParticleEmitter, time: f32, rng: &mut dyn RandomSource) {
+fn advance_emitter(em: &mut ParticleEmitter, time: f64, rng: &mut dyn RandomSource) {
     let desc = Arc::clone(&em.desc);
     let attach_local = desc.flags.contains(EmitterFlags::ATTACH_LOCAL);
     let anchor = em.anchor_pos;
@@ -858,7 +863,7 @@ fn advance_emitter(em: &mut ParticleEmitter, time: f32, rng: &mut dyn RandomSour
         if !p.alive {
             continue;
         }
-        p.age = time - p.spawned_at - (em.frozen_time - p.frozen_time_at_spawn);
+        p.age = (time - p.spawned_at - (em.frozen_time - p.frozen_time_at_spawn)) as f32;
         if p.lifetime <= 0.0 || p.age >= p.lifetime {
             p.alive = false;
             em.active_count -= 1;
@@ -872,7 +877,7 @@ fn advance_emitter(em: &mut ParticleEmitter, time: f32, rng: &mut dyn RandomSour
         p.color_argb = color32(alpha, desc.start_color_argb, desc.end_color_argb, t_life);
     }
 
-    if em.finished || time < em.started_at + desc.start_delay {
+    if em.finished || time < em.started_at + f64::from(desc.start_delay) {
         return;
     }
     while should_emit_particle(em, time) {
@@ -881,7 +886,7 @@ fn advance_emitter(em: &mut ParticleEmitter, time: f32, rng: &mut dyn RandomSour
         }
     }
     if desc.birthrate <= 0.0 && desc.emit_rate > 0.0 {
-        let dt = time - em.last_emit_time;
+        let dt = (time - em.last_emit_time) as f32;
         em.emitted_accumulator += dt * desc.emit_rate;
         em.last_emit_time = time;
         while em.emitted_accumulator >= 1.0 {
@@ -896,10 +901,10 @@ fn advance_emitter(em: &mut ParticleEmitter, time: f32, rng: &mut dyn RandomSour
 /// The degraded branch: an infinite emitter freezes (its particles stop
 /// ageing, nothing is emitted); a finite one ages and retires particles and
 /// records at most one due emission without making a drawable particle.
-fn advance_degraded_emitter(em: &mut ParticleEmitter, time: f32, dt: f32) {
+fn advance_degraded_emitter(em: &mut ParticleEmitter, time: f64, dt: f32) {
     let infinite = em.desc.total_particles == 0 && em.desc.total_duration == 0.0;
     if infinite {
-        em.frozen_time += dt;
+        em.frozen_time += f64::from(dt);
         if em.desc.birthrate <= 0.0 && em.desc.emit_rate > 0.0 {
             em.last_emit_time = time;
             em.emitted_accumulator = 0.0;
@@ -911,7 +916,7 @@ fn advance_degraded_emitter(em: &mut ParticleEmitter, time: f32, dt: f32) {
         if !p.alive {
             continue;
         }
-        p.age = time - p.spawned_at;
+        p.age = (time - p.spawned_at) as f32;
         if p.lifetime <= 0.0 || p.age >= p.lifetime {
             p.alive = false;
             em.active_count -= 1;
@@ -926,7 +931,7 @@ fn advance_degraded_emitter(em: &mut ParticleEmitter, time: f32, dt: f32) {
     }
 }
 
-fn should_emit_particle(em: &ParticleEmitter, time: f32) -> bool {
+fn should_emit_particle(em: &ParticleEmitter, time: f64) -> bool {
     let desc = &em.desc;
     if desc.total_particles > 0 && em.total_emitted >= desc.total_particles {
         return false;
@@ -938,7 +943,7 @@ fn should_emit_particle(em: &ParticleEmitter, time: f32) -> bool {
         return false;
     }
     match desc.emitter_kind {
-        EmitterKind::BirthratePerSec => (time - em.last_emit_time) > desc.birthrate,
+        EmitterKind::BirthratePerSec => (time - em.last_emit_time) > f64::from(desc.birthrate),
         EmitterKind::BirthratePerMeter => {
             em.anchor_pos.distance_squared(em.last_emit_offset) > desc.birthrate * desc.birthrate
         }
@@ -946,7 +951,7 @@ fn should_emit_particle(em: &ParticleEmitter, time: f32) -> bool {
     }
 }
 
-fn spawn_one(em: &mut ParticleEmitter, time: f32, rng: &mut dyn RandomSource) -> bool {
+fn spawn_one(em: &mut ParticleEmitter, time: f64, rng: &mut dyn RandomSource) -> bool {
     let Some(slot) = em.particles.iter().position(|p| !p.alive) else {
         return false;
     };
