@@ -1091,6 +1091,27 @@ fn birthrate_per_sec_emits_one_per_tick_when_interval_elapsed() {
 }
 
 #[test]
+fn a_pass_exactly_an_interval_after_the_last_emission_does_not_emit() {
+    let mut sys = make_system();
+    let desc = Arc::new(EmitterDesc {
+        emitter_kind: EmitterKind::BirthratePerSec,
+        birthrate: 0.1,
+        max_particles: 100,
+        lifespan: 100.0,
+        ..still(0x3200_0083, 100.0)
+    });
+    let handle = sys.spawn_emitter(desc, Vec3::ZERO, SpawnOptions::default());
+    // The interval must be exceeded, so every second pass emits.
+    let emitted: Vec<i32> = (0..10)
+        .map(|_| {
+            sys.tick(0.1);
+            sys.emitter(handle).unwrap().total_emitted
+        })
+        .collect();
+    assert_eq!(emitted, [0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
+}
+
+#[test]
 fn tick_walks_the_simulation_set_only_when_its_membership_moves() {
     let mut sys = make_system();
     let first = sys.spawn_emitter(
@@ -1159,10 +1180,16 @@ fn run_scenario(desc: EmitterDesc, anchor: Vec3, rotation: Quat, step: Vec3) -> 
             ..SpawnOptions::default()
         },
     );
+    // The readings of the clock the values were printed with, which summed in
+    // single precision: scenario C emits every 0.1 s, so the rounding of
+    // those sums decides which passes emit.
+    let mut clock = 0.0f32;
     for _ in 0..12 {
         anchor += step;
         sys.update_emitter_anchor(h, anchor, None);
-        sys.tick(0.1);
+        let next = clock + 0.1;
+        sys.tick(next - clock);
+        clock = next;
     }
     let rows = sys
         .live_particles()
@@ -1557,4 +1584,189 @@ fn oracle_per_metre_attached_spinning_parabola_on_a_moving_anchor() {
             ),
         ],
     );
+}
+
+// ── A session that has run for days ─────────────────────────────────────
+
+/// Hours the clock has run before the case starts.
+const HOURS: [f32; 4] = [0.0, 30.0, 70.0, 100.0];
+/// Lengths of one pass, seconds.
+const PASSES: [f32; 3] = [0.004, 0.008, 0.016];
+
+/// Seconds past the whole hour the case starts at. Single precision holds a
+/// whole hour exactly; after 100 hours it is off by this much here, so a
+/// time stored in it shows.
+const OFF_THE_HOUR: f32 = 0.015;
+
+/// Runs `check` on a system whose clock has run for each of [`HOURS`], for
+/// each length of a pass, and fails with every case that did not hold.
+fn after_hours(check: impl Fn(&mut ParticleSystem, f32) -> Result<(), String>) {
+    let mut failed = Vec::new();
+    for hours in HOURS {
+        for dt in PASSES {
+            let mut sys = make_system();
+            sys.tick(hours * 3600.0);
+            sys.tick(OFF_THE_HOUR);
+            if let Err(error) = check(&mut sys, dt) {
+                failed.push(format!("{hours} h, {:.0} ms: {error}", dt * 1000.0));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+}
+
+/// Passes until `done`, which must take `expected` seconds, up to three
+/// passes more.
+fn ends_after(
+    sys: &mut ParticleSystem,
+    dt: f32,
+    expected: f32,
+    done: impl Fn(&ParticleSystem) -> bool,
+) -> Result<(), String> {
+    let mut passes = 0u16;
+    while !done(sys) {
+        if f32::from(passes) * dt > expected * 3.0 {
+            return Err(format!("not over after {:.1} s", expected * 3.0));
+        }
+        sys.tick(dt);
+        passes += 1;
+    }
+    let took = f32::from(passes) * dt;
+    if took < expected - dt || took > expected + 3.0 * dt {
+        return Err(format!("over after {took:.3} s, not {expected} s"));
+    }
+    Ok(())
+}
+
+/// One particle of `lifetime` seconds, and nothing after it.
+fn one_particle(lifetime: f32) -> EmitterDesc {
+    EmitterDesc {
+        max_particles: 1,
+        initial_particles: 1,
+        lifetime_min: lifetime,
+        lifetime_max: lifetime,
+        lifespan: lifetime,
+        ..still(0x3200_0002, 100.0)
+    }
+}
+
+#[test]
+fn particles_age_out_on_time_however_long_the_session() {
+    after_hours(|sys, dt| {
+        let desc = Arc::new(one_particle(1.0));
+        sys.spawn_emitter(desc, Vec3::ZERO, SpawnOptions::default());
+        ends_after(sys, dt, 1.0, |sys| sys.live_particles().count() == 0)
+    });
+}
+
+#[test]
+fn a_time_limited_effect_ends_on_time_however_long_the_session() {
+    after_hours(|sys, dt| {
+        let desc = Arc::new(EmitterDesc {
+            emitter_kind: EmitterKind::BirthratePerSec,
+            birthrate: 0.05,
+            max_particles: 50,
+            total_duration: 1.0,
+            ..one_particle(0.2)
+        });
+        let handle = sys.spawn_emitter(desc, Vec3::ZERO, SpawnOptions::default());
+        ends_after(sys, dt, 1.0, |sys| {
+            sys.emitter(handle).is_none_or(|em| em.finished)
+        })?;
+        // Gone once its last particle has aged out.
+        for _ in 0..(0.2 / dt) as usize + 3 {
+            sys.tick(dt);
+        }
+        if sys.is_emitter_alive(handle) {
+            return Err("stopped, but still there".to_owned());
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn effects_do_not_pile_up_on_a_long_lived_owner() {
+    const PLAYER: u32 = 0x5000_000A;
+    after_hours(|sys, dt| {
+        // A one-second effect every tenth of a second, 200 in all.
+        let desc = Arc::new(EmitterDesc {
+            total_duration: 1.0,
+            ..one_particle(1.0)
+        });
+        let between = (0.1 / dt).ceil() as usize;
+        let mut most = 0;
+        for _ in 0..200 {
+            sys.spawn_emitter(Arc::clone(&desc), Vec3::ZERO, attached(PLAYER));
+            for _ in 0..between {
+                sys.tick(dt);
+            }
+            most = most.max(sys.active_emitter_count());
+        }
+        for _ in 0..(1.0 / dt) as usize + 3 {
+            sys.tick(dt);
+        }
+        let left = sys.active_emitter_count();
+        if left == 0 && most <= 11 {
+            Ok(())
+        } else {
+            Err(format!("{left} of 200 left, at most {most} at once"))
+        }
+    });
+}
+
+#[test]
+fn emission_keeps_its_rate_however_long_the_session() {
+    after_hours(|sys, dt| {
+        let by_interval = Arc::new(EmitterDesc {
+            emitter_kind: EmitterKind::BirthratePerSec,
+            birthrate: 0.11,
+            initial_particles: 0,
+            max_particles: 100,
+            ..one_particle(0.5)
+        });
+        let by_rate = rate_desc(10.0, 100, 0.5);
+        let interval = sys.spawn_emitter(by_interval, Vec3::ZERO, SpawnOptions::default());
+        let rate = sys.spawn_emitter(by_rate, Vec3::ZERO, SpawnOptions::default());
+        for _ in 0..(5.0 / dt) as usize {
+            sys.tick(dt);
+        }
+        let emitted = |handle| sys.emitter(handle).map_or(0, |em| em.total_emitted);
+        // The first pass past each interval emits: 0.112 s apart at all
+        // three lengths of a pass.
+        let (interval, rate) = (emitted(interval), emitted(rate));
+        if interval == 44 && (49..=50).contains(&rate) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{interval} and {rate} emitted in 5 s, not 44 and 50"
+            ))
+        }
+    });
+}
+
+#[test]
+fn a_frozen_particle_goes_on_at_its_age_however_long_the_session() {
+    const CELL: u32 = 0xA9B4_0001;
+    after_hours(|sys, dt| {
+        let desc = Arc::new(one_particle(1.0));
+        let handle = sys.spawn_emitter(desc, Vec3::ZERO, SpawnOptions::default());
+        sys.update_emitter_owner_cell(handle, CELL);
+        let half = (0.5 / dt) as usize;
+        // Half a second in view, a day out of it, half a second more out of
+        // it in short passes, and back.
+        for (seen, long, passes) in [(true, 0.0, half), (false, 86_400.0, half)] {
+            sys.apply_retail_view(Vec3::ZERO, &set(&[CELL]), seen, 1.0);
+            sys.tick(long);
+            for _ in 0..passes {
+                sys.tick(dt);
+            }
+        }
+        sys.apply_retail_view(Vec3::ZERO, &set(&[CELL]), true, 1.0);
+        sys.tick(dt);
+        let age = sys.emitter(handle).map_or(0.0, |em| em.particles[0].age);
+        if (age - 0.5).abs() > 2.0 * dt {
+            return Err(format!("{age:.3} s old when seen again, not 0.5 s"));
+        }
+        ends_after(sys, dt, 0.5, |sys| sys.live_particles().count() == 0)
+    });
 }
