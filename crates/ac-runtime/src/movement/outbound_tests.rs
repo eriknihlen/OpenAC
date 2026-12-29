@@ -5,7 +5,9 @@
 //! position after it). The position-event gate itself is the controller's
 //! and is tested in `ac-physics` (`PlayerOutboundPositionTests`).
 
-use ac_physics::movement::{MovementEnv, MovementInput, NoTargets, PlayerMovementController};
+use ac_physics::movement::{
+    MovementEnv, MovementInput, MovementStruct, NoTargets, PlayerMovementController, PlayerState,
+};
 use ac_physics::{PhysicsEngine, Quat, TerrainSurface, Vec3};
 use ac_proto::movement_out::MotionTimestamps;
 
@@ -282,4 +284,150 @@ fn every_position_sent_waits_for_the_session_with_its_counters_records_kept_or_n
         "records were not asked for"
     );
     assert_eq!(sender.drain_sent().count(), 0, "taken once");
+}
+
+// ── A character that has been in the world for days ────────────────────
+
+/// Hours in the world before the test starts, and lengths of one pass
+/// (seconds).
+const HOURS: [f32; 5] = [0.0, 30.0, 70.0, 100.0, 1000.0];
+const PASSES: [f32; 3] = [0.004, 0.008, 0.016];
+
+/// A character on flat ground, in the middle of a cell (18 m can be walked
+/// north without leaving it, so only the clock makes a position due), and
+/// what the server has heard of it.
+struct LongSession {
+    engine: PhysicsEngine,
+    player: PlayerMovementController,
+    outbox: Outbox,
+    sender: LocalPlayerOutbound,
+    dt: f32,
+}
+
+impl LongSession {
+    fn new(hours: f32, dt: f32) -> Self {
+        let mut engine = flat_engine();
+        let mut player = PlayerMovementController::new();
+        let at = Vec3::new(60.0, 50.0, 50.0);
+        let mut env = MovementEnv::new(&mut engine, &NoTargets);
+        player.seed_placement(&mut env, at, 0xA9B4_0001, at);
+        // Portal space passes time and moves nothing.
+        player.state = PlayerState::PortalSpace;
+        player.update(&mut env, hours * 3600.0, MovementInput::default());
+        player.state = PlayerState::InWorld;
+        // Facing north.
+        player.set_yaw(std::f32::consts::FRAC_PI_2);
+        let mut session = Self {
+            engine,
+            player,
+            outbox: Outbox::new(),
+            sender: LocalPlayerOutbound::new(true),
+            dt,
+        };
+        session.pass(MovementInput::default());
+        session
+    }
+
+    /// One pass; the messages it sent.
+    fn pass(&mut self, input: MovementInput) -> Vec<OutboundRecord> {
+        let mut env = MovementEnv::new(&mut self.engine, &NoTargets);
+        let movement = self.player.update(&mut env, self.dt, input);
+        let (outbox, player) = (&mut self.outbox, &mut self.player);
+        self.sender
+            .send_pre_network_actions(outbox, player, &movement, &STAMPS, false);
+        self.sender
+            .send_post_network_position(outbox, player, &STAMPS, false);
+        self.sender.take_records()
+    }
+
+    /// Metres north of where it began.
+    fn walked(&self) -> f32 {
+        self.player.position().y - 50.0
+    }
+}
+
+/// Runs `check` for every session age and pass length and fails with every
+/// case that did not hold.
+fn every_case(check: impl Fn(&mut LongSession) -> Result<(), String>) {
+    let mut failed = Vec::new();
+    for hours in HOURS {
+        for dt in PASSES {
+            if let Err(error) = check(&mut LongSession::new(hours, dt)) {
+                failed.push(format!("{hours} h, {:.0} ms: {error}", dt * 1000.0));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+}
+
+#[test]
+fn a_walking_character_reports_its_position_every_second_however_long_it_is_in() {
+    every_case(|s| {
+        let forward = MovementInput {
+            forward: true,
+            ..MovementInput::default()
+        };
+        let dt = s.dt;
+        let passes = (5.5 / dt) as u16;
+        let sent: Vec<f32> = (0..passes)
+            .filter(|_| {
+                s.pass(forward)
+                    .iter()
+                    .any(|r| r.kind == OutboundKind::AutonomousPosition)
+            })
+            .map(|pass| f32::from(pass) * dt)
+            .collect();
+        let late = 0.05 + 2.0 * dt;
+        let steady = sent
+            .windows(2)
+            .all(|pair| (1.0 - dt..=1.0 + late).contains(&(pair[1] - pair[0])));
+        if sent.len() == 6 && steady {
+            Ok(())
+        } else {
+            Err(format!("positions at {sent:.2?} s of 5.5 s"))
+        }
+    });
+}
+
+/// A walk the server orders (to a vendor, say) sends no movement event, so
+/// the position reports are all the server hears of it: without them it
+/// would hold the character where the walk began.
+#[test]
+fn a_walk_the_server_ordered_leaves_the_server_with_the_place_it_ended() {
+    every_case(|s| {
+        s.player.object_mut().can_move_to = true;
+        s.player.object_mut().complete_without_sink = true;
+        s.player.set_last_move_was_autonomous(false);
+        let to = Vec3::new(60.0, 62.0, 50.0);
+        let order = MovementStruct {
+            kind: ac_motion::MovementType::MoveToPosition,
+            pos: CellPosition::new(s.player.cell_id(), to, Quat::IDENTITY),
+            params: Some(ac_motion::MovementParameters::default()),
+            ..MovementStruct::default()
+        };
+        let mut env = MovementEnv::new(&mut s.engine, &NoTargets);
+        s.player.perform_movement(&mut env, &order);
+
+        // Metres north the server has the character at.
+        let mut heard = 0.0;
+        let mut furthest_behind = 0.0f32;
+        // Twelve metres at a walk or a run, and over a second standing.
+        for _ in 0..(8.0 / s.dt) as u16 {
+            for record in s.pass(MovementInput::default()) {
+                assert_eq!(record.kind, OutboundKind::AutonomousPosition);
+                heard = record.position.origin.y - 50.0;
+            }
+            furthest_behind = furthest_behind.max(s.walked() - heard);
+        }
+        assert!(!s.player.object().move_to.is_moving_to(), "still walking");
+        assert!(s.walked() > 10.0, "walked {} m", s.walked());
+        if (s.walked() - heard).abs() < 0.01 {
+            Ok(())
+        } else {
+            Err(format!(
+                "stands {:.1} m along, the server has it at {heard:.1} m (at most {furthest_behind:.1} m behind)",
+                s.walked()
+            ))
+        }
+    });
 }

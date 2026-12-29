@@ -129,7 +129,7 @@ impl ScriptedInput {
                 let output = self.scripted.advance(&ScriptedMoveSample {
                     offset_from_start: offset,
                     heading_degrees: heading_from_yaw(controller.yaw()),
-                    time_seconds: f64::from(controller.sim_time_seconds()),
+                    time_seconds: controller.sim_time_seconds(),
                     in_portal_space: controller.state == PlayerState::PortalSpace,
                     manual_movement_held: manual,
                     hindrance: MoveHindrance {
@@ -229,5 +229,76 @@ mod tests {
         assert_eq!(source.snapshot().turn.state, ScriptedMoveState::Completed);
         let heading = heading_from_yaw(controller.yaw());
         assert!((heading - 30.0).abs() < 0.01, "heading {heading}");
+    }
+
+    /// Hours in the world before the test starts, and lengths of one pass
+    /// (seconds).
+    const HOURS: [f32; 5] = [0.0, 30.0, 70.0, 100.0, 1000.0];
+    const PASSES: [f32; 3] = [0.004, 0.008, 0.016];
+
+    /// For every session age and pass length, begins something scripted that
+    /// lasts `seconds` and passes until `done`; fails with every case that
+    /// did not end on time.
+    fn lasts(
+        seconds: f32,
+        begin: impl Fn(&mut ScriptedMovement) -> bool,
+        done: impl Fn(&ScriptedMoveSnapshot, Option<MovementInput>) -> bool,
+    ) {
+        let mut failed = Vec::new();
+        for hours in HOURS {
+            for dt in PASSES {
+                let mut engine = PhysicsEngine::new();
+                let view = super::super::remote::BodiesView::default();
+                let mut env = MovementEnv::new(&mut engine, &view);
+                let mut controller = controller();
+                // Portal space passes time and moves nothing.
+                controller.state = PlayerState::PortalSpace;
+                controller.update(&mut env, hours * 3600.0, MovementInput::default());
+                controller.state = PlayerState::InWorld;
+
+                let mut source = ScriptedInput::new();
+                assert!(begin(source.scripted_mut()));
+                let mut took = None;
+                for pass in 0..(seconds * 3.0 / dt) as u16 {
+                    let input = source.capture(&MovementInput::default(), Some(&mut controller));
+                    if done(&source.snapshot(), input) {
+                        took = Some(f32::from(pass) * dt);
+                        break;
+                    }
+                    controller.update(&mut env, dt, input.unwrap_or_default());
+                }
+                if took.is_none_or(|took| (took - seconds).abs() > 2.0 * dt) {
+                    failed.push(format!(
+                        "{hours} h, {:.0} ms: ended after {took:.3?} s, not {seconds} s",
+                        dt * 1000.0
+                    ));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn a_jump_charge_ends_on_time_however_long_the_character_is_in() {
+        lasts(
+            0.5,
+            |moves| moves.begin_jump(0.5, None),
+            |_, input| input.is_some_and(|i| !i.jump && i.jump_extent == Some(0.5)),
+        );
+    }
+
+    #[test]
+    fn a_timed_move_ends_on_time_however_long_the_character_is_in() {
+        lasts(
+            1.0,
+            |moves| {
+                moves.begin(MoveRequest::for_seconds(
+                    MoveDirection::TurnRight,
+                    MovePace::Run,
+                    1.0,
+                ))
+            },
+            |moves, _| moves.turn.state == ScriptedMoveState::Completed,
+        );
     }
 }

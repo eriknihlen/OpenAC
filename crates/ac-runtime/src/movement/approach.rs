@@ -191,7 +191,7 @@ impl Movement {
         let now = self
             .player
             .as_ref()
-            .map_or(0.0, |p| f64::from(p.controller.sim_time_seconds()));
+            .map_or(0.0, |p| p.controller.sim_time_seconds());
         let radius = self.body_shape(world, guid).map_or(0.0, |s| s.0);
         let hosts = &mut self.approaches.hosts;
         hosts.retain(|id, _| *id == guid);
