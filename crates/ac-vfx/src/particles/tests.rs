@@ -1091,6 +1091,27 @@ fn birthrate_per_sec_emits_one_per_tick_when_interval_elapsed() {
 }
 
 #[test]
+fn a_pass_exactly_an_interval_after_the_last_emission_does_not_emit() {
+    let mut sys = make_system();
+    let desc = Arc::new(EmitterDesc {
+        emitter_kind: EmitterKind::BirthratePerSec,
+        birthrate: 0.1,
+        max_particles: 100,
+        lifespan: 100.0,
+        ..still(0x3200_0083, 100.0)
+    });
+    let handle = sys.spawn_emitter(desc, Vec3::ZERO, SpawnOptions::default());
+    // The interval must be exceeded, so every second pass emits.
+    let emitted: Vec<i32> = (0..10)
+        .map(|_| {
+            sys.tick(0.1);
+            sys.emitter(handle).unwrap().total_emitted
+        })
+        .collect();
+    assert_eq!(emitted, [0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
+}
+
+#[test]
 fn tick_walks_the_simulation_set_only_when_its_membership_moves() {
     let mut sys = make_system();
     let first = sys.spawn_emitter(
@@ -1159,8 +1180,8 @@ fn run_scenario(desc: EmitterDesc, anchor: Vec3, rotation: Quat, step: Vec3) -> 
             ..SpawnOptions::default()
         },
     );
-    // The clock readings the values were printed at: OpenAC's clock sums in
-    // single precision, and scenario C emits every 0.1 s, so the rounding of
+    // The readings of the clock the values were printed with, which summed in
+    // single precision: scenario C emits every 0.1 s, so the rounding of
     // those sums decides which passes emit.
     let mut clock = 0.0f32;
     for _ in 0..12 {
@@ -1572,6 +1593,11 @@ const HOURS: [f32; 4] = [0.0, 30.0, 70.0, 100.0];
 /// Lengths of one pass, seconds.
 const PASSES: [f32; 3] = [0.004, 0.008, 0.016];
 
+/// Seconds past the whole hour the case starts at. Single precision holds a
+/// whole hour exactly; after 100 hours it is off by this much here, so a
+/// time stored in it shows.
+const OFF_THE_HOUR: f32 = 0.015;
+
 /// Runs `check` on a system whose clock has run for each of [`HOURS`], for
 /// each length of a pass, and fails with every case that did not hold.
 fn after_hours(check: impl Fn(&mut ParticleSystem, f32) -> Result<(), String>) {
@@ -1580,6 +1606,7 @@ fn after_hours(check: impl Fn(&mut ParticleSystem, f32) -> Result<(), String>) {
         for dt in PASSES {
             let mut sys = make_system();
             sys.tick(hours * 3600.0);
+            sys.tick(OFF_THE_HOUR);
             if let Err(error) = check(&mut sys, dt) {
                 failed.push(format!("{hours} h, {:.0} ms: {error}", dt * 1000.0));
             }
