@@ -104,7 +104,7 @@ pub struct PlayerWeenie {
     player_killer_status: Option<i32>,
     last_pk_attack_timestamp: Option<f32>,
     current_stamina: Option<u32>,
-    now_seconds: f32,
+    now_seconds: f64,
 }
 
 impl PlayerWeenie {
@@ -154,7 +154,7 @@ impl PlayerWeenie {
     }
 
     /// The current time, seconds, for the 20 s PK jump-cost window.
-    pub fn set_clock_seconds(&mut self, now_seconds: f32) {
+    pub fn set_clock_seconds(&mut self, now_seconds: f64) {
         self.now_seconds = now_seconds;
     }
 
@@ -205,7 +205,7 @@ impl WeenieObject for PlayerWeenie {
         if (status == 4 || status == 0x40)
             && let Some(ts) = self.last_pk_attack_timestamp
         {
-            pk = ts + 20.0 >= self.now_seconds;
+            pk = f64::from(ts) + 20.0 >= self.now_seconds;
         }
         Some(jump_stamina_cost(extent, self.burden, pk))
     }

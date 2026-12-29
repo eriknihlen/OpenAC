@@ -10,6 +10,7 @@ mod do_motion_family;
 mod ground_lifecycle;
 mod interp_tests;
 mod jump_family;
+mod long_session_tests;
 mod mouse_look_tests;
 mod move_to_harness;
 mod move_to_tests;

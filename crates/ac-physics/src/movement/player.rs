@@ -376,13 +376,16 @@ pub struct PlayerMovementController {
     active_input_sidestep_uses_run_hold: bool,
     mouse_movement_event_candidate: bool,
     mouse_movement_event_pending: bool,
-    last_mouse_movement_event_time: f32,
+    last_mouse_movement_event_time: f64,
     controlled_by_server: bool,
     last_sent_position: CellPosition,
     last_sent_contact_plane: Plane,
-    last_sent_time: f32,
+    last_sent_time: f64,
     last_sent_initialized: bool,
-    sim_time_seconds: f32,
+    /// Double precision: the sum runs for as long as the character is in the
+    /// world, and in single precision a pass of a few milliseconds adds
+    /// nothing to it after a day and a half.
+    sim_time_seconds: f64,
     prev_physics_pos: Vec3,
     curr_physics_pos: Vec3,
     root_motion: Option<RootMotionSource>,
@@ -607,7 +610,7 @@ impl PlayerMovementController {
 
     /// Simulated time, seconds.
     #[must_use]
-    pub fn sim_time_seconds(&self) -> f32 {
+    pub fn sim_time_seconds(&self) -> f64 {
         self.sim_time_seconds
     }
 
@@ -868,7 +871,7 @@ impl PlayerMovementController {
     }
 
     fn sync_time(&mut self) {
-        self.obj.sim_time = f64::from(self.sim_time_seconds);
+        self.obj.sim_time = self.sim_time_seconds;
         self.obj.weenie.set_clock_seconds(self.sim_time_seconds);
     }
 
@@ -1443,7 +1446,7 @@ impl PlayerMovementController {
 
     /// A movement event was sent at `now_seconds` (`mouse_look_event`: the
     /// cadence one, which acknowledges it).
-    pub fn note_movement_sent(&mut self, now_seconds: f32, mouse_look_event: bool) {
+    pub fn note_movement_sent(&mut self, now_seconds: f64, mouse_look_event: bool) {
         self.last_sent_time = now_seconds;
         if mouse_look_event {
             self.mouse_movement_event_pending = false;
@@ -1456,7 +1459,7 @@ impl PlayerMovementController {
         &mut self,
         position: CellPosition,
         contact_plane: Plane,
-        now_seconds: f32,
+        now_seconds: f64,
     ) {
         self.last_sent_position = position;
         self.last_sent_contact_plane = contact_plane;
@@ -1472,13 +1475,13 @@ impl PlayerMovementController {
         &self,
         current: CellPosition,
         current_contact_plane: Plane,
-        now_seconds: f32,
+        now_seconds: f64,
     ) -> bool {
         if !self.last_sent_initialized {
             return true;
         }
         let cell_changed = self.last_sent_position.obj_cell_id != current.obj_cell_id;
-        if self.last_sent_time + Self::HEARTBEAT_INTERVAL >= now_seconds {
+        if self.last_sent_time + f64::from(Self::HEARTBEAT_INTERVAL) >= now_seconds {
             return cell_changed
                 || !approx_plane_equal(self.last_sent_contact_plane, current_contact_plane);
         }
@@ -1823,7 +1826,7 @@ impl PlayerMovementController {
                 ..self.capture_presentation_result()
             };
         }
-        self.sim_time_seconds += dt;
+        self.sim_time_seconds += f64::from(dt);
         self.sync_time();
         let pending_before = self.obj.clock.pending_seconds();
         let reactivated = self.obj.clock.activate();
@@ -1949,7 +1952,7 @@ impl PlayerMovementController {
         if !dt.is_finite() || dt <= 0.0 {
             return self.capture_presentation_result();
         }
-        self.sim_time_seconds += dt;
+        self.sim_time_seconds += f64::from(dt);
         self.sync_time();
 
         if self.state == PlayerState::PortalSpace {
@@ -2386,7 +2389,8 @@ impl PlayerMovementController {
         let mouse_movement_event_due = self.mouse_movement_event_pending
             || (self.mouse_movement_event_candidate
                 && self.sim_time_seconds
-                    > self.last_mouse_movement_event_time + Self::MOUSE_MOVEMENT_EVENT_INTERVAL);
+                    > self.last_mouse_movement_event_time
+                        + f64::from(Self::MOUSE_MOVEMENT_EVENT_INTERVAL));
         self.mouse_movement_event_candidate = false;
         if mouse_movement_event_due {
             self.mouse_movement_event_pending = true;
