@@ -12,6 +12,23 @@ before 0.2.0 are at
 The entries below 0.2.0 cover both clients, as they were maintained side by
 side until then.
 
+## OpenAC (Rust) 0.2.33 (2026-12-30)
+
+- A character logged in for more than a day no longer slowly loses its
+  movement: the client's movement clock added up the time in a number too
+  coarse for long sessions, so after one to four days, depending on the frame
+  rate, jumps stopped leaving the ground and the server was no longer told
+  where the character went. It keeps its pace now however long the session is
+  ([#402](https://github.com/eriknihlen/OpenAC/pull/402)). Code by eriknihlen
+  and Claude.
+- Particle effects had the same fault in a window: after a day or more they
+  froze and piled up in memory. They age and end on time now
+  ([#403](https://github.com/eriknihlen/OpenAC/pull/403)). Code by eriknihlen
+  and Claude.
+- The game's mouse cursor can be made larger (up to 300 %) and given another
+  colour: Options, Configuration, Interface, "Cursor Size" and "Cursor Color"
+  ([#400](https://github.com/eriknihlen/OpenAC/pull/400)). Code by Ketock.
+
 ## OpenAC (Rust) 0.2.32 (2026-12-25)
 
 - A client uses less of the processor, above all with plugins and many
