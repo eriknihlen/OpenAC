@@ -34,14 +34,14 @@ dependencies = [
  "glam",
  "symphonia-bundle-mp3",
  "symphonia-core",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "ac-bits"
 version = "0.2.33"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -65,7 +65,7 @@ dependencies = [
  "ac-core",
  "glam",
  "memmap2",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -73,7 +73,7 @@ name = "ac-host"
 version = "0.2.33"
 dependencies = [
  "ac-host-core",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "windows-sys 0.101.0",
 ]
 
@@ -81,7 +81,7 @@ dependencies = [
 name = "ac-host-core"
 version = "0.2.33"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "windows-sys 0.101.0",
 ]
 
@@ -99,7 +99,7 @@ dependencies = [
  "nix",
  "roxmltree",
  "sha2 0.11.3",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "windows-sys 0.101.0",
 ]
 
@@ -137,7 +137,7 @@ name = "ac-net"
 version = "0.2.33"
 dependencies = [
  "ac-bits",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -149,7 +149,7 @@ dependencies = [
  "ac-host",
  "ac-motion",
  "glam",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -167,7 +167,7 @@ dependencies = [
  "image-webp",
  "openac-plugin-compat",
  "sha2 0.11.3",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "wasmtime",
 ]
 
@@ -184,7 +184,7 @@ name = "ac-plugin-icon"
 version = "0.2.33"
 dependencies = [
  "miniz_oxide 0.9.1",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -193,7 +193,7 @@ version = "0.2.33"
 dependencies = [
  "ac-host-core",
  "ac-plugin-version",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -213,7 +213,7 @@ dependencies = [
  "ac-plugin-icon",
  "fontdue",
  "roxmltree",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "ttf-parser",
 ]
 
@@ -226,7 +226,7 @@ name = "ac-proto"
 version = "0.2.33"
 dependencies = [
  "ac-bits",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -245,7 +245,7 @@ dependencies = [
  "ac-remote-wire",
  "ac-runtime",
  "native-tls",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -264,7 +264,7 @@ dependencies = [
  "ac-proto",
  "ac-runtime",
  "glam",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -289,7 +289,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "rustc-hash 2.1.5",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "wayland-client",
  "wayland-protocols",
  "wgpu",
@@ -318,7 +318,7 @@ dependencies = [
  "ac-proto",
  "glam",
  "sha2 0.11.3",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -334,7 +334,7 @@ dependencies = [
  "ac-runtime",
  "fontdue",
  "glam",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "ttf-parser",
 ]
 
@@ -485,7 +485,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -770,7 +770,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1277,7 +1277,7 @@ dependencies = [
  "epaint",
  "log",
  "profiling",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "type-map",
  "web-time",
  "wgpu",
@@ -1666,9 +1666,9 @@ dependencies = [
 
 [[package]]
 name = "glam"
-version = "0.34.3"
+version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
 
 [[package]]
 name = "glifo"
@@ -1696,7 +1696,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "windows",
 ]
 
@@ -1864,7 +1864,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -2110,7 +2110,7 @@ dependencies = [
  "once_cell",
  "rustc-hash 1.1.0",
  "spirv",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "unicode-ident",
 ]
 
@@ -2123,7 +2123,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2651,7 +2651,7 @@ dependencies = [
  "ac-ui",
  "ctrlc",
  "nix",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2667,7 +2667,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "miniz_oxide 0.9.1",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "wgpu",
  "winit",
 ]
@@ -2689,7 +2689,7 @@ version = "0.2.33"
 dependencies = [
  "fancy-regex",
  "regex-automata",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3584,11 +3584,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -3604,13 +3604,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.8",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -3797,7 +3798,7 @@ dependencies = [
  "log",
  "peniko",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4061,7 +4062,7 @@ dependencies = [
  "pulley-interpreter",
  "smallvec",
  "target-lexicon",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "wasmparser",
  "wasmtime-environ",
  "wasmtime-internal-core",
@@ -4328,7 +4329,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
@@ -4394,7 +4395,7 @@ dependencies = [
  "renderdoc-sys",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "wgpu-naga-bridge",
  "wgpu-types",
  "windows",
@@ -4758,7 +4759,7 @@ dependencies = [
  "log",
  "os_pipe",
  "rustix 1.1.5",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "tree_magic_mini",
  "wayland-backend",
  "wayland-client",
